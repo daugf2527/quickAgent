@@ -245,7 +245,7 @@ function replace(all: boolean) {
   else if (matches[current]) surface.show(matches[current].id)
 }
 function zoomTo(value: number) {
-  zoom.value = String(Math.min(150,Math.max(50,value)))
+  zoom.value = String(Math.min(Number(zoom.max),Math.max(50,value)))
   surface.zoom(Number(zoom.value)); $('.zoom-value').textContent = zoom.value + '%'
 }
 async function importDoc(file: File) {
@@ -315,7 +315,7 @@ canvas.addEventListener('compositionend',e => { composing = false; if (e.target 
 canvas.addEventListener('keydown',e => { if (['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End'].includes(e.key)) inputGroup++ })
 document.addEventListener('selectionchange',updateSelection)
 document.addEventListener('keydown',e => {
-  if (e.key === 'Escape' && !searchBar.hidden) registry.execute('close-search',undefined)
+  if (e.key === 'Escape' && !searchBar.hidden) { e.preventDefault(); registry.execute('close-search',undefined) }
   else if (!preview && !(e.target instanceof HTMLInputElement && /^(z|y)$/i.test(e.key))) keymap.handle(e,registry,undefined)
 })
 $('#outline').addEventListener('click',e => {
@@ -340,10 +340,17 @@ canvas.addEventListener('dragover',e => { if (fileDrop(e)) { e.preventDefault();
 canvas.addEventListener('dragleave',e => { if (!(e.relatedTarget instanceof Node && canvas.contains(e.relatedTarget))) canvas.classList.remove('drop-ready') })
 canvas.addEventListener('drop',e => { if (fileDrop(e)) { e.preventDefault(); canvas.classList.remove('drop-ready'); const file = e.dataTransfer?.files[0]; if (file) void importDoc(file) } })
 const narrow = matchMedia('(max-width: 720px)')
-const updateViewport = () => { sidebar.hidden = narrow.matches; pressed('outline',!sidebar.hidden) }
+const updateViewport = () => { sidebar.hidden = preview || narrow.matches; pressed('outline',!sidebar.hidden) }
 narrow.addEventListener('change',updateViewport); updateViewport()
 setDoc(blank())
 if (preview) {
+  document.documentElement.dataset.preview = 'true'
+  zoom.max = '200'
+  zoomTo(125)
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !event.defaultPrevented && parent !== window)
+      parent.postMessage({type:'quickagent:preview-escape'}, location.origin)
+  })
   title.readOnly = true
   for (const node of document.querySelectorAll<HTMLElement>('.ribbon-group, .contextbar, #save-badge, #replacement, [data-command="replace"], [data-command="replace-all"], [data-command="open"], [data-command="export"]')) {
     if (node.querySelector('[data-command="outline"], [data-command="search"]')) {
@@ -358,7 +365,8 @@ const hosted = connectStudio({ kind: 'word', theme(value) { document.documentEle
   const doc = await api.parse(file)
   if (signal.aborted || (!preview && (before !== store || (revision !== store.revision && !maybeDiscard())))) return
   const scroll = canvas.scrollTop
-  setDoc(doc,true); online = true; renderMetadata(); inform('已载入 ' + name)
+  setDoc(doc,true); online = true; renderMetadata()
+  if (!preview) inform('已载入 ' + name)
   if (reload) canvas.scrollTop = scroll
 } })
 if (!hosted) setDoc(sampleDocument())

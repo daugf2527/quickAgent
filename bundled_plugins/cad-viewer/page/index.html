@@ -415,6 +415,8 @@
     }
 
     .canvas-toolbar {
+      overflow-x: auto;
+      min-width: 0;
       height: 42px;
       flex-shrink: 0;
       background: var(--surface);
@@ -1338,11 +1340,13 @@
           if (meta.file_type === 'pdf') {
             showPdfCanvas(meta);
           } else {
-            const preferRaster = (meta.preview_mode === 'raster');
-            await loadCadVisual(preferRaster ? 'raster' : 'svg');
+            const quickView = state.compactPreview && meta.size_bytes >= 2 * 1024 * 1024;
+            const preferRaster = meta.preview_mode === 'raster' || quickView;
+            await loadCadVisual(preferRaster ? 'raster' : 'svg', false, quickView && meta.preview_mode === 'svg');
           }
         } catch (err) {
           showToast('打开图纸失败：' + err.message, 'err');
+          if (state.compactPreview) throw err;
         } finally {
           setCanvasLoading(false);
         }
@@ -1405,9 +1409,22 @@
 
       // ---- Fetch Remote File URL (?file=/agent/...) and Auto-Upload ----
       async function preloadRemoteFileUrl(fileUrl, explicitName) {
-        setCanvasLoading(true, '正在拉取图纸文件并生成矢量视图…');
+        setCanvasLoading(true, '正在读取图纸…');
         try {
-          const resp = await fetch(fileUrl, { credentials: 'same-origin' });
+          const url = new URL(fileUrl, location.origin);
+          const match = url.origin === location.origin && decodeURIComponent(url.pathname)
+            .match(/^\/agent\/tasks\/[^/]+\/attachments\/sha256:([a-f0-9]{64})$/);
+          const cached = match && state.drawings.find(d => d.source_sha256 === match[1]
+            && d.preview_mode !== 'unavailable' && (!explicitName || d.filename === explicitName));
+          if (cached) {
+            const meta = await apiFetch('/api/drawings/' + encodeURIComponent(cached.id)).catch(() => null);
+            if (meta) {
+              await openUploadedDrawing(meta.id, meta);
+              notifyPreviewReady();
+              return;
+            }
+          }
+          const resp = await fetch(fileUrl, { credentials: 'same-origin', signal: AbortSignal.timeout(60000) });
           if (!resp.ok) throw new Error('拉取文件失败 (HTTP ' + resp.status + ')');
           const blob = await resp.blob();
           let fname = explicitName || '';
@@ -1424,8 +1441,9 @@
           }
           const fd = new FormData();
           fd.append('file', blob, fname);
-          const meta = await apiFetch('/api/drawings', { method: 'POST', body: fd });
-          await loadDrawingsList();
+          setCanvasLoading(true, '正在解析图层、文字和标注…');
+          const meta = await apiFetch('/api/drawings', { method: 'POST', body: fd, signal: AbortSignal.timeout(120000) });
+          void loadDrawingsList();
           await openUploadedDrawing(meta.id, meta);
           notifyPreviewReady();
         } catch (err) {
@@ -1520,7 +1538,7 @@
         $('pdfOcrBar').classList.add('show');
       }
 
-      async function loadCadVisual(mode, preserveView) {
+      async function loadCadVisual(mode, preserveView, fallbackToSvg = false) {
         state.renderMode = mode;
         setCadToolbarEnabled(true);
         $('pdfFrame').classList.add('hidden');
@@ -1540,7 +1558,7 @@
             } else {
               url = API_BASE + '/api/drawings/' + encodeURIComponent(state.activeDrawing.id) + '/svg?theme=' + encodeURIComponent(state.canvasTheme);
             }
-            const resp = await fetch(url, { credentials: 'same-origin' });
+            const resp = await fetch(url, { credentials: 'same-origin', signal: AbortSignal.timeout(60000) });
             if (!resp.ok) throw new Error('SVG HTTP ' + resp.status);
             const bboxHdr = resp.headers.get('X-CAD-BBox');
             if (bboxHdr) {
@@ -1565,7 +1583,9 @@
             }
             await mountRasterImage(url, !preserveView);
           } catch (err) {
+            if (fallbackToSvg) return await loadCadVisual('svg', preserveView);
             showToast('光栅预览失败：' + err.message, 'err');
+            if (state.compactPreview) throw err;
           } finally {
             setCanvasLoading(false);
           }
@@ -1615,7 +1635,13 @@
       function mountRasterImage(url, shouldFit) {
         return new Promise((resolve, reject) => {
           const img = new Image();
+          const timeout = setTimeout(() => {
+            img.onload = img.onerror = null;
+            img.removeAttribute('src');
+            reject(new Error('图纸预览超时，请刷新文件重试'));
+          }, 30000);
           img.onload = () => {
+            clearTimeout(timeout);
             const stage = $('svgStage');
             const marker = $('crosshairMarker');
             marker.style.display = 'none';
@@ -1634,7 +1660,7 @@
             else applyTransform();
             resolve();
           };
-          img.onerror = () => reject(new Error('光栅图像加载失败'));
+          img.onerror = () => { clearTimeout(timeout); reject(new Error('光栅图像加载失败')); };
           img.src = url;
         });
       }
@@ -2201,7 +2227,7 @@
       async function init() {
         try {
           applyCanvasTheme(state.canvasTheme, false);
-          await checkHealth();
+          void checkHealth();
           await loadDrawingsList();
 
           const wsPath = urlParams.get('workspacePath') || urlParams.get('workspace_path');
@@ -2211,6 +2237,7 @@
 
           if (modeParam === 'preview' || wsPath || fileUrl) {
             setCompactPreview(true);
+            if (window.innerWidth < 1050) setRightCollapsed(true);
           }
           if (wsPath || fileUrl) {
             await loadPreviewTarget({ workspacePath: wsPath, file: fileUrl, name: nameParam });

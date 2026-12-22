@@ -812,11 +812,14 @@
               <div class="verdict-meta" id="resMetaLine"></div>
             </div>
             <div class="verdict-actions">
+              <a class="btn btn-success hidden" id="btnDownloadRevisedDocx" href="#" download>
+                下载修订版 Word（可点 ✅/❌）
+              </a>
               <a class="btn btn-success" id="btnDownloadDocx" href="#" download>
                 下载原生批注 Word (.docx)
               </a>
               <button type="button" class="btn btn-primary" id="btnOpenOnlyOffice">
-                ONLYOFFICE 在线预览批注
+                ONLYOFFICE 在线修订审批
               </button>
             </div>
           </div>
@@ -1264,7 +1267,17 @@
           return '<span>• ' + escapeHtml(m) + '</span>';
         }).join('');
 
-        // Download button
+        // Download buttons (revised Track Changes + annotated comments)
+        const revBtn = $('btnDownloadRevisedDocx');
+        if (revBtn) {
+          if (doc.revised_ready) {
+            revBtn.href = API_BASE + '/api/reviews/' + encodeURIComponent(doc.review_id) + '/revised.docx';
+            revBtn.setAttribute('download', doc.revised_filename || 'revised.docx');
+            revBtn.classList.remove('hidden');
+          } else {
+            revBtn.classList.add('hidden');
+          }
+        }
         const dlBtn = $('btnDownloadDocx');
         const dlUrl = API_BASE + '/api/reviews/' + encodeURIComponent(doc.review_id) + '/annotated.docx';
         dlBtn.href = dlUrl;
@@ -1464,6 +1477,9 @@
             mode: selectedMode,
             public_base_url: window.location.origin,
           });
+          if (doc.revised_ready) {
+            qs.set('variant', 'revised');
+          }
           if (!isProxied) {
             qs.set('api_prefix', 'direct');
           }
@@ -1577,7 +1593,11 @@
         renderFindings();
       });
 
-      $('btnOpenOnlyOffice').addEventListener('click', () => openOnlyOfficePreview($('ooModeSelect').value));
+      $('btnOpenOnlyOffice').addEventListener('click', () => {
+        const mode = (state.currentReview && state.currentReview.revised_ready) ? 'review' : $('ooModeSelect').value;
+        if ($('ooModeSelect')) $('ooModeSelect').value = mode;
+        openOnlyOfficePreview(mode);
+      });
       $('ooModeSelect').addEventListener('change', () => {
         if ($('ooModal').classList.contains('open')) {
           openOnlyOfficePreview($('ooModeSelect').value);

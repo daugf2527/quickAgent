@@ -51,7 +51,7 @@ function RefBadges({ refs, upstream }: { refs: string[]; upstream: string | null
 
 const STATUS_LABEL: Record<string, string> = { M: '修改', A: '新增', D: '删除', R: '重命名', C: '复制', U: '冲突', '?': '未跟踪', T: '类型' }
 
-export default function GitPage({ workspaceRoot, owner }: PluginPageProps) {
+export default function GitPage({ workspaceRoot, owner, children }: PluginPageProps) {
   const tools = usePluginTools(owner)
   const [data, setData] = useState<GitOverview>()
   const [error, setError] = useState('')
@@ -75,13 +75,14 @@ export default function GitPage({ workspaceRoot, owner }: PluginPageProps) {
 
   async function load(nextBranch = branch) {
     const token = ++generation.current
-    setBusy(current => current || 'load'); setError('')
+    setBusy(current => current || 'load')
     try {
       const [next, listed] = await Promise.all([
         tools.call<GitOverview>('read_git', { workspace_root: workspaceRoot, view: 'overview', ...(nextBranch ? { branch: nextBranch } : {}) }),
         tools.call<{ paths: string[]; truncated: boolean; prefix: string }>('read_git', { workspace_root: workspaceRoot, view: 'files' }),
       ])
       if (token !== generation.current) return
+      setError('')
       setData(next)
       setFiles(listed)
       setSelected(current => current ?? (next.commits[0] ? { hash: next.commits[0].hash } : undefined))
@@ -164,6 +165,23 @@ export default function GitPage({ workspaceRoot, owner }: PluginPageProps) {
   }, [codeFile, prefix])
   useEffect(() => () => codeChat.setCurrent(undefined), [])
   const synced = data?.upstream && data.ahead === 0 && data.behind === 0
+
+  if (!data && error.includes('NOT_A_REPOSITORY')) {
+    return <div className={css.root}>
+      <div className={css.content}>
+        <header className={css.header}>
+          <div className={css.titleGroup}>
+            <Icon name="folder" size={20} />
+            <h1 title={workspaceRoot}>{workspaceRoot.split(/[\\/]/).filter(Boolean).at(-1)}</h1>
+          </div>
+          <button type="button" className={css.ghost} disabled={!!busy} onClick={() => void load()} title="重新检查 Git 仓库">
+            <Icon name="refresh" size={15} />检查版本库
+          </button>
+        </header>
+        {children ?? <p className={css.notice}>当前项目未启用 Git 版本管理</p>}
+      </div>
+    </div>
+  }
 
   return <div className={css.root}>
     {data && files && <FileTree repository={data.repository} paths={files.paths} truncated={files.truncated} changes={changeCodes}

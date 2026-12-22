@@ -16,13 +16,19 @@ export function visibleChanges(summary: ChangesSummary): ChangesSummary {
   }
 }
 
+const byEvent = new WeakMap<AgentEvent, ChangesSummary>()
+
 /** Last server-recorded net change summary for each turn; no inferred edits. */
 export function changeSummaries(events: readonly AgentEvent[]): Map<number, ChangesSummary> {
   const summaries = new Map<number, ChangesSummary>()
   for (const event of events) {
     if (event.type !== 'workspace/changes') continue
     const data = event.data as unknown as ChangesSummary
-    if (typeof data.turn === 'number' && Array.isArray(data.files)) summaries.set(data.turn, visibleChanges(data))
+    if (typeof data.turn === 'number' && Array.isArray(data.files)) {
+      const summary = byEvent.get(event) ?? visibleChanges(data)
+      byEvent.set(event, summary)
+      summaries.set(data.turn, summary)
+    }
   }
   return summaries
 }

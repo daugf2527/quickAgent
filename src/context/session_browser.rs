@@ -95,7 +95,7 @@ pub fn decorate(conn: &Connection, root: &FsPath, mut task: Value) -> Result<Val
     Ok(task)
 }
 
-/// Unified folder for general-chat (`kind == "chat"`) generated assets, kept
+/// Base directory only. Never expose this directory as a conversation workspace.
 /// separate from host state (`.codex-workspace-mcp/`) and code repositories.
 /// Overridable via `GROW_CHAT_ASSETS_DIR`; defaults to `<root>/chat-assets`.
 pub fn chat_assets_dir(root: &FsPath) -> Result<PathBuf> {
@@ -148,34 +148,131 @@ pub fn observer_watched_task(root: &FsPath, task: &str) -> Result<Option<String>
     })
 }
 
+pub(crate) fn private_files(root: &FsPath, task: &str) -> Result<PathBuf> {
+    ensure!(!task.is_empty() && task.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'), "invalid session id");
+    let base = std::env::var_os("GROW_CHAT_ASSETS_DIR").filter(|p| !p.is_empty())
+        .map(PathBuf::from).unwrap_or_else(|| root.join(".codex-workspace-mcp/session-files"));
+    std::fs::create_dir_all(&base)?;
+    let base = base.canonicalize()?;
+    let dir = base.join(task);
+    match std::fs::create_dir(&dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e.into()),
+    }
+    ensure!(dir.symlink_metadata()?.file_type().is_dir() && dir.canonicalize()? == dir, "invalid session directory");
+    for name in ["tmp", "uploads"] {
+        let child = dir.join(name);
+        std::fs::create_dir_all(&child)?;
+        ensure!(child.symlink_metadata()?.is_dir() && child.canonicalize()? == child, "invalid session subdirectory");
+    }
+    Ok(dir)
+}
+
+/// Reserve uploads/ and tmp/ for this task. All other relative paths are project files.
+pub(crate) fn session_file_root(root: &FsPath, task: &str, project: &FsPath, raw: &str) -> Result<PathBuf> {
+    let path = FsPath::new(raw.strip_prefix("file://").unwrap_or(raw));
+    let private = private_files(root, task)?;
+
+    let path = path.strip_prefix(project).unwrap_or(path);
+    let full = if path.is_absolute() { path.to_owned() } else { project.join(path) };
+    if full.starts_with(&private) { return Ok(private); }
+    if let Some(base) = private.parent() {
+        ensure!(!full.starts_with(base), "不能访问其他对话的资料");
+    }
+    if project == private {
+        return Ok(private);
+    }
+    let has_parent = path.components().any(|c| matches!(c, std::path::Component::ParentDir));
+    if path.starts_with("tmp") || path.starts_with("uploads") {
+        // In code sessions (`project != private`), keep task-private uploads isolated,
+        // while allowing host file tools to see existing project `uploads/` / `tmp/`
+        // trees (and sibling writes inside an existing nested project subdirectory)
+        // so they stay consistent with built-in plugins bound to `project`.
+        if !path.is_absolute()
+            && !has_parent
+            && private.join(path).symlink_metadata().is_err()
+        {
+            if project.join(path).symlink_metadata().is_ok() {
+                return Ok(project.to_owned());
+            }
+            if let Some(parent) = path.parent()
+                && parent != FsPath::new("")
+                && parent != FsPath::new("uploads")
+                && parent != FsPath::new("tmp")
+                && private.join(parent).symlink_metadata().is_err()
+                && project.join(parent).symlink_metadata().is_ok()
+            {
+                return Ok(project.to_owned());
+            }
+        }
+        return Ok(private);
+    }
+    if !path.is_absolute()
+        && !path.as_os_str().is_empty()
+        && !has_parent
+        && project.join(path).symlink_metadata().is_err()
+        && private.join(path).symlink_metadata().is_ok()
+    {
+        return Ok(private);
+    }
+    Ok(project.to_owned())
+}
+
 pub fn task_workspace(root: &FsPath, task: &str) -> Result<PathBuf> {
     let conn = agent_service::open_db(root)?;
-    let row: Option<(Option<String>, String)> = conn
-        .query_row(
-            "SELECT workspace, COALESCE(kind, 'code') FROM agent_session_meta WHERE task_id=?1",
-            [task],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
+    let row: Option<(Option<String>, String)> = conn.query_row(
+        "SELECT workspace, COALESCE(kind, 'code') FROM agent_session_meta WHERE task_id=?1",
+        [task], |r| Ok((r.get(0)?, r.get(1)?)),
+    ).optional()?;
     if let Some((path, kind)) = row {
-        let trimmed = path.filter(|p| !p.trim().is_empty());
         if kind == "chat" {
-            let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-            let uses_legacy_root = match trimmed.as_deref() {
-                None => true,
-                Some(p) => {
-                    let pb = PathBuf::from(p);
-                    pb == root
-                        || std::fs::canonicalize(&pb).ok().as_deref()
-                            == Some(canonical_root.as_path())
+            let dir = private_files(root, task)?;
+            if path.as_deref().map(FsPath::new) != Some(dir.as_path()) {
+                // Only restore bytes recorded for this task. Never infer ownership from a name.
+                let tx = rusqlite::Transaction::new_unchecked(&conn, rusqlite::TransactionBehavior::Immediate)?;
+                let has_table = |name: &str| tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)", [name], |r| r.get::<_,bool>(0));
+                if has_table("agent_file_changes")? {
+                    let mut stmt = tx.prepare(
+                        "SELECT path, after_bytes FROM agent_file_changes c WHERE task_id=?1
+                         AND reverted=0 AND after_exists=1 AND after_bytes IS NOT NULL
+                         AND turn=(SELECT max(turn) FROM agent_file_changes WHERE task_id=c.task_id AND path=c.path AND reverted=0)"
+                    )?;
+                    let mut rows = stmt.query([task])?;
+                    while let Some(row) = rows.next()? {
+                        let name: String = row.get(0)?;
+                        let rel = FsPath::new(&name);
+                        if !rel.components().all(|p| matches!(p, std::path::Component::Normal(_))) { continue; }
+                        let target = dir.join(rel);
+                        let parent = target.parent().context("missing parent")?;
+                        std::fs::create_dir_all(parent)?;
+                        ensure!(parent.canonicalize()?.starts_with(&dir), "invalid session subdirectory");
+                        if !target.try_exists()? {
+                            let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+                            std::io::Write::write_all(&mut tmp, &row.get::<_,Vec<u8>>(1)?)?;
+                            tmp.persist_noclobber(target)?;
+                        }
+                    }
                 }
-            };
-            if uses_legacy_root {
-                return chat_assets_dir(root);
+                if has_table("agent_attachments")? {
+                    let mut stmt = tx.prepare("SELECT attachment_id,reference FROM agent_attachments WHERE task_id=?1 AND turn IS NOT NULL ORDER BY turn,rowid")?;
+                    let mut rows = stmt.query([task])?;
+                    while let Some(row) = rows.next()? {
+                        let reference: Value = serde_json::from_str(&row.get::<_,String>(1)?)?;
+                        if let Some(name) = reference["name"].as_str() {
+                            let id: String = row.get(0)?;
+                            if crate::media::attachments::mirror_upload(root, task, &id, name).is_err() {
+                                tracing::warn!(task, "could not restore a legacy attachment");
+                            }
+                        }
+                    }
+                }
+                tx.execute("UPDATE agent_session_meta SET workspace=?1 WHERE task_id=?2 AND kind='chat'",params![dir.to_string_lossy(),task])?;
+                tx.commit()?;
             }
-            return Ok(PathBuf::from(trimmed.unwrap()));
+            return Ok(dir);
         }
-        if let Some(p) = trimmed {
+        if let Some(p) = path.filter(|p| !p.trim().is_empty()) {
             return Ok(PathBuf::from(p));
         }
     }
@@ -251,38 +348,220 @@ pub async fn search(
         let q = query.q.trim();
         ensure!(q.chars().count() >= 2, "至少输入两个字");
         let conn = agent_service::open_db(state.workspace.root())?;
-        let pattern = format!(
-            "%{}%",
-            q.replace('\\', "\\\\")
-                .replace('%', "\\%")
-                .replace('_', "\\_")
-        );
-        let mut stmt = conn.prepare(
-            "SELECT task_id,data FROM agent_task_events WHERE kind IN ('user/message','assistant/message','user/interjection') AND data LIKE ?1 ESCAPE '\\' ORDER BY timestamp DESC,seq DESC LIMIT 2000",
-        )?;
-        let rows = stmt
-            .query_map([pattern], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut seen = std::collections::HashSet::new();
-        let mut matches = Vec::new();
-        for (task, data) in rows {
-            if seen.contains(&task) {
-                continue;
-            }
-            let data: Value = serde_json::from_str(&data).unwrap_or_default();
-            // LIKE also hits JSON keys and escapes; keep only real text matches.
-            if let Some(snippet) = snippet(&event_text(&data), q, 24) {
-                seen.insert(task.clone());
-                matches.push(json!({"task_id":task,"snippet":snippet}));
-                if matches.len() >= 50 {
-                    break;
-                }
-            }
-        }
+        let matches = search_matches(&conn, q)?;
         Ok(json!({"matches":matches}))
     })())
+}
+
+fn search_matches(conn: &Connection, q: &str) -> Result<Vec<Value>> {
+    let pattern = format!(
+        "%{}%",
+        q.replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_")
+    );
+    let mut stmt = conn.prepare(
+        "SELECT task_id,data FROM agent_task_events WHERE kind IN ('user/message','assistant/message','user/interjection') AND data LIKE ?1 ESCAPE '\\' ORDER BY timestamp DESC,seq DESC LIMIT 2000",
+    )?;
+    let rows = stmt
+        .query_map([pattern], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut seen = std::collections::HashSet::new();
+    let mut matches = Vec::new();
+    for (task, data) in rows {
+        if seen.contains(&task) {
+            continue;
+        }
+        let data: Value = serde_json::from_str(&data).unwrap_or_default();
+        // LIKE also hits JSON keys and escapes; keep only real text matches.
+        if let Some(snippet) = snippet(&event_text(&data), q, 24) {
+            seen.insert(task.clone());
+            matches.push(json!({"task_id":task,"snippet":snippet}));
+            if matches.len() >= 50 {
+                break;
+            }
+        }
+    }
+    Ok(matches)
+}
+
+#[derive(Deserialize)]
+pub struct SidebarQuery {
+    mode: String,
+    dock: Option<String>,
+    plugins: Option<String>,
+    workspace: Option<String>,
+    #[serde(default)]
+    archived: bool,
+    #[serde(default)]
+    offset: usize,
+    limit: Option<usize>,
+    q: Option<String>,
+    watch: Option<String>,
+}
+
+/// The sidebar needs a label and status, never a complete prompt or event log.
+/// Keep /tasks unchanged for clients which consume the original task records.
+pub async fn sidebar(
+    State(state): State<AgentServiceState>,
+    axum::extract::Query(query): axum::extract::Query<SidebarQuery>,
+) -> Response {
+    let root = state.workspace.root().to_path_buf();
+    response(
+        tokio::task::spawn_blocking(move || {
+            let conn = agent_service::open_db(&root)?;
+            sidebar_page(&conn, &root, query)
+        })
+        .await
+        .unwrap_or_else(|e| Err(e.into())),
+    )
+}
+
+fn sidebar_page(conn: &Connection, root: &FsPath, query: SidebarQuery) -> Result<Value> {
+    ensure!(
+        matches!(query.mode.as_str(), "chat" | "code" | "directory"),
+        "invalid mode"
+    );
+    let directory = query.mode == "directory";
+    let dock = query.dock.as_deref().unwrap_or_default();
+    ensure!(dock.is_empty() || (directory && matches!(dock, "all" | "workspace" | "chat")), "invalid scope");
+    let workspace = query.workspace.as_deref().unwrap_or_default();
+    let limit = query
+        .limit
+        .unwrap_or(24)
+        .clamp(1, 200);
+    let q = query.q.as_deref().unwrap_or_default().trim();
+    let snippets = if dock.is_empty() && q.chars().count() >= 2 {
+        search_matches(conn, q)?
+    } else {
+        vec![]
+    };
+    let hits: Vec<_> = snippets
+        .iter()
+        .filter_map(|s| s["task_id"].as_str())
+        .collect();
+    let watch: Vec<_> = query
+        .watch
+        .as_deref()
+        .unwrap_or_default()
+        .split(',')
+        .filter(|s| !s.is_empty())
+        .collect();
+    // This table is created lazily on the first approval, so it can be absent.
+    let mut approvals = std::collections::HashSet::new();
+    if conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='tool_approval_pending')",
+        [], |r| r.get::<_, bool>(0),
+    )? {
+        let mut stmt = conn.prepare("SELECT DISTINCT task_id FROM tool_approval_pending")?;
+        approvals = stmt.query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<_>>()?;
+    }
+    // Page only matching roots. A separate set keeps active tasks and the last
+    // observed running IDs visible to notifications without moving page offsets.
+    let mut stmt = conn.prepare(
+        "WITH candidates AS (
+           SELECT t.id, t.updated_at, COALESCE(m.pinned,0) AS pin
+           FROM agent_tasks t
+           LEFT JOIN agent_session_meta m ON m.task_id=t.id
+           LEFT JOIN plugin_sessions p ON p.task_id=t.id
+           WHERE (?1 OR (t.parent_task_id IS NULL AND COALESCE(m.archived,0)=?2
+             AND (p.plugin_id IS NOT NULL OR COALESCE(m.kind,'code')='chat')=?3))
+           AND (?10='' OR (t.parent_task_id IS NULL AND COALESCE(m.archived,0)=0 AND
+               (?10='all' OR (?10='chat' AND (p.plugin_id IS NOT NULL OR m.kind='chat'))
+                OR (?10='workspace' AND p.plugin_id IS NULL AND COALESCE(m.kind,'code')<>'chat'
+                  AND (?11='' OR replace(COALESCE(m.workspace,?12),char(92),'/')=?11)))))
+           AND (trim(t.prompt)<>'' OR t.status IN ('running','cancelling')
+             OR EXISTS(SELECT 1 FROM agent_task_events e WHERE e.task_id=t.id AND e.kind='user/message'))
+           AND (?4='' OR instr(lower(COALESCE(NULLIF(trim(m.title),''),t.prompt)),lower(?4))>0
+             OR (?10<>'' AND (instr(lower(t.id),lower(?4))>0 OR instr(lower(COALESCE(m.workspace,'')),lower(?4))>0))
+             OR (?10<>'' AND (instr(lower(t.prompt),lower(?4))>0
+                OR p.plugin_id IN (SELECT value FROM json_each(?13))))
+             OR t.id IN (SELECT value FROM json_each(?5)))
+           ORDER BY (?10<>'' AND t.status IN ('running','cancelling')) DESC,pin DESC,t.updated_at DESC,t.id LIMIT ?6 OFFSET ?7
+         ), selected AS (
+           SELECT id, 0 AS extra FROM candidates
+           UNION ALL
+           SELECT t.id, 1 FROM agent_tasks t WHERE ?8
+             AND (t.status IN ('running','cancelling') OR t.id IN (SELECT value FROM json_each(?9)))
+             AND t.id NOT IN (SELECT id FROM candidates)
+         )
+         SELECT t.id,substr(ltrim(t.prompt),1,96),t.model,t.status,t.created_at,t.updated_at,
+                t.parent_task_id,p.plugin_id,m.title,COALESCE(m.pinned,0),COALESCE(m.archived,0),
+                m.workspace,m.kind,s.extra
+         FROM selected s JOIN agent_tasks t ON t.id=s.id
+         LEFT JOIN agent_session_meta m ON m.task_id=t.id
+         LEFT JOIN plugin_sessions p ON p.task_id=t.id
+         ORDER BY s.extra,(?10<>'' AND t.status IN ('running','cancelling')) DESC,COALESCE(m.pinned,0) DESC,t.updated_at DESC,t.id"
+    )?;
+    let rows = stmt.query_map(
+        params![
+            directory,
+            query.archived,
+            query.mode == "chat",
+            q,
+            serde_json::to_string(&hits)?,
+            limit + 1,
+            query.offset,
+            !directory && query.offset == 0 && q.is_empty(),
+            serde_json::to_string(&watch)?,
+            dock, workspace.replace('\\', "/"), crate::tools::file_edit::display_path(root),
+            serde_json::to_string(&query.plugins.as_deref().unwrap_or_default().split(',')
+                .filter(|id| !id.is_empty()).take(128).collect::<Vec<_>>())?
+        ],
+        |r| {
+            let plugin: Option<String> = r.get(7)?;
+            let chat =
+                plugin.is_some() || r.get::<_, Option<String>>(12)?.as_deref() == Some("chat");
+            let workspace = if chat {
+                None
+            } else {
+                let path = r.get::<_, Option<String>>(11)?.map(PathBuf::from);
+                Some(crate::tools::file_edit::display_path(
+                    path.as_deref().unwrap_or(root),
+                ))
+            };
+            Ok((
+                r.get::<_, bool>(13)?,
+                json!({
+                    "task_id":r.get::<_,String>(0)?, "prompt":r.get::<_,String>(1)?,
+                    "model":r.get::<_,String>(2)?, "status":r.get::<_,String>(3)?,
+                    "created_at":r.get::<_,i64>(4)?, "updated_at":r.get::<_,i64>(5)?,
+                    "parent_task_id":r.get::<_,Option<String>>(6)?, "plugin_id":plugin,
+                    "title":r.get::<_,Option<String>>(8)?, "pinned":r.get::<_,bool>(9)?,
+                    "archived":r.get::<_,bool>(10)?, "workspace":workspace,
+                    "kind":if chat {"chat"} else {"code"}, "awaiting_approval":approvals.contains(&r.get::<_,String>(0)?)
+                }),
+            ))
+        },
+    )?;
+    let mut tasks = vec![];
+    let mut extra = vec![];
+    for row in rows {
+        let (watched, task) = row?;
+        if watched {
+            extra.push(task);
+        } else {
+            tasks.push(task);
+        }
+    }
+    let more = tasks.len() > limit;
+    if more {
+        let overflow = tasks.pop().unwrap();
+        if query.offset == 0
+            && !directory
+            && q.is_empty()
+            && (matches!(overflow["status"].as_str(), Some("running" | "cancelling"))
+                || overflow["task_id"]
+                    .as_str()
+                    .is_some_and(|id| watch.contains(&id)))
+        {
+            extra.push(overflow);
+        }
+    }
+    Ok(json!({"tasks":tasks,"extra":extra,"more":more,"matches":snippets}))
 }
 
 pub async fn projects(State(state): State<AgentServiceState>) -> Response {
@@ -305,6 +584,7 @@ pub(crate) async fn read_projects(state: &AgentServiceState) -> anyhow::Result<V
 
 #[derive(Deserialize)]
 pub struct ProjectInput {
+    #[serde(default)]
     path: String,
     title: Option<String>,
 }
@@ -313,7 +593,27 @@ pub async fn add_project(
     Json(input): Json<ProjectInput>,
 ) -> Response {
     response((|| {
-        let canonical = std::fs::canonicalize(input.path.trim()).context("项目目录不存在")?;
+        let root = state.workspace.root();
+        let canonical = if input.path.trim().is_empty() {
+            let name = input.title.as_deref().unwrap_or("").trim();
+            ensure!(!name.is_empty() && name.len() <= 240 && !name.starts_with('.') && !name.contains(['/', '\\', ':']) && !name.chars().any(char::is_control), "请填写有效的项目名称");
+            let base = managed_projects(root)?;
+            let parent = base.join(agent_service::uuid_like());
+            std::fs::create_dir(&parent)?;
+            let project = parent.join(name);
+            std::fs::create_dir(&project)?;
+            project
+        } else {
+            let dir = std::fs::canonicalize(input.path.trim()).context("服务器项目目录不存在")?;
+            let host = root.canonicalize()?;
+            ensure!(!dir.starts_with(host.join(".codex-workspace-mcp")) && !dir.starts_with(host.join("chat-assets"))
+                && !dir.starts_with(host.join("uploads")) && (dir == host || !host.starts_with(&dir)), "请选择独立的项目资料目录");
+            if let Some(base) = std::env::var_os("GROW_CHAT_ASSETS_DIR").filter(|p| !p.is_empty())
+                && let Ok(base) = std::fs::canonicalize(base) {
+                ensure!(!dir.starts_with(&base) && !base.starts_with(&dir), "不可使用会话目录");
+            }
+            dir
+        };
         ensure!(canonical.is_dir(), "请选择项目目录");
         let path = crate::tools::file_edit::strip_verbatim_prefix(&canonical);
         let title = input
@@ -338,6 +638,78 @@ pub async fn add_project(
         Ok(json!({"path":path,"title":title}))
     })())
 }
+fn managed_projects(root: &FsPath) -> Result<PathBuf> {
+    let base = root.canonicalize()?.join(".codex-workspace-mcp/projects");
+    std::fs::create_dir_all(&base)?;
+    ensure!(base.canonicalize()? == base, "项目存储目录无效");
+    Ok(base)
+}
+
+#[derive(Deserialize)]
+pub struct ProjectFile {
+    path: String,
+    relative: String,
+}
+
+fn project_destination(root: &FsPath, input: &ProjectFile) -> Result<PathBuf> {
+    let project = FsPath::new(&input.path);
+    let base = managed_projects(root)?;
+    ensure!(project.parent().and_then(FsPath::parent) == Some(&base) && project.canonicalize()? == project, "请选择网页创建的项目");
+    let conn = agent_service::open_db(root)?;
+    ensure!(conn.query_row("SELECT EXISTS(SELECT 1 FROM agent_projects WHERE path=?1)", [&input.path], |r| r.get::<_,bool>(0))?, "项目未登记");
+    let mut target = project.to_owned();
+    let mut parts = input.relative.split('/').peekable();
+    while let Some(part) = parts.next() {
+        ensure!(!part.trim().is_empty() && !part.starts_with('.') && !part.contains(['\\', ':']) && !part.chars().any(char::is_control), "文件路径无效");
+        target.push(part);
+        if parts.peek().is_some() {
+            match std::fs::create_dir(&target) {
+                Ok(()) => (),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+                Err(e) => return Err(e.into()),
+            }
+            ensure!(target.symlink_metadata()?.is_dir() && target.canonicalize()? == target, "子目录无效");
+        }
+    }
+    Ok(target)
+}
+
+pub async fn import_project_file(
+    State(state): State<AgentServiceState>,
+    axum::extract::Query(input): axum::extract::Query<ProjectFile>,
+    body: axum::body::Body,
+) -> Response {
+    use futures::StreamExt;
+    use tokio::io::AsyncWriteExt;
+    use sha2::{Digest, Sha256};
+    response(async {
+        let target = project_destination(state.workspace.root(), &input)?;
+        let tmp = tempfile::NamedTempFile::new_in(target.parent().context("目录无效")?)?;
+        let mut file = tokio::fs::File::from_std(tmp.reopen()?);
+        let mut stream = body.into_data_stream();
+        let mut size = 0;
+        let mut digest = Sha256::new();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk?;
+            size += chunk.len();
+            ensure!(size <= crate::media::attachments::MAX_BYTES, "单个文件不能超过 100 MiB");
+            digest.update(&chunk);
+            file.write_all(&chunk).await?;
+        }
+        file.flush().await?;
+        file.sync_all().await?;
+        drop(file);
+        if let Err(e) = tmp.persist_noclobber(&target) {
+            if e.error.kind() != std::io::ErrorKind::AlreadyExists { return Err(e.into()); }
+            ensure!(target.symlink_metadata()?.is_file() && target.metadata()?.len() == size as u64, "已有同名文件，未覆盖");
+            let mut existing = Sha256::new();
+            std::io::copy(&mut std::fs::File::open(target)?, &mut existing)?;
+            ensure!(existing.finalize() == digest.finalize(), "已有同名文件，未覆盖");
+        }
+        Ok(json!({"bytes":size}))
+    }.await)
+}
+
 pub async fn rename_project(
     State(state): State<AgentServiceState>,
     Json(input): Json<ProjectInput>,
@@ -1559,6 +1931,33 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_pages_preserve_search_watched_tasks_and_full_prompts() {
+        let root = history_root("sidebar");
+        seed_history(&root);
+        let conn = agent_service::open_db(&root).unwrap();
+        let page = |offset, q: &str| {
+            let query: SidebarQuery = serde_json::from_value(json!({
+                "mode":"code", "offset":offset, "limit":1, "watch":"deploy", "q":q
+            })).unwrap();
+            sidebar_page(&conn, &root, query).unwrap()
+        };
+        conn.execute("UPDATE agent_tasks SET prompt=?1 WHERE id='report'", ["x".repeat(10000)]).unwrap();
+        let head = page(0, "");
+        assert_eq!(head["tasks"][0]["task_id"], "report");
+        assert_eq!(head["tasks"][0]["prompt"].as_str().unwrap().len(), 96);
+        assert_eq!(head["extra"][0]["task_id"], "deploy");
+        assert_eq!(head["more"], true);
+        assert_eq!(page(1, "")["tasks"][0]["task_id"], "deploy");
+        conn.execute("UPDATE agent_session_meta SET title='rare match',pinned=1 WHERE task_id='deploy'", []).unwrap();
+        assert_eq!(page(0, "rare")["tasks"][0]["task_id"], "deploy");
+        assert_eq!(page(0, "")["tasks"][0]["task_id"], "deploy");
+        let len: i64 = conn.query_row("SELECT length(prompt) FROM agent_tasks WHERE id='report'", [], |r| r.get(0)).unwrap();
+        assert_eq!(len, 10000);
+        drop(conn);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn history_messages_scope_by_task_and_search_every_conversation() {
         let root = history_root("messages");
         seed_history(&root);
@@ -1781,5 +2180,39 @@ mod tests {
         // The limit is capped so one call cannot walk the whole state database.
         let capped = list_sessions(&root, &json!({"limit": 500})).unwrap();
         assert_eq!(listed(&capped).len(), 2);
+    }
+
+    #[test]
+    fn session_file_root_falls_back_to_private_for_existing_task_file() {
+        let root = history_root("file-root-fallback");
+        let project = root.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let private = private_files(&root, "task_a").unwrap();
+        let other = private_files(&root, "task_b").unwrap();
+
+        std::fs::write(private.join("only_private.svg"), "<svg/>").unwrap();
+        std::fs::write(private.join("both.txt"), "private").unwrap();
+        std::fs::write(project.join("both.txt"), "project").unwrap();
+        std::fs::write(other.join("secret.txt"), "other").unwrap();
+
+        assert_eq!(session_file_root(&root, "task_a", &project, "only_private.svg").unwrap(), private);
+        assert_eq!(session_file_root(&root, "task_a", &project, "both.txt").unwrap(), project);
+        assert_eq!(session_file_root(&root, "task_a", &project, "missing.svg").unwrap(), project);
+        assert_eq!(session_file_root(&root, "task_a", &project, "../task_b/secret.txt").unwrap(), project);
+        assert!(session_file_root(&root, "task_a", &project, other.join("secret.txt").to_str().unwrap()).is_err());
+
+        // Code session sees existing project uploads/ tree and sibling writes in nested dirs,
+        // while private uploads still take precedence and chat sessions stay strictly private.
+        let proj_nested = project.join("uploads/case1");
+        std::fs::create_dir_all(&proj_nested).unwrap();
+        std::fs::write(proj_nested.join("plan.docx"), "docx").unwrap();
+        std::fs::write(private.join("uploads/priv.docx"), "priv").unwrap();
+        std::fs::write(project.join("uploads/priv.docx"), "proj_shadow").unwrap();
+        assert_eq!(session_file_root(&root, "task_a", &project, "uploads/case1").unwrap(), project);
+        assert_eq!(session_file_root(&root, "task_a", &project, "uploads/case1/plan.docx").unwrap(), project);
+        assert_eq!(session_file_root(&root, "task_a", &project, "uploads/case1/reply.md").unwrap(), project);
+        assert_eq!(session_file_root(&root, "task_a", &project, "uploads/priv.docx").unwrap(), private);
+        assert_eq!(session_file_root(&root, "task_a", &project, "uploads/brand_new.md").unwrap(), private);
+        assert_eq!(session_file_root(&root, "task_a", &private, "uploads/brand_new.md").unwrap(), private);
     }
 }

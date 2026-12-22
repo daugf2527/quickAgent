@@ -1,5 +1,7 @@
 use super::*;
 use crate::state::WordMessage;
+#[path = "word_review_test.rs"]
+mod review;
 use rust_docx::{
     ast::{Align, Block, Document, Run},
     ooxml,

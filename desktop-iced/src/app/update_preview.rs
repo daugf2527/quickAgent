@@ -7,9 +7,51 @@ use crate::state::*;
 use iced::widget::{operation, scrollable, text_editor};
 use iced::Task;
 
+pub(crate) mod quote;
+mod office;
+mod review;
+mod work;
+mod rag;
+
 impl QuickAgentApp {
     pub(super) fn update_preview(&mut self, msg: Message) -> Task<Message> {
+        if matches!(&msg, Message::PreviewFileAt { .. } | Message::SelectPreviewTab(_)
+            | Message::ClosePreviewTab(_) | Message::RefreshActivePreviewTab
+            | Message::TogglePreviewMarkdown | Message::ToggleEditorOverview
+            | Message::PreviewEditorAction(_) | Message::EditorPage(..)) {
+            if self.state.preview_selection.take().is_some() {
+                crate::widgets::clear_preview_highlight();
+            }
+        }
         match msg {
+            Message::PreviewReview(action) => self.update_preview_review(action),
+            Message::PreviewOffice(action) => self.update_office_preview(action),
+            Message::PreviewSelected { position, rendered } => {
+                self.state.preview_selection = self.state.active_preview_tab_mut()
+                    .and_then(|tab| quote::capture(tab, position, rendered));
+                Task::none()
+            }
+            Message::DismissPreviewSelection => {
+                self.state.preview_selection = None;
+                Task::none()
+            }
+            Message::AskPreviewSelection => {
+                let Some(selected) = self.state.preview_selection.take() else { return Task::none() };
+                if self.state.active_dock != ActiveDock::Home || !self.state.right_open
+                    || !self.state.active_preview_tab().is_some_and(|t| t.path == selected.quote.path && !t.loading) {
+                    return Task::none();
+                }
+                let list = &mut self.state.composer_quotes;
+                list.retain(|s| s.quote != selected.quote || s.anchor != selected.anchor);
+                list.push(selected);
+                self.state.draft_editor.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+                crate::widgets::clear_preview_highlight();
+                operation::focus("main-chat-input")
+            }
+            Message::RemovePreviewQuote(i) => {
+                if i < self.state.composer_quotes.len() { self.state.composer_quotes.remove(i); }
+                operation::focus("main-chat-input")
+            }
             Message::LoadWorkspaceFiles => {
                 let workspace = self.state.active_workspace();
                 if self.state.workspace_files_root.as_deref() != Some(workspace.as_str()) {
@@ -51,14 +93,19 @@ impl QuickAgentApp {
             }
             Message::PreviewFileAt { path, lines } => {
                 let ws = self.state.active_workspace();
+                self.state.preview_review.ensure(&ws).located=None;
+                self.state.preview_review.ensure(&ws).desk.rag.clear();
+                self.state.preview_review.ensure(&ws).desk.panel=Panel::Closed;
                 let norm_path = strip_verbatim_prefix(&path).replace('\\', "/");
 
                 // Unified React-aligned click routing:
-                // 1) Office / PDF / SQLite -> launch corresponding Studio plugin
+                // 1) Supported Office documents open read-only next to chat.
                 // 2) Images (raster + SVG) -> display image inline + Lightbox
                 // 3) Code / Text / Markdown -> open editable code editor (or #L jump / Markdown render)
                 let kind = classify_file_open_kind(&norm_path);
-                if let FileOpenKind::Plugin { slot_id } = kind {
+                let inline_office = self.state.active_dock == ActiveDock::Home && !self.state.editor_overview
+                    && OfficeFormat::for_file(&norm_path).is_some();
+                if let FileOpenKind::Plugin { slot_id } = kind && !inline_office {
                     return self.update(Message::OpenOfficeInWebEditor {
                         path: norm_path,
                         slot_id: slot_id.to_string(),
@@ -72,14 +119,14 @@ impl QuickAgentApp {
                 let (is_img, is_svg) = match kind {
                     FileOpenKind::Image { is_svg } => (true, is_svg),
                     FileOpenKind::Code { .. } => (false, false),
-                    FileOpenKind::Plugin { .. } => unreachable!(),
+                    FileOpenKind::Plugin { .. } => (false, false),
                 };
 
                 let already_loaded = if let Some(idx) = self
                     .state
                     .open_preview_tabs
                     .iter()
-                    .position(|t| t.path == norm_path)
+                    .position(|t| t.workspace == ws && t.path == norm_path)
                 {
                     self.state.active_preview_idx = idx;
                     let tab = &mut self.state.open_preview_tabs[idx];
@@ -104,6 +151,8 @@ impl QuickAgentApp {
                         None
                     };
                     self.state.open_preview_tabs.push(OpenPreviewTab {
+                        office: None,
+                        workspace: ws.clone(),
                         path: norm_path.clone(),
                         editor_columns: 0,
                         editor_viewport: Default::default(),
@@ -124,22 +173,25 @@ impl QuickAgentApp {
                 };
 
                 if already_loaded {
+                    let project=self.sync_project(ws);
                     if let Some((start, _)) = lines {
                         let y = (start.saturating_sub(5) as f32)
                             * views::right_panel::PREVIEW_CODE_LINE_HEIGHT;
-                        return operation::scroll_to(
+                        return Task::batch([project,operation::scroll_to(
                             views::right_panel::preview_code_scroll_id(),
                             scrollable::AbsoluteOffset { x: 0.0, y },
-                        );
+                        )]);
                     }
-                    return Task::none();
+                    return project;
                 }
 
-                self.fetch_preview_tab_doc(norm_path)
+                Task::batch([self.fetch_preview_tab_doc(norm_path),self.sync_project(ws)])
             }
             Message::SelectPreviewTab(idx) => {
-                if idx < self.state.open_preview_tabs.len() {
+                if self.state.open_preview_tabs.get(idx).is_some_and(|t| t.workspace == self.state.active_workspace()) {
                     self.state.active_preview_idx = idx;
+                    let ws=self.state.active_workspace();
+                    self.state.preview_review.ensure(&ws).desk.panel=Panel::Closed;
                     return self.restore_preview_scroll();
                 }
                 Task::none()
@@ -147,6 +199,12 @@ impl QuickAgentApp {
             Message::ClosePreviewTab(idx) => {
                 if idx < self.state.open_preview_tabs.len() {
                     self.state.open_preview_tabs.remove(idx);
+                    if idx == self.state.active_preview_idx {
+                        let ws = self.state.active_workspace();
+                        self.state.active_preview_idx = self.state.open_preview_tabs.iter()
+                            .rposition(|t| t.workspace == ws).unwrap_or(0);
+                        return self.ensure_preview_catalog();
+                    }
                     if self.state.open_preview_tabs.is_empty() {
                         self.state.active_preview_idx = 0;
                     } else if self.state.active_preview_idx >= self.state.open_preview_tabs.len() {
@@ -171,13 +229,13 @@ impl QuickAgentApp {
                 }
                 self.update(Message::LoadWorkspaceFiles)
             }
-            Message::WorkspaceDocLoaded(path, Ok(doc)) => {
+            Message::WorkspaceDocLoaded(workspace, path, Ok((doc, office))) => {
                 let mut scroll_target: Option<usize> = None;
                 if let Some(idx) = self
                     .state
                     .open_preview_tabs
                     .iter()
-                    .position(|t| t.path == path)
+                    .position(|t| t.workspace == workspace && t.path == path)
                 {
                     let tab = &mut self.state.open_preview_tabs[idx];
                     tab.loading = false;
@@ -187,6 +245,7 @@ impl QuickAgentApp {
                     tab.saving = false;
                     tab.editor_columns = Self::preview_columns(&doc.text);
                     tab.editor_viewport.set(None);
+                    tab.office = office;
                     tab.doc = Some(doc);
                     if idx == self.state.active_preview_idx {
                         scroll_target = tab.highlight_lines.map(|(s, _)| s);
@@ -202,17 +261,17 @@ impl QuickAgentApp {
                 }
                 Task::none()
             }
-            Message::WorkspaceDocLoaded(path, Err(e)) => {
+            Message::WorkspaceDocLoaded(workspace, path, Err(e)) => {
                 if let Some(tab) = self
                     .state
                     .open_preview_tabs
                     .iter_mut()
-                    .find(|t| t.path == path)
+                    .find(|t| t.workspace == workspace && t.path == path)
                 {
                     tab.loading = false;
                     tab.error = Some(e.clone());
                 }
-                self.notify_toast(e, true)
+                if self.state.active_workspace() == workspace { self.notify_toast(e, true) } else { Task::none() }
             }
             Message::TogglePreviewMarkdown => {
                 if let Some(tab) = self.state.active_preview_tab_mut() {
@@ -268,6 +327,13 @@ impl QuickAgentApp {
                 self.reveal_preview_cursor()
             }
             Message::PreviewSaveActiveFile => {
+                let root=self.state.active_workspace();
+                if let Some(path)=self.state.active_preview_tab().map(|t|t.path.clone()){
+                    let desk=&mut self.state.preview_review.ensure(&root).desk;
+                    if desk.guard().is_err() || desk.locked(&root,&path).unwrap_or(true) {
+                        return self.notify_toast("有锁定内容或审阅记录已变化，请在意见页核对",true);
+                    }
+                }
                 let Some(client) = self.state.client.clone() else {
                     return self.notify_toast("本地内核尚未连接，无法保存文件", true);
                 };
@@ -286,25 +352,26 @@ impl QuickAgentApp {
                     async move {
                         let p_clone = path.clone();
                         let snapshot = next_text.clone();
+                        let root = ws.clone();
                         let res = tokio::task::spawn_blocking(move || {
                             client
-                                .patch_workspace_doc(Some(&ws), &p_clone, &base_ver, &next_text, false)
+                                .patch_workspace_doc(Some(&root), &p_clone, &base_ver, &next_text, false)
                                 .map_err(|e| format!("{e:#}"))
                         })
                         .await
                         .unwrap_or_else(|e| Err(e.to_string()));
-                        (path, snapshot, res)
+                        (ws, path, snapshot, res)
                     },
-                    |(path, snapshot, res)| Message::PreviewFileSaved(path, snapshot, res),
+                    |(ws, path, snapshot, res)| Message::PreviewFileSaved(ws, path, snapshot, res),
                 )
             }
-            Message::PreviewFileSaved(path, saved_text, res) => {
+            Message::PreviewFileSaved(workspace, path, saved_text, res) => {
                 let mut notice = None;
                 if let Some(tab) = self
                     .state
                     .open_preview_tabs
                     .iter_mut()
-                    .find(|t| t.path == path)
+                    .find(|t| t.workspace == workspace && t.path == path)
                 {
                     tab.saving = false;
                     match res {
@@ -434,7 +501,7 @@ impl QuickAgentApp {
     pub(super) fn ensure_preview_catalog(&mut self) -> Task<Message> {
         let browsing = self.state.editor_overview
             || (self.state.right_open && self.state.inspector_tab == InspectorTab::Preview
-                && self.state.open_preview_tabs.is_empty());
+                && self.state.active_preview_tab().is_none());
         if browsing && self.state.workspace_files_root.as_deref() != Some(self.state.active_workspace().as_str()) {
             self.update(Message::LoadWorkspaceFiles)
         } else {
@@ -443,6 +510,26 @@ impl QuickAgentApp {
     }
 
     pub(super) fn fetch_preview_tab_doc(&self, path: String) -> Task<Message> {
+        let workspace = self.state.active_workspace();
+        if let Some(format) = OfficeFormat::for_file(&path) {
+            let ws = workspace.clone();
+            let raw = path.clone();
+            let source = self.state.client.clone().zip(self.state.active_task_id.clone());
+            return Task::perform(async move {
+                let result = tokio::task::spawn_blocking(move || {
+                    let bytes = if let Some((client, tid)) = source {
+                        client.download_workspace_file_bytes(&tid, &raw)
+                            .map_err(|e| format!("读取文件失败，{e:#}"))?
+                    } else {
+                        let file = resolve_workspace_file_within_root(&ws, &raw).map_err(|e| e.to_string())?;
+                        std::fs::read(file).map_err(|e| format!("读取文件失败，{e}"))?
+                    };
+                    quote::office_bytes(format, raw, bytes)
+                })
+                    .await.unwrap_or_else(|e| Err(e.to_string()));
+                Message::WorkspaceDocLoaded(workspace, path, result)
+            }, |msg| msg);
+        }
         let (Some(client), Some(tid)) =
             (self.state.client.clone(), self.state.active_task_id.clone())
         else {
@@ -456,7 +543,7 @@ impl QuickAgentApp {
                         let bytes = text.len();
                         Ok(WorkspaceDoc {
                             path: p2,
-                            version: String::new(),
+                            version: compute_doc_version(text.as_bytes()),
                             bytes,
                             line_ending: "\n".into(),
                             truncated: false,
@@ -469,7 +556,7 @@ impl QuickAgentApp {
                     .unwrap_or_else(|e| Err(format!("{e}")));
                     (req_path, res)
                 },
-                |(p, r)| Message::WorkspaceDocLoaded(p, r),
+                move |(p, r)| Message::WorkspaceDocLoaded(workspace.clone(), p, r.map(|doc| (doc, None))),
             );
         };
         let req_path = path.clone();
@@ -485,7 +572,7 @@ impl QuickAgentApp {
                 .unwrap_or_else(|e| Err(format!("{e}")));
                 (req_path, res)
             },
-            |(p, r)| Message::WorkspaceDocLoaded(p, r),
+            move |(p, r)| Message::WorkspaceDocLoaded(workspace.clone(), p, r.map(|doc| (doc, None))),
         )
     }
 

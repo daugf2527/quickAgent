@@ -1,3 +1,4 @@
+import { useMarkupWorker } from './useMarkupWorker.ts'
 import { Fragment, useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { CSSProperties, ReactNode, Ref } from 'react'
 import clsx from 'clsx'
@@ -153,8 +154,10 @@ export function CodeBlock({
     body: ReactNode
   } | null>(null)
   const settledRef = useRef(false)
+  const large = highlighting && trimmed.length >= 1500
+  const highlighted = useMarkupWorker('code', large && !streaming, trimmed, lang)
   const streamedBody = useMemo(() => {
-    if (!highlighting) {
+    if (!highlighting || large) {
       sessionRef.current = null
       lineCacheRef.current = null
       settledRef.current = false
@@ -205,12 +208,12 @@ export function CodeBlock({
       code: trimmed, lang, generation: frame.generation, frame, groups, pending, nextLine, body,
     }
     return body
-  }, [streaming, highlighting, trimmed, lang, loaded])
+  }, [streaming, highlighting, trimmed, lang, loaded, large])
   const html = useMemo(
     () => (highlighting && streaming !== true && streamedBody === undefined
-      ? highlightToHtml(trimmed, lang)
+      ? large && !highlighted?.failed ? highlighted?.value : highlightToHtml(trimmed, lang)
       : undefined),
-    [streaming, highlighting, streamedBody, trimmed, lang, loaded],
+    [streaming, highlighting, streamedBody, trimmed, lang, loaded, large, highlighted],
   )
   const [copied, setCopied] = useState(false)
   // Chat cards keep source columns and scroll sideways, as a source view does.

@@ -429,3 +429,268 @@ pub fn apply(wb: &mut Workbook, op: Operation) -> Result<()> {
         Operation::Sheets { change } => manage_sheets(wb, change),
     }
 }
+
+/// Fill the top row of `range` down through all subsequent rows in `range`,
+/// shifting relative cell references inside formulas just like Excel `Ctrl+D`.
+pub fn fill_down(wb: &mut Workbook, sheet: &str, range: &str) -> Result<usize> {
+    let i = wb.sheet_index(sheet)?;
+    let r = Range::parse(range)?;
+    ensure!(
+        r.end.row > r.start.row,
+        "fill_down requires at least 2 rows in range"
+    );
+    ensure!(r.size() <= MAX_SELECTION, "range exceeds selection limit");
+    let mut filled = 0usize;
+    for col in r.start.col..=r.end.col {
+        let src_a1 = Coord {
+            row: r.start.row,
+            col,
+        }
+        .a1();
+        let src = wb.sheets[i].cells.get(&src_a1).cloned();
+        for row in (r.start.row + 1)..=r.end.row {
+            let dst_a1 = Coord { row, col }.a1();
+            let delta = (row - r.start.row) as i32;
+            match &src {
+                Some(cell) if !cell.raw.is_empty() => {
+                    let next_raw = if let Some(f) = &cell.formula {
+                        format!("={}", crate::formula::shift_relative(f, delta, 0))
+                    } else {
+                        cell.raw.clone()
+                    };
+                    let mut next_cell = Cell::from_raw(next_raw);
+                    next_cell.style = cell.style.clone();
+                    wb.sheets[i].cells.insert(dst_a1, next_cell);
+                    filled += 1;
+                }
+                _ => {
+                    if let Some(existing) = wb.sheets[i].cells.get_mut(&dst_a1) {
+                        let style = existing.style.clone();
+                        *existing = Cell::from_raw(String::new());
+                        existing.style = style;
+                        filled += 1;
+                    }
+                }
+            }
+        }
+    }
+    recalculate(wb);
+    Ok(filled)
+}
+
+/// Sort data rows below `header_row` by column `col`, keeping header row and any bottom `=SUM(` total row fixed.
+pub fn sort_sheet_by_column(
+    wb: &mut Workbook,
+    sheet: &str,
+    col: u32,
+    header_row: u32,
+    ascending: bool,
+) -> Result<usize> {
+    let i = wb.sheet_index(sheet)?;
+    ensure!((1..=COLS).contains(&col), "column out of range");
+    let s = &mut wb.sheets[i];
+    let mut max_r = 0u32;
+    let mut max_c = 0u32;
+    for (a1, c) in &s.cells {
+        if !c.raw.is_empty()
+            && let Ok(p) = Coord::parse(a1)
+        {
+            max_r = max_r.max(p.row);
+            max_c = max_c.max(p.col);
+        }
+    }
+    if max_r <= header_row {
+        return Ok(0);
+    }
+    let start_row = header_row + 1;
+    let mut end_row = max_r;
+    if end_row > start_row {
+        let has_sum = (1..=max_c).any(|c| {
+            let a1 = Coord { row: end_row, col: c }.a1();
+            s.cells
+                .get(&a1)
+                .and_then(|cell| cell.formula.as_deref())
+                .is_some_and(|f| f.to_ascii_uppercase().contains("SUM("))
+        });
+        if has_sum {
+            end_row -= 1;
+        }
+    }
+    if end_row <= start_row {
+        return Ok(0);
+    }
+    let mut rows_buf: Vec<(u32, Vec<(u32, Cell)>)> = Vec::new();
+    for r in start_row..=end_row {
+        let mut row_cells = Vec::new();
+        for c in 1..=max_c {
+            let a1 = Coord { row: r, col: c }.a1();
+            if let Some(cell) = s.cells.remove(&a1) {
+                row_cells.push((c, cell));
+            }
+        }
+        rows_buf.push((r, row_cells));
+    }
+    let sort_key = |row: &[(u32, Cell)]| -> (u8, f64, String) {
+        let Some((_, cell)) = row.iter().find(|(c, _)| *c == col) else {
+            return (2, 0.0, String::new());
+        };
+        if cell.raw.is_empty() {
+            return (2, 0.0, String::new());
+        }
+        match &cell.value {
+            crate::model::Value::Number(n) if n.is_finite() => (0, *n, String::new()),
+            _ => (1, 0.0, cell.display.to_lowercase()),
+        }
+    };
+    rows_buf.sort_by(|a, b| {
+        let ka = sort_key(&a.1);
+        let kb = sort_key(&b.1);
+        let ord = match (ka.0, kb.0) {
+            (2, 2) => std::cmp::Ordering::Equal,
+            (2, _) => std::cmp::Ordering::Greater,
+            (_, 2) => std::cmp::Ordering::Less,
+            (0, 0) => ka.1.partial_cmp(&kb.1).unwrap_or(std::cmp::Ordering::Equal),
+            _ => ka.2.cmp(&kb.2),
+        };
+        if ascending { ord } else { ord.reverse() }
+    });
+    let count = rows_buf.len();
+    for (idx, (orig_r, row_cells)) in rows_buf.into_iter().enumerate() {
+        let new_r = start_row + idx as u32;
+        let delta = new_r as i32 - orig_r as i32;
+        for (c, mut cell) in row_cells {
+            if delta != 0
+                && let Some(f) = &cell.formula
+            {
+                let shifted = crate::formula::shift_relative(f, delta, 0);
+                let style = cell.style.clone();
+                let origin = cell.origin.clone();
+                cell = Cell::from_raw(format!("={shifted}"));
+                cell.style = style;
+                cell.origin = origin;
+            }
+            s.cells.insert(Coord { row: new_r, col: c }.a1(), cell);
+        }
+    }
+    recalculate(wb);
+    Ok(count)
+}
+
+/// Literal search-and-replace across one worksheet or the entire workbook.
+pub fn search_replace(
+    wb: &mut Workbook,
+    sheet: Option<&str>,
+    query: &str,
+    replacement: &str,
+    case_sensitive: bool,
+    dry_run: bool,
+) -> Result<usize> {
+    ensure!(!query.is_empty(), "query must not be empty");
+    ensure_text(replacement)?;
+    let filter = sheet.map(|s| wb.sheet_index(s)).transpose()?;
+    let mut total_matches = 0usize;
+    let needle_lower = query.to_lowercase();
+
+    for (idx, s) in wb.sheets.iter_mut().enumerate() {
+        if filter.is_some_and(|f| f != idx) {
+            continue;
+        }
+        for cell in s.cells.values_mut() {
+            if cell.raw.is_empty() {
+                continue;
+            }
+            let hits = if case_sensitive {
+                cell.raw.matches(query).count()
+            } else {
+                cell.raw.to_lowercase().matches(&needle_lower).count()
+            };
+            if hits == 0 {
+                continue;
+            }
+            total_matches += hits;
+            if !dry_run {
+                let next_raw = if case_sensitive {
+                    cell.raw.replace(query, replacement)
+                } else {
+                    replace_case_insensitive(&cell.raw, query, replacement)
+                };
+                let style = cell.style.clone();
+                let origin = cell.origin.clone();
+                *cell = Cell::from_raw(next_raw);
+                cell.style = style;
+                cell.origin = origin;
+            }
+        }
+    }
+    if !dry_run && total_matches > 0 {
+        recalculate(wb);
+    }
+    Ok(total_matches)
+}
+
+fn replace_case_insensitive(haystack: &str, needle: &str, replacement: &str) -> String {
+    let needle_chars: Vec<char> = needle.chars().flat_map(|c| c.to_lowercase()).collect();
+    if needle_chars.is_empty() {
+        return haystack.to_owned();
+    }
+    let mut folded: Vec<(char, usize, usize)> = Vec::new();
+    for (byte_i, ch) in haystack.char_indices() {
+        let byte_end = byte_i + ch.len_utf8();
+        for lc in ch.to_lowercase() {
+            folded.push((lc, byte_i, byte_end));
+        }
+    }
+    let nlen = needle_chars.len();
+    let mut out = String::with_capacity(haystack.len());
+    let mut cursor = 0usize;
+    let mut i = 0usize;
+    while i + nlen <= folded.len() {
+        if (0..nlen).all(|k| folded[i + k].0 == needle_chars[k]) {
+            let start = folded[i].1;
+            let end = folded[i + nlen - 1].2;
+            out.push_str(&haystack[cursor..start]);
+            out.push_str(replacement);
+            cursor = end;
+            i += nlen;
+        } else {
+            i += 1;
+        }
+    }
+    out.push_str(&haystack[cursor..]);
+    out
+}
+
+/// Auto-fit column widths on `sheet` based on cell display widths (CJK = 2 units, ASCII = 1 unit).
+pub fn auto_fit_columns(
+    wb: &mut Workbook,
+    sheet: &str,
+    columns: Option<&[u32]>,
+) -> Result<Vec<(u32, f64)>> {
+    let i = wb.sheet_index(sheet)?;
+    let mut max_units: BTreeMap<u32, usize> = BTreeMap::new();
+    for (a1, cell) in &wb.sheets[i].cells {
+        if cell.display.is_empty() {
+            continue;
+        }
+        let Ok(c) = Coord::parse(a1) else { continue };
+        if let Some(cols) = columns
+            && !cols.contains(&c.col)
+        {
+            continue;
+        }
+        let units: usize = cell
+            .display
+            .chars()
+            .map(|ch| if ch.is_ascii() { 1 } else { 2 })
+            .sum();
+        let entry = max_units.entry(c.col).or_insert(0);
+        *entry = (*entry).max(units);
+    }
+    let mut updated = Vec::new();
+    for (col, units) in max_units {
+        let width = ((units as f64) + 3.5).clamp(10.0, 44.0);
+        set_width(&mut wb.sheets[i], col, width)?;
+        updated.push((col, width));
+    }
+    Ok(updated)
+}

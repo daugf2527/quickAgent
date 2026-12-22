@@ -3,7 +3,7 @@ use super::{
     reader::{decode, direct_editable_run},
     *,
 };
-use crate::ast::{Block, Cell, Document, Media, Page, Row, Run};
+use crate::ast::{Block, BlockStyle, Cell, Document, Media, Page, Row, Run};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{
@@ -30,6 +30,7 @@ pub fn export(doc: &Document) -> Result<Vec<u8>> {
         && doc.page == old.page
         && doc.blocks == old.blocks
         && doc.media == old.media
+        && doc.block_styles == old.block_styles
     {
         return Ok(original.unwrap());
     }
@@ -86,7 +87,7 @@ fn edit_document(
         }
         let mut body = String::new();
         for block in &doc.blocks {
-            body += &render_block(block, ctx)?;
+            body += &render_block(block, doc.block_styles.get(block.id()), ctx)?;
         }
         sections = render_section(&doc.page)?;
         return Ok(format!(
@@ -125,7 +126,7 @@ fn edit_document(
         name_end(raw, source.root_range.start)..name_end(raw, source.root_range.start),
         ns,
     ));
-    if old.blocks != doc.blocks || old.media != doc.media {
+    if old.blocks != doc.blocks || old.media != doc.media || old.block_styles != doc.block_styles {
         let span = inner(raw, body)?;
         let top_nodes: BTreeMap<_, _> = body
             .children()
@@ -176,11 +177,11 @@ fn edit_document(
                 for &(was, old_b, node) in group {
                     if let Some(&(new_idx, new_b)) = new_by_id.get(old_b.id()) {
                         let image_changed = matches!(new_b, Block::Image {media_id,..} if old.media.get(media_id)!=doc.media.get(media_id));
-                        if new_b != old_b || image_changed {
+                        if new_b != old_b || image_changed || old.block_styles.get(old_b.id()) != doc.block_styles.get(new_b.id()) {
                             any_changed = true;
                             inner_edits.push((
                                 node.range(),
-                                patch_block(raw, node, old_b, new_b, ctx)?,
+                                patch_block(raw, node, old_b, new_b, old.block_styles.get(old_b.id()), doc.block_styles.get(new_b.id()), ctx)?,
                             ));
                         } else if was != new_idx {
                             any_changed = true;
@@ -199,7 +200,7 @@ fn edit_document(
                 items.push((Some(top_node), rendered));
             } else if let Some(&(was, old_b, n)) = anchors.get(b.id()) {
                 let image_changed = matches!(b, Block::Image {media_id,..} if old.media.get(media_id)!=doc.media.get(media_id));
-                if b == old_b && !image_changed {
+                if b == old_b && !image_changed && old.block_styles.get(b.id()) == doc.block_styles.get(b.id()) {
                     items.push((
                         Some(n),
                         if was == i {
@@ -209,10 +210,10 @@ fn edit_document(
                         },
                     ));
                 } else {
-                    items.push((Some(n), patch_block(raw, n, old_b, b, ctx)?));
+                    items.push((Some(n), patch_block(raw, n, old_b, b, old.block_styles.get(b.id()), doc.block_styles.get(b.id()), ctx)?));
                 }
             } else {
-                items.push((None, render_block(b, ctx)?));
+                items.push((None, render_block(b, doc.block_styles.get(b.id()), ctx)?));
             }
         }
         let mut after = weave(
@@ -457,7 +458,11 @@ fn patch_section(raw: &str, n: Node<'_, '_>, p: &Page) -> Result<String> {
     ))
 }
 
-fn p_properties(b: &Block, ctx: &Writer) -> Vec<(&'static str, String)> {
+fn p_properties(
+    b: &Block,
+    style: Option<&BlockStyle>,
+    ctx: &Writer,
+) -> Vec<(&'static str, String)> {
     let mut props = Vec::new();
     let align = match b {
         Block::Heading { level, align, .. } => {
@@ -483,6 +488,28 @@ fn p_properties(b: &Block, ctx: &Writer) -> Vec<(&'static str, String)> {
         }
         _ => None,
     };
+    if let Some(style) = style {
+        if let Some(mult) = style.line_spacing {
+            let line = (mult * 240.0).round().clamp(120.0, 2400.0) as u32;
+            props.push((
+                "spacing",
+                format!(r#"<w:spacing w:line="{line}" w:lineRule="auto"/>"#),
+            ));
+        }
+        let mut ind_attrs = String::new();
+        if let Some(lvl) = style.indent_level.filter(|l| *l > 0) {
+            let left = (lvl.min(6) as u32) * 420;
+            ind_attrs += &format!(r#" w:left="{left}""#);
+        }
+        if let Some(chars) = style.first_line_indent_chars.filter(|c| *c > 0.0) {
+            let fl_chars = (chars * 100.0).round().clamp(10.0, 2000.0) as u32;
+            let fl_twips = (chars * 240.0).round().clamp(24.0, 4800.0) as u32;
+            ind_attrs += &format!(r#" w:firstLine="{fl_twips}" w:firstLineChars="{fl_chars}""#);
+        }
+        if !ind_attrs.is_empty() {
+            props.push(("ind", format!(r#"<w:ind{ind_attrs}/>"#)));
+        }
+    }
     if let Some(align) = align {
         props.push(("jc", format!(r#"<w:jc w:val="{}"/>"#, align.xml())));
     }
@@ -529,6 +556,19 @@ fn run_properties(r: &Run) -> Result<Vec<(&'static str, String)>> {
             format!(r#"<w:u w:val="{}"/>"#, if u { "single" } else { "none" }),
         ));
     }
+    if let Some(highlight) = &r.highlight {
+        let hex = highlight
+            .strip_prefix('#')
+            .context("highlight must be #RRGGBB")?;
+        ensure!(
+            hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()),
+            "invalid run highlight"
+        );
+        props.push((
+            "shd",
+            format!(r#"<w:shd w:val="clear" w:color="auto" w:fill="{hex}"/>"#),
+        ));
+    }
     Ok(props)
 }
 fn run_text(s: &str) -> Result<String> {
@@ -570,7 +610,7 @@ fn render_run(r: &Run) -> Result<String> {
         run_text(&r.text)?
     ))
 }
-fn render_block(b: &Block, ctx: &mut Writer) -> Result<String> {
+fn render_block(b: &Block, style: Option<&BlockStyle>, ctx: &mut Writer) -> Result<String> {
     let id = esc(b.id());
     Ok(match b {
         Block::Table { rows, .. } => {
@@ -613,7 +653,10 @@ fn render_block(b: &Block, ctx: &mut Writer) -> Result<String> {
             format!(r#"<w:p de:id="{id}"><w:r><w:br w:type="page"/></w:r></w:p>"#)
         }
         _ => {
-            let mut p = format!(r#"<w:p de:id="{id}">{}"#, wrap("pPr", p_properties(b, ctx)));
+            let mut p = format!(
+                r#"<w:p de:id="{id}">{}"#,
+                wrap("pPr", p_properties(b, style, ctx))
+            );
             for r in b.runs().unwrap() {
                 p += &render_run(r)?;
             }
@@ -651,7 +694,7 @@ fn render_cell(c: &Cell, ctx: &mut Writer) -> Result<String> {
         out += "</w:tcPr>";
     }
     for b in &c.blocks {
-        out += &render_block(b, ctx)?;
+        out += &render_block(b, None, ctx)?;
     }
     Ok(out + "</w:tc>")
 }
@@ -661,6 +704,8 @@ fn patch_block(
     n: Node<'_, '_>,
     old: &Block,
     new: &Block,
+    old_style: Option<&BlockStyle>,
+    new_style: Option<&BlockStyle>,
     ctx: &mut Writer,
 ) -> Result<String> {
     match (old, new) {
@@ -708,13 +753,15 @@ fn patch_block(
                 weave(raw, inner(raw, n)?, tracked, children, None),
             )
         }
-        _ if old.runs().is_some() && new.runs().is_some() => patch_paragraph(raw, n, old, new, ctx),
+        _ if old.runs().is_some() && new.runs().is_some() => {
+            patch_paragraph(raw, n, old, new, old_style, new_style, ctx)
+        }
         _ => {
             ensure!(
                 std::mem::discriminant(old) == std::mem::discriminant(new),
                 "cannot convert a drawing, page break or table in place"
             );
-            render_block(new, ctx)
+            render_block(new, new_style, ctx)
         }
     }
 }
@@ -768,11 +815,11 @@ fn patch_cell(
                     if &old.blocks[i] == p {
                         ensure_id(raw, e, p.id())
                     } else {
-                        patch_block(raw, e, &old.blocks[i], p, ctx)?
+                        patch_block(raw, e, &old.blocks[i], p, None, None, ctx)?
                     },
                 ))
             } else {
-                Ok((None, render_block(p, ctx)?))
+                Ok((None, render_block(p, None, ctx)?))
             }
         })
         .collect::<Result<Vec<_>>>()?;
@@ -788,15 +835,17 @@ fn patch_paragraph(
     n: Node<'_, '_>,
     old: &Block,
     new: &Block,
+    old_style: Option<&BlockStyle>,
+    new_style: Option<&BlockStyle>,
     ctx: &mut Writer,
 ) -> Result<String> {
     let p = child(n, "pPr");
     let mut tracked = Vec::new();
     let mut items = Vec::new();
     let (a, b) = (old.runs().unwrap(), new.runs().unwrap());
-    let mut change = p_properties(new, ctx);
-    let previous = p_properties(old, ctx);
-    let managed: Vec<_> = ["pStyle", "numPr", "jc", "outlineLvl"]
+    let mut change = p_properties(new, new_style, ctx);
+    let previous = p_properties(old, old_style, ctx);
+    let managed: Vec<_> = ["pStyle", "numPr", "spacing", "ind", "jc", "outlineLvl"]
         .into_iter()
         .filter(|tag| previous.iter().find(|v| v.0 == *tag) != change.iter().find(|v| v.0 == *tag))
         .collect();

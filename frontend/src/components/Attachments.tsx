@@ -8,7 +8,8 @@ import { RichFileIcon, fileVisualMeta, formatFileSize } from './RichFileIcon.tsx
 import css from './Attachments.module.css'
 
 export interface AttachmentRef { attachmentId: string; name: string; bytes: number; mediaType?: string; width?: number; height?: number }
-export interface AttachmentSubmission { files: readonly File[]; signal: AbortSignal; requestId: string; onProgress: (label: string) => void }
+export type UploadState = { file: File; percent: number; phase: 'uploading' | 'processing' | 'ready' | 'sending' }
+export interface AttachmentSubmission { engineering?: import('../api.ts').EngineeringSelection; files: readonly File[]; signal: AbortSignal; requestId: string; onProgress: (state: UploadState) => void }
 
 /**
  * The files a session has picked but not sent. They belong to the session, not
@@ -30,19 +31,33 @@ export function AttachmentRail({
   items,
   onRemove,
   disabled = false,
+  progress,
 }: {
   items: readonly DraftAttachment[]
   onRemove: (id: string) => void
   disabled?: boolean
+  progress?: UploadState | undefined
 }) {
   if (items.length === 0) return null
   return (
     <div className={css.rail} aria-label="待发送附件">
-      {items.map(item => {
+      {items.map((item, index) => {
+        const active = progress ? items.findIndex(i => i.file === progress.file) : -1
+        const phase = active < 0 ? undefined : index < active ? 'ready' : index > active ? 'queued' : progress?.phase
+        const percent = progress?.percent ?? 0
+        const label = phase === 'uploading' ? '上传中 ' + percent + '%' : phase === 'processing' ? '服务器处理中' :
+          phase === 'sending' ? '发送中' : phase === 'ready' ? '已上传' : phase === 'queued' ? '等待上传' : ''
+        const meter = phase === 'uploading' || phase === 'processing' || phase === 'sending'
+          ? <span className={css.track} role="progressbar" aria-label={item.file.name} aria-valuetext={label}
+              aria-valuenow={phase === 'uploading' ? percent : undefined}>
+              <span className={phase === 'uploading' ? css.fill : css.busy} style={phase === 'uploading' ? {width: percent + '%'} : undefined}/>
+            </span> : null
         if (item.preview) {
           return (
             <div key={item.id} className={css.imageChip} title={`${item.file.name} · ${formatFileSize(item.file.size)}`}>
               <img src={item.preview} alt={item.file.name} className={css.imageThumb} />
+              {label && <span className={css.imageStatus}>{phase === 'uploading' ? percent + '%' : phase === 'processing' ? '处理中' : label}</span>}
+              {meter}
               <button
                 type="button"
                 className={clsx(css.removeBtn, css.imageRemoveBtn)}
@@ -65,7 +80,8 @@ export function AttachmentRail({
             </span>
             <div className={css.meta}>
               <span className={css.name}>{item.file.name}</span>
-              <span className={css.sub}>{meta.label}{sizeLabel ? ` · ${sizeLabel}` : ''}</span>
+              <span className={css.sub}>{label ? <><span className={css.state}>{label}</span> · {sizeLabel}</> : <>{meta.label}{sizeLabel ? ` · ${sizeLabel}` : ''}</>}</span>
+              {meter}
             </div>
             <button
               type="button"

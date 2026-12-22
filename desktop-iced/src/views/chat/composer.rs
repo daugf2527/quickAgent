@@ -345,6 +345,35 @@ pub(in crate::views) fn view_target_composer<'a>(
     };
 
     let mut card_inner = column![].spacing(if compact { 7 } else { 10 });
+    if !compact && !app.composer_quotes.is_empty() {
+      let mut items = column![].spacing(4);
+      for (i,s) in app.composer_quotes.iter().enumerate() {
+        let quote = &s.quote;
+        let name = workspace_basename(&quote.path);
+        let source = format!("{} · {}", truncate_single_line(&name, 32), quote.location);
+        let excerpt = truncate_single_line(&quote.text, 72);
+        let remove = button(container(ui_icon(UiIcon::Close, 13.0, ink2)).id(format!("remove-preview-quote-{i}")))
+            .padding(5)
+            .style(flat_button(p.brand_soft, p.bg_tint_hover, ink1, 6.0.into()))
+            .on_press(Message::RemovePreviewQuote(i));
+        items = items.push(
+            container(row![
+                ui_icon(UiIcon::Doc, 15.0, brand_deep),
+                column![
+                    text(source).size(11.0).font(semibold_font()).shaping(text::Shaping::Advanced).color(brand_deep),
+                    text(excerpt).size(12.5).shaping(text::Shaping::Advanced).color(ink1),
+                ].spacing(3).width(Length::Fill),
+                button(text("出处").size(12.).color(brand_deep).shaping(text::Shaping::Advanced))
+                    .style(iced::widget::button::text)
+                    .on_press(Message::PreviewReview(crate::state::NoteAction::Work(crate::state::Work::Source(i)))),
+                composer_tip(remove, "取消引用".into(), p),
+            ].spacing(8).align_y(Alignment::Center))
+            .padding([7, 10]).width(Length::Fill)
+            .style(move |_| flat_surface(p.brand_soft, 8.0.into())),
+        );
+      }
+      card_inner=card_inner.push(container(crate::theme::paper_scroll(items,p).height(Length::Shrink)).max_height(160.));
+    }
 
     if !attachments.is_empty() {
         let workspace = app
@@ -384,6 +413,7 @@ pub(in crate::views) fn view_target_composer<'a>(
         send.clone()
     };
     let input = text_editor(editor)
+        .id(if compact { "side-chat-input" } else { "main-chat-input" })
         .placeholder(active_placeholder)
         .on_action(editor_action)
         .font(ui_font())
@@ -611,6 +641,11 @@ pub(in crate::views) fn view_target_composer<'a>(
             composer_radius(),
         ));
 
+    if matches!(target,PermissionTarget::Main)
+        && let Some(suggestions) = super::review_suggestions::view(app,p)
+    {
+        stack_col=stack_col.push(suggestions);
+    }
     stack_col = stack_col.push(composer_card);
     stack_col.into()
 }

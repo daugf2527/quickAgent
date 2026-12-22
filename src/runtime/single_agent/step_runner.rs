@@ -321,7 +321,6 @@ impl<'s, 'a> JsStepRunner<'s, 'a> {
         turn_started: std::time::Instant,
         source: String,
         buffers: BTreeMap<String, String>,
-        pending_reply: Option<String>,
         assistant_msg: Option<Value>,
         call_id: Option<String>,
     ) -> Result<StepFlow> {
@@ -419,46 +418,6 @@ impl<'s, 'a> JsStepRunner<'s, 'a> {
 
         match final_state {
             State::Returned(_) => {
-                if let Some(reply_md) = pending_reply {
-                    if external_tool_calls == 0 {
-                        // Pure in-memory JS projection + final reply: record tool output and finish!
-                        w.context_doc.record_completed_segment(
-                            source,
-                            &runtime,
-                            &pre_fps,
-                            &logs,
-                            None,
-                            &hints,
-                            assistant_msg,
-                            call_id,
-                        );
-                        w.program = Some(runtime);
-                        if context.deliver_before_finish(w, Some(&reply_md)).await? {
-                            return Ok(StepFlow::Continue);
-                        }
-                        context.finish_turn_with_reply(w, step, reply_md).await?;
-                        return Ok(StepFlow::Stop);
-                    }
-                    // First-Trap Truncation: external host tools/virtual calls ran, so the trailing
-                    // `return <<<` was written before observing real results — discard it!
-                    let note = format!(
-                        "// [Host note: executed your JS above ({external_tool_calls} host/virtual call(s)) and discarded the premature `return <<<` so you can inspect the real result below before replying.]"
-                    );
-                    w.context_doc.record_completed_segment(
-                        source,
-                        &runtime,
-                        &pre_fps,
-                        &logs,
-                        Some(note),
-                        &hints,
-                        assistant_msg,
-                        call_id,
-                    );
-                    w.program = Some(runtime);
-                    record_step_nudge(w, &step_obs, libs);
-                    context.save_window(w).await?;
-                    return Ok(StepFlow::Continue);
-                }
                 let note = (runtime.segment_returned_explicitly() && external_tool_calls > 0).then(|| {
                     format!(
                         "// [Host note: executed your JS above ({external_tool_calls} host/virtual call(s)); inspect the real output below before returning your final answer.]"

@@ -57,11 +57,11 @@ export function extractClipboardFiles(data: DataTransfer | null | undefined): Fi
 export function clipboardHasFileUriList(data: DataTransfer | null | undefined): boolean {
   if (!data) return false
   const types = Array.from(data.types ?? [])
-  if (types.some(type => type === 'text/uri-list' || type === 'x-special/gnome-copied-files' || type === 'application/x-kde4-urilist')) {
+  if (types.some(type => type === 'x-special/gnome-copied-files' || type === 'application/x-kde4-urilist')) {
     return true
   }
   const uriList = data.getData?.('text/uri-list') ?? ''
-  return /(?:^|\n)file:\/\//i.test(uriList.trim())
+  return /^\s*file:\/\//im.test(uriList)
 }
 
 /**
@@ -139,9 +139,19 @@ export async function readFallbackClipboardImages(
   }
 }
 
-export interface PasteEventLike {
-  readonly clipboardData: DataTransfer | null | undefined
-  preventDefault(): void
+/** Some applications only supply a URI list or HTML, without text/plain. */
+export function alternatePasteText(data: DataTransfer): string {
+  const urls = data.getData('text/uri-list').split(/\r?\n/).map(line => line.trim())
+    .filter(line => line && !line.startsWith('#') && !/^file:\/\//i.test(line))
+  if (urls.length) return urls.join('\n')
+  const html = data.getData('text/html')
+  if (!html) return ''
+  // Template contents remain inert, including embedded images and scripts.
+  const template = document.createElement('template')
+  template.innerHTML = html
+  template.content.querySelectorAll('script,style,noscript').forEach(node => node.remove())
+  template.content.querySelectorAll('br,p,div,li,tr').forEach(node => node.after('\n'))
+  return template.content.textContent?.trim() ?? ''
 }
 
 export interface KeyEventLike {

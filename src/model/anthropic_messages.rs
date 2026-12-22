@@ -1082,6 +1082,7 @@ mod tests {
             1,
             1,
             None,
+            false,
             &tokio_util::sync::CancellationToken::new(),
             None,
         )

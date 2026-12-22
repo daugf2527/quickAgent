@@ -21,6 +21,9 @@ mod routes;
 mod streaming;
 mod tools;
 mod workspace_editor;
+pub(crate) mod project_archive;
+pub(crate) mod project_review;
+pub(crate) mod engineering_skills;
 
 pub use db::acquire_service_lock_and_recover;
 pub(crate) use db::{ServiceLock, schedule_terminal_maintenance};
@@ -67,6 +70,10 @@ pub enum PermissionMode {
     /// operations to the user (approval_review).
     AutoReview,
     FullAccess,
+}
+
+fn new_task_permission() -> PermissionMode {
+    PermissionMode::AutoReview
 }
 
 impl PermissionMode {
@@ -139,6 +146,7 @@ impl AgentProviderRoute {
 
 #[derive(Clone)]
 pub struct AgentServiceState {
+    pub(crate) engineering: engineering_skills::TurnSkills,
     pub workspace: Arc<crate::tools::Workspace>,
     pub model_client: Client,
     /// Shared by all task sessions created by this host.
@@ -214,7 +222,7 @@ pub struct CreateTaskRequest {
     pub prompt: String,
     #[serde(default)]
     pub model: Option<String>,
-    #[serde(default)]
+    #[serde(default = "new_task_permission")]
     pub permission_mode: PermissionMode,
 }
 
@@ -229,6 +237,8 @@ pub struct DraftSessionInput {
 
 #[derive(Debug, Deserialize)]
 pub struct ContinueTaskRequest {
+    #[serde(default)]
+    pub engineering: Option<engineering_skills::Selection>,
     #[serde(default)]
     pub program_resource: Option<String>,
     #[serde(default)]
@@ -274,6 +284,8 @@ pub struct ListTasksQuery {
 pub struct GetEventsQuery {
     #[serde(default)]
     pub after_seq: Option<i64>,
+    pub before_seq: Option<i64>,
+    pub turn_limit: Option<usize>,
     #[serde(default)]
     pub include_debug: bool,
 }
@@ -289,6 +301,8 @@ pub struct StreamEventsQuery {
 #[derive(Deserialize)]
 pub(crate) struct FileQuery {
     q: Option<String>,
+    task_id: Option<String>,
+    workspace: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

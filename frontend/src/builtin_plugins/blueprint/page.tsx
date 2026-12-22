@@ -1,3 +1,4 @@
+import { useSessionDirectory } from '../../useSessionDirectory.ts'
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { Background, BackgroundVariant, Controls, MiniMap, ReactFlow, applyEdgeChanges, applyNodeChanges, useNodesInitialized, useReactFlow, ReactFlowProvider, type Connection, type EdgeChange, type NodeChange } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
@@ -1161,11 +1162,15 @@ function DistillSessionsForm({
   const [showAll, setShowAll] = useState(false)
   const [focus, setFocus] = useState('')
   const [selected, setSelected] = useState<string[]>([])
-  const filtered = useMemo(() => filterWorkspaceSessions(sessions, root, query, showAll), [sessions, root, query, showAll])
+  const directory = useSessionDirectory(query, showAll ? '' : root)
+  const chosen = useRef(new Map<string, Task>())
+  const filtered = useMemo(() => filterWorkspaceSessions(directory.tasks, root, query, showAll), [directory.tasks, root, query, showAll])
   const toggle = (taskId: string) => {
+    const task = directory.tasks.find(t => t.task_id === taskId)
+    if (task) chosen.current.set(taskId, task)
     setSelected(cur => cur.includes(taskId) ? cur.filter(x => x !== taskId) : [...cur, taskId])
   }
-  const chosenTasks = sessions.filter(t => selected.includes(t.task_id))
+  const chosenTasks = selected.flatMap(id => chosen.current.get(id) ?? sessions.find(t => t.task_id === id) ?? [])
   return <form className={css.form} onSubmit={e => {
     e.preventDefault()
     if (!chosenTasks.length) return
@@ -1178,7 +1183,7 @@ function DistillSessionsForm({
       <span>显示全部工作区的历史会话</span>
     </label>
     <div className={css.distillList}>
-      {filtered.slice(0, 40).map(task => {
+      {filtered.map(task => {
         const checked = selected.includes(task.task_id)
         return <label key={task.task_id} className={css.distillRow}>
           <input type='checkbox' checked={checked} onChange={() => toggle(task.task_id)} />
@@ -1188,7 +1193,10 @@ function DistillSessionsForm({
           </span>
         </label>
       })}
-      {!filtered.length && <p className={css.playbookEmptyHint}>当前筛选下没有历史会话</p>}
+      {directory.more && <button type="button" disabled={directory.status === 'loading'} onClick={directory.load}>
+        {directory.status === 'error' ? '加载失败，点击重试' : directory.status === 'loading' ? '正在加载会话…' : '加载更多会话'}
+      </button>}
+      {!directory.more && !filtered.length && <p className={css.playbookEmptyHint}>当前筛选下没有历史会话</p>}
     </div>
     <Field label='补充提炼目标（可选）'>
       <textarea rows={2} value={focus} onChange={e => setFocus(e.target.value)} placeholder='例如：只提炼发版构建与验收最短路径，忽略排查日志的过程' />

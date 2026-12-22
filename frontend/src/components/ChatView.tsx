@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { HistoryRow, HistoryStart } from './HistoryWindow.tsx'
+import type { HistoryPager } from '../useSession.ts'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import clsx from 'clsx'
 import {
   IconCheckOutlineRegular,
@@ -14,6 +16,7 @@ import {
   projectUserText,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { useAgentApi } from '../host/runtime.tsx'
+import { RecheckEvidence } from './RecheckEvidence.tsx'
 import { isTerminal, type AgentEvent, type Task, type ChangesSummary } from '../api.ts'
 import { changeSummaries } from '../changes.ts'
 import { ChangesCard } from './ChangesCard.tsx'
@@ -25,7 +28,7 @@ import { markdownLabels } from '../dsh/markdown-labels.ts'
 import { writeClipboard } from '../dsh/ui-primitives/clipboard.ts'
 import { useCopyFeedback } from '../dsh/ui-primitives/use-copy-feedback.ts'
 import { t } from '../i18n.ts'
-import { awaitingModel, chatItems, classifyToolFailures, flattenItems, formatDuration, intermediateProgressNotes, latestUserQuestion, liveToolTrail, splitTurnItems, type ChatItem, type TurnEndReason, type UserQuestion } from '../model.ts'
+import { awaitingModel, chatItems, classifyToolFailures, reviewImpact, flattenItems, formatDuration, intermediateProgressNotes, latestUserQuestion, liveToolTrail, splitTurnItems, type ChatItem, type TurnEndReason, type UserQuestion } from '../model.ts'
 import { useTaskDuration } from '../useTaskDuration.ts'
 import { AssistantMessage } from './AssistantMessage.tsx'
 import type { OpenFilePreview } from '../filePreview.ts'
@@ -45,17 +48,16 @@ import { hasUserMarkdownSyntax, preserveUserLineBreaks } from './userMarkdown.ts
 /** What the AI reviewer decided in "approve for me" mode. */
 const REVIEW_LABELS: Record<string, string> = { allow: 'AI 审批 · 已允许', deny: 'AI 审批 · 已拒绝', ask: 'AI 审批 · 转交给你' }
 
-/** A failed turn's reason, clamped to a few lines; a long one opens on click. */
+/** Technical details stay available without interrupting the review. */
 function TurnErrorMessage({ message }: { message: string }) {
   const [open, setOpen] = useState(false)
-  const long = message.length > 240 || message.split('\n').length > 3
-  if (!long) return <span className={messageCss.turnErrorMessage}>{message}</span>
   return (
     <span className={messageCss.turnErrorMessage}>
-      <span className={open ? undefined : messageCss.turnErrorClamped}>{message}</span>
-      <button type="button" className={messageCss.turnErrorToggle} onClick={() => { setOpen(value => !value) }}>
-        {open ? '收起' : '展开详情'}
+      <span>本轮答复未完成，请核对已完成的工作并检查模型连接。</span>
+      <button type="button" aria-expanded={open} className={messageCss.turnErrorToggle} onClick={() => { setOpen(value => !value) }}>
+        {open ? '收起诊断' : '诊断详情'}
       </button>
+      {open && <span>{message}</span>}
     </span>
   )
 }
@@ -74,8 +76,9 @@ function UserCopyButton({ text }: { text: string }) {
 }
 
 /** User message row with automatic Markdown rendering + Raw/MD toggle and raw copy. */
-function UserTurnRow({
+const UserTurnRow = memo(function UserTurnRow({
   item,
+  skillTitles,
   turn,
   canRewind,
   taskId,
@@ -84,6 +87,7 @@ function UserTurnRow({
   onChangesUpdated,
 }: {
   item: Extract<ChatItem, { kind: 'user' }>
+  skillTitles: ReadonlyMap<string, string>
   turn: number
   canRewind: boolean
   taskId?: string | undefined
@@ -112,6 +116,17 @@ function UserTurnRow({
     >
       <div className={messageCss.userRow}>
         <div className={messageCss.userStack}>
+          {item.engineeringSkills?.length ? (
+            <div className={css.sentSkills} aria-label="本轮已选技能">
+              <span>已选 {item.engineeringSkills.length} 个技能</span>
+              {item.engineeringSkills.map(id => {
+                const progress = item.skillProgress?.[id]
+                return <span key={id} data-status={progress?.status} title={progress?.reason || undefined}>
+                  {skillTitles.get(id) ?? id}{progress && <small>{progress.status}</small>}
+                </span>
+              })}
+            </div>
+          ) : null}
           {item.attachments?.length ? <AttachmentCards items={item.attachments} onFilePreview={onFilePreview} /> : null}
           {parsed.context && (
             <details className={css.viewContextPill}>
@@ -155,7 +170,7 @@ function UserTurnRow({
       )}
     </div>
   )
-}
+})
 
 function TurnEnd({ reason, durationMs }: { reason: TurnEndReason; durationMs?: number | undefined }) {
   const durationText = durationMs !== undefined ? formatDuration(durationMs) : ''
@@ -186,9 +201,8 @@ function TurnEnd({ reason, durationMs }: { reason: TurnEndReason; durationMs?: n
           {t('message.turnError')}
           {durationText && <span className={css.turnDurationSpan}> (耗时 {durationText})</span>}
         </span>
-        <TurnErrorMessage message={reason.message} />
+        <TurnErrorMessage message={[reason.code, reason.message].filter(Boolean).join(' · ')} />
       </div>
-      {reason.code !== undefined && <code className={messageCss.turnErrorCode}>{reason.code}</code>}
     </div>
   )
 }
@@ -337,8 +351,9 @@ function UserQuestionCard({ question, onAnswer }: {
   )
 }
 
-function AssistantTurnView({
+function AssistantTurnContent({
   turn,
+  latestTurn,
   taskId,
   changes,
   trackingError,
@@ -346,6 +361,7 @@ function AssistantTurnView({
   onChangesUpdated,
   onFilePreview,
   running,
+  dockActivity,
   liveDurationMs,
   slashNames,
   onOpenTask,
@@ -354,6 +370,7 @@ function AssistantTurnView({
   answerQuestion,
 }: {
   turn: AssistantTurnData
+  latestTurn: number
   taskId: string
   changes: ChangesSummary | undefined
   trackingError: string | undefined
@@ -361,6 +378,7 @@ function AssistantTurnView({
   onFilePreview?: OpenFilePreview | undefined
   onChangesUpdated: (() => void) | undefined
   running: boolean
+  dockActivity: boolean
   liveDurationMs?: number | undefined
   slashNames: readonly string[]
   onOpenTask: (taskId: string) => void
@@ -370,7 +388,7 @@ function AssistantTurnView({
 }) {
   const isTurnRunning = !turn.closed && running
   const [userToggled, setUserToggled] = useState<boolean | null>(null)
-  const open = userToggled !== null ? userToggled : isTurnRunning
+  const open = userToggled ?? false
 
   const labels = useMemo(() => markdownLabels(t), [])
 
@@ -386,6 +404,10 @@ function AssistantTurnView({
   const progressNotes = useMemo(() => intermediateProgressNotes(process), [process])
   const failureSummary = useMemo(() => (turn.closed ? classifyToolFailures(turn.entries) : null), [turn.closed, turn.entries])
   const [diagExpanded, setDiagExpanded] = useState(false)
+  const historical = latestTurn > turn.turn
+  const discoveryOnly = turn.turnEnd?.reason.kind === 'completed' && failureSummary?.hardFailed.every(
+    failure => failure.name === 'read_tool_contracts' || failure.name === 'find_library_methods')
+  const diagnosticOnly = historical || discoveryOnly
 
   const headerLabel = useMemo(() => {
     const toolSuffix = toolCount > 0 ? ` · ${toolCount} 次工具` : ''
@@ -486,31 +508,38 @@ function AssistantTurnView({
         <div className={css.inFlightAnalyzing} role="status">{toolProgressLabel(conclusion)}</div>
       )}
 
-      {turn.closed && turn.turnEnd?.reason.kind === 'completed' && failureSummary && (
+      {turn.closed && failureSummary && (
         <>
           {failureSummary.gateBlocked.length > 0 && (
             <div className={css.gateNotice} role="status">
-              <span className={css.gateNoticeBadge}>门禁校验 / 待确认</span>
-              <span className={css.gateNoticeText}>
-                {failureSummary.gateBlocked.map(f => f.name).join('、')} 返回业务门禁拦截或待人工确认项（非程序故障），请按正文指引核定后继续。
-              </span>
+              <span className={css.gateNoticeBadge}>待确认</span>
+              <div className={css.gateNoticeText}>
+                有 {failureSummary.gateBlocked.length} 项需要人工核定，请核对依据并补齐资料后继续。
+                <details><summary>诊断详情</summary>{failureSummary.gateBlocked.map(f => f.name + ' · ' + f.reason).join('；')}</details>
+              </div>
             </div>
           )}
           {failureSummary.hardFailed.length > 0 && (
-            <div className={css.faultNotice} role="alert">
+            <div className={diagnosticOnly ? css.pastFault : css.faultNotice} role={diagnosticOnly ? 'group' : 'alert'}>
               <div className={css.faultNoticeTop}>
-                <span className={css.faultNoticeBadge}>工具执行异常</span>
+                <span className={css.faultNoticeBadge}>{historical ? '历史诊断' : discoveryOnly ? '过程记录' : '待处理'}</span>
                 <span className={css.faultNoticeText}>
-                  {failureSummary.hardFailed.map(f => f.name).join('、')} 未能在重试中恢复
+                  {discoveryOnly ? `第 ${turn.turn} 轮已完成，工具查询有异常` : historical ? `第 ${turn.turn} 轮有工具执行失败` : [...new Set(failureSummary.hardFailed.map(reviewImpact))].join(' ')}
                 </span>
-                <button type="button" className={css.faultToggleBtn} onClick={() => setDiagExpanded(v => !v)}>
-                  {diagExpanded ? '收起诊断' : '查看详情'}
+                {historical && <button type="button" className={css.faultToggleBtn} onClick={event => {
+                  const scope = event.currentTarget.closest('[data-conversation-scroll]') ?? event.currentTarget.closest('main')
+                  scope?.querySelector(`[data-chat-flow-kind="assistant"][data-turn="${latestTurn}"]`)?.scrollIntoView({block:'start'})
+                }}>{running ? '查看当前进度' : '查看最新答复'}</button>}
+                <button type="button" className={css.faultToggleBtn} aria-expanded={diagExpanded} onClick={() => setDiagExpanded(v => !v)}>
+                  {diagExpanded ? '收起诊断' : '诊断详情'}
                 </button>
               </div>
+              {!historical && !running && failureSummary.hardFailed.map(f => f.retryArgs
+                ? <RecheckEvidence key={taskId + ':' + turn.turn + ':' + f.retryArgs} raw={f.retryArgs} /> : null)}
               {diagExpanded && (
                 <ul className={css.faultDetailList}>
-                  {failureSummary.hardFailed.map(f => (
-                    <li key={f.name}><code>{f.name}</code>：{f.reason || '未返回详细错误文本'}</li>
+                  {failureSummary.hardFailed.map((f, index) => (
+                    <li key={index}><code>{f.name}</code>：{f.reason || '未返回详细错误文本'}</li>
                   ))}
                 </ul>
               )}
@@ -520,7 +549,7 @@ function AssistantTurnView({
       )}
 
       {/* 4. In-flight Indicator when concluding text hasn't arrived yet (Figure 2) */}
-      {isTurnRunning && conclusionText === '' && (
+      {!dockActivity && isTurnRunning && conclusionText === '' && (
         <div className={css.inFlightAnalyzing}>
           <TextShimmer active className={css.thinking}>
             {liveActivity(process) || '正在分析请求'}
@@ -531,7 +560,7 @@ function AssistantTurnView({
       {notes.map(note => <NoteProposal key={note.key} callId={note.callId} rawArguments={note.arguments} workspace={workspace} />)}
 
       {showChanges && changes && <ChangesCard taskId={taskId} summary={changes} running={running} onChangesUpdated={onChangesUpdated} onFilePreview={onFilePreview} />}
-      {showChanges && trackingError && <p role="status" className={css.turnNote}>部分改动未能记录：{trackingError}</p>}
+      {showChanges && trackingError && <details className={css.turnNote}><summary>部分改动未能记录，请核对文件版本 · 诊断详情</summary>{trackingError}</details>}
       {showChanges && !changes && flattenItems(turn.entries).some(item => item.kind === 'tool' && /^(write_file|replace_range|edit_file)$/.test(item.name) && item.result && !item.result.isError) && <p className={css.turnNote}>这轮没有可用的修改前后快照，无法显示准确统计或撤销。</p>}
       {/* 7. Error or Abort notices if any */}
       {turn.turnEnd && (
@@ -549,7 +578,11 @@ type ChatNode =
   | { kind: 'turn-end'; item: ChatItem & { kind: 'turn-end' } }
 
 /** Transcript column using ui-chat's ChatView frame, column width, and flow gap; the conversation scroll body scrolls it. */
-export function ChatView({ events, projectedItems, task, running, onOpenTask, onChangesUpdated, onRevealRightPanel, onFilePreview, onAnswerQuestion }: {
+const AssistantTurnView = memo(AssistantTurnContent)
+
+export function ChatView({ history, dockActivity = false, events, projectedItems, task, running, onOpenTask, onChangesUpdated, onRevealRightPanel, onFilePreview, onAnswerQuestion }: {
+  history?: HistoryPager | undefined
+  dockActivity?: boolean
   events: readonly AgentEvent[]
   projectedItems?: readonly ChatItem[]
   task?: Task | undefined
@@ -563,9 +596,13 @@ export function ChatView({ events, projectedItems, task, running, onOpenTask, on
 }) {
   const api = useAgentApi()
   const [slashNames, setSlashNames] = useState<readonly string[]>([])
+  const [skillTitles, setSkillTitles] = useState<ReadonlyMap<string, string>>(() => new Map())
   useEffect(() => {
     api.commands().then(
-      (body) => { setSlashNames(body.commands.map((command) => command.name)) },
+      (body) => {
+        setSlashNames(body.commands.map(command => command.name))
+        setSkillTitles(new Map((body.engineering ?? []).map(skill => [skill.id, skill.title])))
+      },
       () => {},
     )
   }, [api])
@@ -610,6 +647,10 @@ export function ChatView({ events, projectedItems, task, running, onOpenTask, on
     }
     : undefined
   const changes = useMemo(() => changeSummaries(events), [events])
+  const latestTurn = useMemo(() => {
+    const event = events.findLast(e => (e.type === 'turn/start' || e.type === 'turn/end') && typeof e.data.turn === 'number')
+    return Number(event?.data.turn ?? 0)
+  }, [events])
   const trackingErrors = useMemo(() => {
     const map = new Map<number, string>()
     for (const event of events) if (event.type === 'workspace/changes_error') map.set(Number(event.data.turn), String(event.data.message))
@@ -627,6 +668,7 @@ export function ChatView({ events, projectedItems, task, running, onOpenTask, on
     return lastEnd
   }, [items])
 
+  const closedTurns = useRef(new Map<string, AssistantTurnData>())
   const nodes = useMemo<ChatNode[]>(() => {
     const list: ChatNode[] = []
     let currentTurn: AssistantTurnData | null = null
@@ -638,7 +680,11 @@ export function ChatView({ events, projectedItems, task, running, onOpenTask, on
           currentTurn.entries.length > 0 ||
           !currentTurn.closed
         ) {
-          list.push({ kind: 'assistant-turn', turn: currentTurn })
+          const prior = closedTurns.current.get(currentTurn.key)
+          const reuse = currentTurn.closed && prior && prior.turnEnd === currentTurn.turnEnd
+            && prior.turn === currentTurn.turn && prior.entries.length === currentTurn.entries.length
+            && currentTurn.entries.every((item, i) => item === prior.entries[i])
+          list.push({ kind: 'assistant-turn', turn: reuse ? prior : currentTurn })
         } else if (currentTurn.turnEnd) {
           list.push({ kind: 'turn-end', item: currentTurn.turnEnd })
         }
@@ -714,6 +760,12 @@ export function ChatView({ events, projectedItems, task, running, onOpenTask, on
     return list
   }, [items, closedBefore, running])
 
+  useEffect(() => {
+    const cache = new Map<string, AssistantTurnData>()
+    for (const n of nodes) if (n.kind === 'assistant-turn' && n.turn.closed) cache.set(n.turn.key, n.turn)
+    closedTurns.current = cache
+  }, [nodes])
+
   const frame = (
     // The transcript names the conversation it renders: a jump that arrives while
     // the previous chat is still on screen must not scroll the wrong rows.
@@ -724,13 +776,18 @@ export function ChatView({ events, projectedItems, task, running, onOpenTask, on
             {acceptancePhase && <div className={chatCss.hint} role="status">{acceptancePhase}</div>}
             {items.length === 0 && !thinking && (running || task?.status !== 'draft') && <div className={chatCss.hint}>{t('app.waiting')}</div>}
 
-            {nodes.map((node) => {
+            <HistoryStart key={task?.task_id} history={history} first={events[0]?.seq}>
+            {nodes.map((node, index) => {
+              const key = node.kind === 'assistant-turn' ? node.turn.key : node.item.key
+              const turn = node.kind === 'assistant-turn' ? node.turn.turn : node.kind === 'user' ? node.turn : undefined
+              const renderRow = () => {
               if (node.kind === 'user') {
                 const canRewind = Boolean(task && !running && task.parent_task_id === null)
                 return (
                   <UserTurnRow
                     key={node.item.key}
                     item={node.item}
+                    skillTitles={skillTitles}
                     turn={node.turn}
                     canRewind={canRewind}
                     taskId={task?.task_id}
@@ -746,6 +803,7 @@ export function ChatView({ events, projectedItems, task, running, onOpenTask, on
                   <div key={node.turn.key} className={chatCss.flowItem} data-chat-flow-kind="assistant" data-turn={node.turn.turn}>
                     <AssistantTurnView
                       turn={node.turn}
+                      latestTurn={latestTurn}
                       taskId={task?.task_id ?? ''}
                       changes={changes.get(node.turn.turn)}
                       trackingError={trackingErrors.get(node.turn.turn)}
@@ -753,7 +811,8 @@ export function ChatView({ events, projectedItems, task, running, onOpenTask, on
                       onChangesUpdated={onChangesUpdated}
                       onFilePreview={onFilePreview}
                       running={running}
-                      liveDurationMs={durationInfo.currentTurnDurationMs}
+                      dockActivity={dockActivity}
+                      liveDurationMs={node.turn.closed ? undefined : durationInfo.currentTurnDurationMs}
                       slashNames={slashNames}
                       onOpenTask={onOpenTask}
                       workspace={task?.workspace}
@@ -774,11 +833,16 @@ export function ChatView({ events, projectedItems, task, running, onOpenTask, on
                   />
                 </div>
               )
+              }
+              return <HistoryRow key={key} eventKey={key} turn={turn} pinned={index >= nodes.length-4 || node.kind === 'subagent'}>
+                {renderRow()}
+              </HistoryRow>
             })}
+            </HistoryStart>
 
             {task && <ApprovalCards className={chatCss.flowItem} taskId={task.task_id} events={events} />}
 
-            {running && (() => {
+            {!dockActivity && running && (() => {
               const lastNode = nodes.at(-1)
               const hasOpenAssistantTurn = lastNode?.kind === 'assistant-turn' && !lastNode.turn.closed
               return !hasOpenAssistantTurn && (thinking || nodes.length === 0 || lastNode?.kind === 'user')

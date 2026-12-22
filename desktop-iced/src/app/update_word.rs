@@ -132,6 +132,7 @@ impl QuickAgentApp {
     pub(super) fn update_word(&mut self, msg: WordMessage) -> Task<Message> {
         use WordMessage::*;
         match msg {
+            Review(action) => self.update_word_review(action),
             Enter(opt_path) => {
                 self.state.active_dock = ActiveDock::Word;
                 self.state.word_studio.error = None;
@@ -204,6 +205,7 @@ impl QuickAgentApp {
                 Task::none()
             }
             ToggleInspector => {
+                self.state.word_studio.review.open = false;
                 self.state.word_studio.inspector_open = !self.state.word_studio.inspector_open;
                 Task::none()
             }
@@ -312,6 +314,8 @@ impl QuickAgentApp {
                 let mut cells = Vec::with_capacity(col_count);
                 for _ in 0..col_count {
                     cells.push(Cell {
+                        col_span: None,
+                        row_merge: None,
                         id: st.next_id("tc"),
                         blocks: vec![Block::Paragraph {
                             id: st.next_id("tp"),
@@ -361,6 +365,8 @@ impl QuickAgentApp {
                 let mut new_cells = Vec::with_capacity(row_count);
                 for ri in 0..row_count {
                     new_cells.push(Cell {
+                        col_span: None,
+                        row_merge: None,
                         id: st.next_id("tc"),
                         blocks: vec![Block::Paragraph {
                             id: st.next_id("tp"),
@@ -696,6 +702,9 @@ impl QuickAgentApp {
             }
             Saved(epoch, _) if epoch != self.state.word_studio.paper_epoch => Task::none(),
             Saved(_, Ok(path)) => {
+                if self.state.word_studio.file_path.as_deref() != Some(path.as_str()) {
+                    self.state.word_studio.review = WordReview::open(Some(&path), &crate::kernel::desktop_data_dir());
+                }
                 self.state.word_studio.saving = false;
                 let snapshot = self.state.word_studio.saving_document.take();
                 self.state.word_studio.dirty = snapshot.as_ref() != Some(&self.state.word_studio.document);
@@ -744,3 +753,5 @@ impl QuickAgentApp {
         }
     }
 }
+
+mod review;

@@ -18,6 +18,118 @@ use std::sync::{
 use tokio_util::sync::CancellationToken;
 
 #[tokio::test]
+async fn skill_review_rechecks_only_the_missing_question_with_saved_source() {
+    use crate::runtime::single_agent::skill_review::signal;
+    use agent_service::engineering_skills::{CATALOG, TurnSkills};
+    let ws = TestWorkspace::new("question-evidence");
+    init_task_row(ws.path(), "evidence");
+    let (mut state, captured, server) = spawn_mock_provider(ws.path(), |idx, _| {
+        if idx == 0 {
+            completion("21. 项目表已核。\n22. 同版原页未核。")
+        } else {
+            completion("21. 项目表已核。\n22. 第41页有相近条文，仅供查阅，不能直接换号。chunk-d3c071557519f1f1aecaf4509f72436c")
+        }
+    }).await;
+    state.engineering = TurnSkills {
+        task: "evidence".into(), turn: 1, active: vec![&CATALOG[2]], ..Default::default()
+    };
+    let args = json!({"question_ids":[22],"message":"DL/T 5400-2016 大风"});
+    let source = json!({"reference_edges":[{"relation":"source","reference_only":true,
+        "standard_code":"DL/T 5400-2016","document_status":"unverified","page_start":41,
+        "doc_id":"fm-10c86f9c163fa7991a476015","chunk_id":"chunk-d3c071557519f1f1aecaf4509f72436c",
+        "text":"遇到雷雨、六级及以上大风时，露天滑动模板应停止施工"}]});
+    let mut old = source.clone();
+    old["reference_edges"][0]["text"] = json!("上轮干扰原文");
+    let db = agent_service::open_db(ws.path()).unwrap();
+    for (seq,turn,output) in [(1,0,old),(2,1,source),(3,1,json!({"text_matches":[]}))] {
+        let check = signal("检索知识库",&args,&output,false).unwrap();
+        let data = json!({"turn":turn,"callId":format!("r{seq}"),"check":check});
+        db.execute("INSERT INTO agent_task_events(task_id,seq,timestamp,kind,data) VALUES ('evidence',?1,0,'engineering/check',?2)",
+            rusqlite::params![seq,data.to_string()]).unwrap();
+    }
+    run_task(state,"evidence".into(),"fake".into(),"21. 核对项目表\n22. 同版原页能否支持原条号？".into(),
+        8,CancellationToken::new(),1,false).await.unwrap();
+    let calls = captured.lock().unwrap();
+    assert_eq!(calls.len(),2);
+    let retry = calls[1].to_string();
+    assert!(retry.contains("第22题") && retry.contains("大风") && retry.contains("chunk-d3c07155"));
+    assert!(!retry.contains("第21题") && !retry.contains("上轮干扰原文"));
+    let data:String=db.query_row("SELECT data FROM agent_task_events WHERE task_id='evidence' AND kind='engineering/review'",
+        [],|r|r.get(0)).unwrap();
+    let review:Value=serde_json::from_str(&data).unwrap();
+    assert_eq!(review["questions"][1]["evidence"][0]["call_id"],"r2");
+    assert_eq!(review["questions"][1]["gaps"],json!([]));
+    assert_eq!(review["questions"][1]["block_auto_signoff"],true);
+    let replies=assistant_messages(ws.path(),"evidence");
+    assert_eq!(replies.len(),1);
+    assert!(replies[0].contains("21.") && replies[0].contains("22."));
+    server.abort();
+}
+
+#[tokio::test]
+async fn skill_review_stops_bad_drafts_before_stream_and_delivery() {
+    use agent_service::engineering_skills::TurnSkills;
+    for (limit, count) in [(1, 1), (5, 2)] {
+        let ws = TestWorkspace::new("review-delivery");
+        init_task_row(ws.path(), "gate");
+        let (mut state, captured, server) = spawn_mock_provider(ws.path(), |idx, _| {
+            if idx == 0 {
+                completion("1. 已读取项目表\n2. 100 kW / 0.75 = 145 kVA，可采用\n3. chunk-bogus 允许报审")
+            } else {
+                completion("1. 已读取项目表\n2. 100 kW / 0.75 = 145 kVA，可采用")
+            }
+        }).await;
+        state.engineering = TurnSkills {
+            task: "gate".into(), turn: 1, automatic: true, ..Default::default()
+        };
+        run_task(state, "gate".into(), "fake".into(), "1. 项目表\n2. 功率计算\n3. 查原页".into(),
+            limit, CancellationToken::new(), 1, false).await.unwrap();
+        assert_eq!(captured.lock().unwrap().len(), count);
+        let replies = assistant_messages(ws.path(), "gate");
+        assert_eq!(replies.len(), 1);
+        assert!(
+            replies[0].contains("已读取项目表")
+                && !replies[0].contains("暂不交付")
+                && !replies[0].contains("核验提示"),
+            "{replies:?}"
+        );
+        let db = agent_service::open_db(ws.path()).unwrap();
+        let blocked: i64 = db.query_row(
+            "SELECT count(*) FROM agent_task_events, json_each(data,'$.questions') AS q
+             WHERE kind='engineering/review' AND json_array_length(q.value,'$.blocked')>0",
+            [], |r| r.get(0)).unwrap();
+        assert_eq!(blocked, 2);
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn skill_review_retries_once_and_replays_original_choices() {
+    use agent_service::engineering_skills::{CATALOG, TurnSkills};
+    let ws = TestWorkspace::new("skill-review");
+    init_task_row(ws.path(), "skills");
+    let (mut state, captured, server) = spawn_mock_provider(ws.path(), |_, _| completion("仅解释了附件。")).await;
+    state.engineering = TurnSkills {
+        task: "skills".into(), turn: 1, active: CATALOG[..3].iter().collect(), ..Default::default()
+    };
+    run_task(state.clone(), "skills".into(), "fake".into(), "解释一下".into(), 8, CancellationToken::new(), 1, false).await.unwrap();
+    assert_eq!(captured.lock().unwrap().len(), 2);
+    assert!(captured.lock().unwrap()[1].to_string().contains("系统核对"));
+    let replies = assistant_messages(ws.path(), "skills");
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0], "仅解释了附件。");
+    assert!(!replies[0].contains("以下核查尚未完成"));
+    state.engineering = TurnSkills {task:"skills".into(),turn:2,automatic:true,..Default::default()};
+    run_task(state, "skills".into(), "fake".into(), "上次选了什么".into(), 8, CancellationToken::new(), 2, false).await.unwrap();
+    let calls = captured.lock().unwrap();
+    assert_eq!(calls.len(),3);
+    let system = calls[2]["messages"][0]["content"].as_str().unwrap();
+    assert!(system.contains("上一轮用户明确选择"));
+    assert!(system.contains("工程资料缺项分析 待核实"));
+    server.abort();
+}
+
+#[tokio::test]
 async fn step1_analyze_code_pure_js_dts_rust_proxy_peek_projection_and_return_heredoc() {
     let ws = TestWorkspace::new("cac-v2-step1");
     std::fs::create_dir_all(ws.path().join("src")).unwrap();

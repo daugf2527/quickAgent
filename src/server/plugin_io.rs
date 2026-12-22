@@ -229,8 +229,8 @@ mod tests {
             ("tool executor", include_str!("../runtime/single_agent/tool_executor.rs")),
             ("plugin dispatch", include_str!("plugin_io.rs")),
             ("browser", include_str!("../tools/browser_control.rs")),
-            ("attachments", include_str!("../media/attachments.rs")),
-            ("task frames", include_str!("../runtime/single_agent/task_frames.rs")),
+            ("attachments", include_str!("../media/attachments/mod.rs")),
+            ("attachments office render", include_str!("../media/attachments/office_render.rs")),
             ("function frames", include_str!("../runtime/function_frames.rs")),
             ("context assets", include_str!("../context/context_assets.rs")),
             ("vision", include_str!("../media/image_analysis.rs")),
@@ -240,7 +240,7 @@ mod tests {
             ("routes", include_str!("agent_service/routes.rs")),
             ("streaming", include_str!("agent_service/streaming.rs")),
             ("local tools", include_str!("agent_service/tools.rs")),
-            ("prompt", include_str!("../../prompts/single_agent.md")),
+            ("prompt", include_str!("../runtime/single_agent/prompts.rs")),
         ] {
             let production = if name == "turn runner" {
                 source

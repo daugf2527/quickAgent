@@ -123,6 +123,7 @@ impl crate::server::agent_service::AgentServiceState {
 
 /// The task's latest write version. A function started at this version has
 /// not seen any write numbered above it.
+#[cfg(test)]
 pub(super) fn write_clock(root: &Path, task: &str) -> Result<i64> {
     Ok(connection(root)?.query_row("SELECT COALESCE(MAX(seq),0) FROM agent_file_writer_versions WHERE task_id=?1", [task], |r| r.get(0))?)
 }
@@ -194,39 +195,6 @@ pub(super) fn refresh_baselines(root: &Path, task: &str) -> Result<Vec<String>> 
         }
     }
     Ok(moved)
-}
-
-/// A managed file that no longer matches the task's record while a turn runs:
-/// someone outside the task (the user, another agent, a program) changed it.
-pub(super) struct OutsideChange {
-    pub path: String,
-    pub current_hash: String,
-    pub change: Value,
-}
-
-/// The task's files that changed outside it since it last read or wrote
-/// them. Nothing is moved: the AI is told, and the next edit of such a file
-/// hands it the change to decide on (`Prepared::preserve`).
-pub(super) fn outside_changes(root: &Path, task: &str) -> Result<Vec<OutsideChange>> {
-    let rows: Vec<(String, String, bool, Option<Vec<u8>>)> = connection(root)?
-        .prepare("SELECT workspace,path,exists_at_baseline,bytes FROM agent_file_baselines WHERE task_id=?1")?
-        .query_map([task], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
-        .collect::<rusqlite::Result<_>>()?;
-    let mut changes = Vec::new();
-    for (workspace, path, exists, bytes) in rows {
-        if exists && bytes.is_none() {
-            continue;
-        }
-        let Ok(current) = crate::tools::file_edit::snapshot(&Path::new(&workspace).join(&path)) else { continue };
-        if current != bytes {
-            changes.push(OutsideChange {
-                current_hash: current.as_deref().map(crate::index::symbol_description::content_hash).unwrap_or_else(|| "deleted".into()),
-                change: change_summary(bytes.as_deref(), current.as_deref()),
-                path,
-            });
-        }
-    }
-    Ok(changes)
 }
 
 /// What changed between two versions of a file, small enough to show an AI:
@@ -433,8 +401,7 @@ fn proposed_content(name: &str, args: &Value, base: Option<&[u8]>) -> Result<Vec
 impl Prepared {
     /// A whole-file write by a function that started at version `started` may
     /// erase a change it never saw: another writer's version above that.
-    /// The host does not record what a function read, so a later read does not
-    /// lift this. Writing back the current content cannot lose anything.
+    #[cfg(test)]
     pub(super) fn parallel_conflict(&self, root: &Path, task: &str, owner: &str, started: i64) -> Result<bool> {
         Ok(self.conflicting_writer(root, task, owner, started)?.is_some())
     }

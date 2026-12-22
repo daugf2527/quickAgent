@@ -18,7 +18,12 @@ export interface Page { widthMm: number; heightMm: number; marginsMm: { top: num
 export interface DocxDocument {
   version: 1; title: string; page: Page; blocks: Block[]; media: Record<string, Media>; preservedPackageBase64?: string
 }
-export const id = () => 'b_' + crypto.randomUUID()
+export function id(): string {
+  if (typeof crypto.randomUUID === 'function') return 'b_' + crypto.randomUUID()
+  // LAN HTTP previews also create a paragraph before opening the document.
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  return 'b_' + Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+}
 export const paragraph = (text = '', key = id()): ParagraphBlock => ({ id: key, type: 'paragraph', align: 'left', runs: text ? [{ text }] : [] })
 export const blank = (): DocxDocument => ({ version: 1, title: '未命名文档', page: { widthMm: 210, heightMm: 297,
   marginsMm: { top: 25.4, right: 25.4, bottom: 25.4, left: 25.4 } }, blocks: [], media: {} })

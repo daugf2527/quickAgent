@@ -57,8 +57,7 @@ function put(key: string, items: readonly DraftAttachment[]): void {
 
 /**
  * Take files into a session's message. Rejected files come back as one line of
- * complaints rather than disappearing, and the oldest files fall off the end
- * once a message is full.
+ * complaints. Keep the existing selection when a message is full.
  */
 export function addAttachments(key: string, files: Iterable<File>, extensions?: readonly string[]): string {
   const accepted: DraftAttachment[] = []
@@ -75,6 +74,7 @@ export function addAttachments(key: string, files: Iterable<File>, extensions?: 
   }
   if (accepted.length > 0) {
     const all = [...attachmentsOf(key), ...accepted]
+    if (all.length > ATTACHMENT_LIMIT) errors.push(`每条消息最多添加 ${ATTACHMENT_LIMIT} 个附件，超出的 ${all.length-ATTACHMENT_LIMIT} 个文件未添加`)
     for (const overflow of all.slice(ATTACHMENT_LIMIT)) release(overflow)
     put(key, all.slice(0, ATTACHMENT_LIMIT))
   }

@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+from functools import lru_cache
 import json
 import os
 import re
@@ -1163,6 +1164,15 @@ def _summarize_drawing(meta: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+@lru_cache(maxsize=256)
+def _source_digest(path: Path, mtime_ns: int, size: int) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def _list_drawings(work_dir: Path) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     if not work_dir.is_dir():
@@ -1177,7 +1187,18 @@ def _list_drawings(work_dir: Path) -> list[dict[str, Any]]:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
         except Exception:
             continue
-        items.append(_summarize_drawing(meta))
+        summary = _summarize_drawing(meta)
+        if meta.get("file_type") in ("dwg", "dxf"):
+            source = entry / ("source." + meta["file_type"])
+            try:
+                if source.is_file() and _is_within_dir(work_dir, source):
+                    stat = source.stat()
+                    summary["source_sha256"] = meta.get("source_sha256") or _source_digest(
+                        source, stat.st_mtime_ns, stat.st_size
+                    )
+            except OSError:
+                pass
+        items.append(summary)
     items.sort(key=lambda x: x.get("uploaded_at") or "", reverse=True)
     return items
 
@@ -1339,6 +1360,7 @@ def _process_uploaded_drawing(
         "id": drawing_id,
         "filename": clean_name,
         "stored_filename": src_path.name,
+        "source_sha256": _source_digest(src_path, src_path.stat().st_mtime_ns, size_bytes),
         "file_type": file_type,
         "size_bytes": size_bytes,
         "uploaded_at": uploaded_at,

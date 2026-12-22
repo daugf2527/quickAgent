@@ -8,6 +8,7 @@ so quickAgent (9002) can complete the entire危大工程 workflow natively witho
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import json
 import os
 import shutil
@@ -258,16 +259,32 @@ def _run_shield_v3_gate(package_dir: Path, workspace: Path, draft_docx: Path) ->
     }
 
 
+@contextmanager
+def _project_environment(scope):
+    values = {"PLAN_PROJECT_SCOPE": json.dumps(scope), "RAG_V2_DOMAIN": scope["industry"]}
+    old = {key: os.environ.get(key) for key in values}
+    os.environ.update(values)
+    try:
+        yield
+    finally:
+        for key, value in old.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="quickAgent two-phase engineering plan builder & deliverer")
     parser.add_argument("--workspace", required=True, help="Plan workspace directory (contains input/, work/, output/)")
     parser.add_argument(
         "--stage",
-        choices=["check", "phase1", "apply_confirm", "phase2", "deliver", "full"],
+        choices=["check", "phase1", "review", "apply_confirm", "approve", "phase2", "deliver", "full"],
         default="full",
         help="Execution stage",
     )
     parser.add_argument("--package-dir", default=None, help="Path to 14ju-excavation-plan/2.1.31 package")
+    parser.add_argument("--project-scope")
     parser.add_argument("--delivery-script", default=None, help="Path to skills/document-renderer/scripts/delivery.py")
     parser.add_argument("--overrides-json", default=None, help="Optional path to chief-engineer overrides JSON for confirm-card lock")
     parser.add_argument("--toc-rounds", type=int, default=3, help="Max host LibreOffice TOC refresh rounds (default: 3)")
@@ -287,9 +304,6 @@ def main(argv: list[str] | None = None) -> int:
 
     t0 = time.perf_counter()
     executed_units: list[dict[str, Any]] = []
-    confirm_applied: dict[str, Any] | None = None
-    delivery_out: dict[str, Any] | None = None
-    shield_gate_out: dict[str, Any] | None = None
 
     if args.stage == "check":
         for uid in (*PHASE1_UNITS, *PHASE2_UNITS, "review-and-delivery"):
@@ -306,29 +320,91 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(payload, ensure_ascii=False))
         return 0
 
-    if args.stage in ("phase1", "full"):
+    sys.path.insert(0, str(run_script.parent))
+    import phase1_review as human
+    import project_scope as project
+
+    with human.exclusive(workspace):
+        path = workspace / "work/project-scope.json"
+        existing = project.validate(human.read(path)) if path.exists() else None
+        selected = project.load_scope(args.project_scope) if args.project_scope is not None else existing
+        if not selected:
+            print(json.dumps({"ok": False, "status": "awaiting_project_scope",
+                              "required": ["industry", "risk_level", "confirmed_by"]}))
+            return 0
+        if existing and selected != existing:
+            raise ValueError("行业、等级或确认人变化，请在新工作区重新编制，保留本版人工审阅记录")
+        if not existing:
+            human.check_existing_scope(workspace, selected)
+            human.write(path, json.dumps(selected, ensure_ascii=False))
+        with _project_environment(selected):
+            return _advance(args, workspace, package_dir, delivery_script, run_script, human, t0)
+
+
+def _advance(args, workspace, package_dir, delivery_script, run_script, human, t0):
+    python_exe = sys.executable
+    executed_units = []
+    confirm_applied = delivery_out = shield_gate_out = None
+    if args.overrides_json and args.stage not in ("review", "apply_confirm", "approve"):
+        raise ValueError("Use review, apply_confirm or approve to submit changes separately")
+    if args.stage in ("phase1", "full") and not (workspace / human.STATE).exists():
+        present = [p.is_file() for p in human.chapters(workspace, human.FIRST)]
+        if any(present) and not (workspace / "output/v5-ssot-bundle.json").is_file():
+            raise ValueError("Existing chapters lack the project bundle. Restore it before resuming.")
         for uid in PHASE1_UNITS:
+            if uid == "context" and any(present):
+                continue
+            if uid == "confirm-card" and any(present) and (workspace / human.CARD).is_file():
+                continue
+            if uid.startswith("chapter-") and present[human.FIRST.index(uid[8:])]:
+                continue
             executed_units.append(
                 _run_workunit(python_exe, run_script, uid, workspace, mode="run", timeout_secs=args.timeout)
             )
 
-    if args.stage == "apply_confirm" or (args.stage == "full" and args.overrides_json):
-        if not args.overrides_json:
-            raise ValueError("stage=apply_confirm requires --overrides-json")
-        confirm_applied = _apply_overrides(
-            python_exe, package_dir, workspace, Path(args.overrides_json).resolve(), timeout_secs=args.timeout
-        )
+    review = human.Review(workspace)
+    request = human.read(Path(args.overrides_json)) if args.overrides_json else None
+    if args.stage == "review" and args.overrides_json:
+        review.review(request)
+    elif args.stage == "approve":
+        review.approve(request)
+    elif args.stage == "apply_confirm":
+        def refresh(values):
+            card = workspace / "work" / "review-values.json"
+            human.write(card, json.dumps(values, ensure_ascii=False))
+            applied = _apply_overrides(python_exe, package_dir, workspace, card, timeout_secs=args.timeout)
+            if applied["applied"].get("result_status") != "ok":
+                raise ValueError("Parameter refresh did not complete")
+            executed_units.append(_run_workunit(python_exe, run_script, "confirm-card", workspace,
+                                                mode="run", timeout_secs=args.timeout))
+            return applied
 
-    if args.stage in ("phase2", "full"):
+        confirm_applied = review.parameters(request, refresh)
+
+    approved = review.summary()["approved"]
+    advance = args.stage == "full" and approved
+    if args.stage == "phase2" or (advance and not review.state["generated"]):
+        review.require()
+        review.state["generated"] = None
+        review.persist()
+
         for uid in PHASE2_UNITS:
+            review.require()
             executed_units.append(
                 _run_workunit(python_exe, run_script, uid, workspace, mode="run", timeout_secs=args.timeout)
             )
+        review.require()
+        review.state["generated"] = review.later_hash()
+        review.state["parameter_impacts"] = {}
+        review.persist()
 
-    if args.stage in ("deliver", "full"):
-        executed_units.append(
-            _run_workunit(python_exe, run_script, "review-and-delivery", workspace, mode="run", timeout_secs=args.timeout)
-        )
+    if args.stage == "deliver" or advance:
+        review.require(delivery=True)
+        with review.protect_reviewed_chapters():
+            executed_units.append(
+                _run_workunit(python_exe, run_script, "review-and-delivery", workspace, mode="run", timeout_secs=args.timeout)
+            )
+        review.require(delivery=True)
         delivery_out = _render_docx_with_toc_refresh(
             delivery_script,
             workspace,
@@ -337,7 +413,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         shield_gate_out = _run_shield_v3_gate(package_dir, workspace, Path(delivery_out["draft_docx"]))
 
-    confirm_card_path = workspace / "work" / "confirm-card.json"
+    confirm_card_path = workspace / human.CARD
     gate_report_path = workspace / "work" / "v5-gate-report.json"
     gate_report = json.loads(gate_report_path.read_text(encoding="utf-8")) if gate_report_path.is_file() else None
 
@@ -349,6 +425,11 @@ def main(argv: list[str] | None = None) -> int:
         "delivery_script": str(delivery_script),
         "elapsed_s": round(time.perf_counter() - t0, 3),
         "units_executed": executed_units,
+        "status": ("awaiting_human_confirmation" if not approved else
+                   "draft_ready" if delivery_out else "phase2_ready" if review.state["generated"]
+                   else "phase1_approved"),
+        "review": review.summary(),
+        "project_scope": review.scope,
         "confirm_card_path": str(confirm_card_path) if confirm_card_path.is_file() else None,
         "confirm_applied": confirm_applied,
         "v5_gate_ok": bool(gate_report.get("ok")) if isinstance(gate_report, dict) else None,

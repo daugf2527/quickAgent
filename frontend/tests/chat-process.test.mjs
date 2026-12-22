@@ -13,7 +13,34 @@ const { outputText: defaultsOutput } = ts.transpileModule(defaultsSource, { comp
 const { generationLocked, defaultsPayload } = await import('data:text/javascript;base64,' + Buffer.from(defaultsOutput).toString('base64'))
 
 let seq = 0
+test('selected engineering skills follow only their own confirmed message on replay', () => {
+  const ids = ['project-intake', 'drawing-calculation', 'construction-evidence']
+  const message = turn => event('user/message', { turn, message: { role: 'user', content: '你好我用了几个技能' } })
+  const items = chatItems([
+    event('turn/start', { engineeringSkills: ids }), message(1),
+    event('turn/start', { turn: 2, engineeringSkills: [], engineeringAuto: true }), message(2),
+    event('turn/start', { turn: 3 }), message(3),
+    event('turn/start', { turn: 4, engineeringSkills: ['owner-response'] }), message(5),
+  ]).filter(item => item.kind === 'user')
+  assert.deepEqual(items.map(item => item.engineeringSkills), [ids, undefined, undefined, undefined])
+  assert.equal(items[0].text, '你好我用了几个技能')
+})
 const event = (type, data) => ({ seq: ++seq, time: 1000 + seq, type, data: { turn: 1, ...data } })
+test('manual skill checks stay on the right message across streaming, retry, reload and cancellation', () => {
+  const events = [event('turn/start',{engineeringReview:true,engineeringSkills:['a','b']}),
+    event('user/message',{message:{content:'解释一下'}}),
+    event('engineering/check',{check:{id:'a',success:true}})]
+  const states = () => Object.values(chatItems(events).find(item=>item.kind==='user').skillProgress).map(v=>v.status)
+  assert.deepEqual(states(),['核查中','待核查'])
+  events.push(event('engineering/recheck',{items:[{id:'b',reason:'核对原图'}]}))
+  assert.deepEqual(states(),['核查中','补查中'])
+  events.push(event('turn/end',{}))
+  assert.deepEqual(states(),['未完成','未完成'])
+  events.splice(-1,0,event('engineering/review',{items:[{id:'a',status:'已完成'},{id:'b',status:'待补资料'}]}))
+  events.push(event('turn/start',{turn:2,engineeringSkills:[]}),event('user/message',{turn:2,message:{content:'继续'}}))
+  assert.deepEqual(states(),['已完成','待补资料'])
+  assert.equal(chatItems(events).filter(i=>i.kind==='user')[1].skillProgress,undefined)
+})
 const frame = (type, node_id, status, metadata, result) => event(type, { node_id, task_node_id: node_id, status, metadata, ...(result ? { result } : {}) })
 const reply = (frameId, step, content, reasoning, type = 'assistant/message') =>
   event(type, { step, task_node_id: frameId, message: { role: 'assistant', content, reasoning_content: reasoning } })

@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  alternatePasteText,
   clipboardHasFileUriList,
   extractClipboardFiles,
   isPasteShortcut,
@@ -56,9 +57,20 @@ test('readFallbackClipboardFiles decodes copied local files like .pptx from /age
   assert.equal(files[0].size, Buffer.from('PK\x03\x04pptx-demo').length)
 })
 
-test('clipboardHasFileUriList detects text/uri-list and gnome/kde copied file markers', () => {
-  assert.equal(clipboardHasFileUriList({ types: ['text/uri-list', 'text/plain'], getData: () => '' }), true)
-  assert.equal(clipboardHasFileUriList({ types: ['text/plain'], getData: () => '' }), false)
+test('web links remain text, even when the browser also advertises text/uri-list', () => {
+  const data = { types: ['text/uri-list', 'text/plain'], getData: () => '# source\r\nhttps://example.org/test' }
+  assert.equal(clipboardHasFileUriList(data), false)
+  assert.equal(alternatePasteText(data), 'https://example.org/test')
+  assert.equal(clipboardHasFileUriList({ ...data, getData: () => '' }), false)
+})
+
+test('local file lists are distinct from ordinary web links', () => {
+  for (const uri of ['file:///C:/Reports/a.docx', '# note\r\nfile:///home/me/document.docx']) {
+    assert.equal(clipboardHasFileUriList({ types: ['text/uri-list'], getData: () => uri }), true)
+  }
+  for (const type of ['x-special/gnome-copied-files', 'application/x-kde4-urilist']) {
+    assert.equal(clipboardHasFileUriList({ types: [type] }), true)
+  }
 })
 
 test('isPasteShortcut matches Ctrl+V / Meta+V only without Shift or Alt', () => {

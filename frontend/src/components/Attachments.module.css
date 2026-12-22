@@ -3,7 +3,11 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  padding: 2px 0 8px;
+  box-sizing: border-box;
+  max-height: min(180px, 26dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px 6px 8px;
 }
 
 .imageChip {
@@ -35,8 +39,10 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  min-width: 170px;
-  max-width: 248px;
+  box-sizing: border-box;
+  width: 268px;
+  max-width: 100%;
+  min-width: 0;
   padding: 7px 28px 7px 8px;
   border-radius: 12px;
   border: 1px solid var(--codex-card-border, #dfe3ea);
@@ -44,6 +50,26 @@
   color: var(--codex-text-primary, #18181b);
   transition: border-color 120ms ease, background 120ms ease;
 }
+.fileChip:has(.track) { border-color: rgba(13, 160, 116, .38); }
+.state { color: #087c5a; font-variant-numeric: tabular-nums; }
+:global(body[data-ds-dark-theme]) .state { color: #63dcb8; }
+.track {
+  height: 3px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: rgba(13, 160, 116, .15);
+}
+.fill, .busy { display: block; height: 100%; border-radius: inherit; background: #10a37f; }
+.fill { transition: width 90ms linear; }
+.busy { width: 40%; animation: working 1.1s ease-in-out infinite alternate; }
+@keyframes working { to { transform: translateX(150%); } }
+@media (prefers-reduced-motion: reduce) { .busy { animation: none; } .fill { transition: none; } }
+.imageStatus {
+  position: absolute; inset: auto 0 0; padding: 3px 0 6px; border-radius: 0 0 10px 10px;
+  text-align: center; font-size: 11px; color: white; background: rgba(0,0,0,.65);
+}
+.imageChip .track { position: absolute; inset: auto 6px 3px; }
+.removeBtn:disabled { visibility: hidden; }
 
 .fileChip:hover {
   border-color: var(--codex-border-hover, #bfc7d4);

@@ -305,6 +305,49 @@ fn selection_coordinator() -> &'static Mutex<SelectionCoordinator> {
     COORD.get_or_init(|| Mutex::new(SelectionCoordinator::default()))
 }
 
+// Read only widgets visited under the preview, even when the same text is
+// also visible in chat. Recompute ranges on release, independent of redraws.
+#[derive(Default)]
+pub(crate) struct PreviewRanges {
+    count: usize,
+    owns_anchor: bool,
+    selected: Vec<(usize, usize, String)>,
+}
+
+impl Operation for PreviewRanges {
+    fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn Operation)) {
+        visit(self);
+    }
+
+    fn custom(&mut self, _: Option<&iced::widget::Id>, bounds: Rectangle, state: &mut dyn std::any::Any) {
+        let Some(block) = state.downcast_ref::<SelectableTextState>() else { return };
+        self.count += 1;
+        let Ok(selection) = selection_coordinator().lock() else { return };
+        self.owns_anchor |= selection.anchor_owner_id == block.id;
+        if let Some((start, end)) = selection.compute_local_range(block.id, bounds, &block.layout) {
+            self.selected.push((self.count, start, block.layout.slice(start, end).to_owned()));
+        }
+    }
+}
+
+impl PreviewRanges {
+    pub(crate) fn excerpt(self) -> Option<(usize, usize, String)> {
+        if !self.owns_anchor { return None; }
+        let &(first, offset, _) = self.selected.first()?;
+        Some((first, offset, self.selected.into_iter().map(|(_, _, s)| s).collect::<Vec<_>>().join("\n")))
+    }
+}
+
+pub(crate) fn clear_preview_highlight() {
+    if let Ok(mut selection) = selection_coordinator().lock() {
+        selection.clear();
+    }
+}
+
+#[path = "preview_locator.rs"]
+mod preview_locator;
+pub(crate) use preview_locator::reveal_preview_block;
+
 fn internal_clipboard_mirror() -> &'static Mutex<Option<(String, Instant)>> {
     static MIRROR: OnceLock<Mutex<Option<(String, Instant)>>> = OnceLock::new();
     MIRROR.get_or_init(|| Mutex::new(None))
@@ -507,8 +550,9 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for SelectableRichText<Mes
     }
 
     fn operate(&mut self, tree: &mut Tree, layout: Layout<'_>, _renderer: &Renderer, op: &mut dyn Operation) {
-        let state = tree.state.downcast_ref::<SelectableTextState>();
+        let state = tree.state.downcast_mut::<SelectableTextState>();
         op.text(None, layout.bounds(), &state.layout.plain_text);
+        op.custom(None, layout.bounds(), state);
     }
 
     fn update(
@@ -628,22 +672,21 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for SelectableRichText<Mes
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 if let Ok(mut coord) = selection_coordinator().lock()
                     && coord.dragging
+                    && coord.anchor_owner_id == state.id
                 {
-                    if coord.anchor_owner_id == state.id {
-                        if let Some(pos) = cursor.land().position() {
-                            coord.focus_pt = pos;
-                            coord.anchor_bounds = bounds;
-                        }
-                        if let Some((a, b)) =
-                            coord.compute_local_range(state.id, bounds, &state.layout)
-                        {
-                            let slice = state.layout.slice(a, b);
-                            if !slice.is_empty() {
-                                coord.slices.insert(
-                                    state.id,
-                                    (bounds.y, bounds.x, slice.to_string()),
-                                );
-                            }
+                    if let Some(pos) = cursor.land().position() {
+                        coord.focus_pt = pos;
+                        coord.anchor_bounds = bounds;
+                    }
+                    if let Some((a, b)) =
+                        coord.compute_local_range(state.id, bounds, &state.layout)
+                    {
+                        let slice = state.layout.slice(a, b);
+                        if !slice.is_empty() {
+                            coord.slices.insert(
+                                state.id,
+                                (bounds.y, bounds.x, slice.to_string()),
+                            );
                         }
                     }
                     coord.dragging = false;

@@ -22,7 +22,7 @@ use std::{
 const MAX_IN: u64 = 1024 * 1024 + 1;
 const MAX_OUT: usize = 200 * 1024;
 const PAGE_BUDGET: usize = MAX_OUT - 2048;
-const NAMES: [&str; 9] = [
+const NAMES: [&str; 13] = [
     "excel__inspect",
     "excel__read_range",
     "excel__write_cells",
@@ -32,6 +32,10 @@ const NAMES: [&str; 9] = [
     "excel__search",
     "excel__create_xlsx",
     "excel__focus_view",
+    "excel__sort_range",
+    "excel__search_replace",
+    "excel__fill_down",
+    "excel__auto_fit_columns",
 ];
 
 struct Workspace {
@@ -292,6 +296,65 @@ struct Create {
     overwrite: bool,
     workbook: Workbook,
 }
+#[derive(Deserialize)]
+struct SortRange {
+    sheet: String,
+    column: String,
+    #[serde(default = "default_header_row")]
+    header_row: u32,
+    #[serde(default = "default_true")]
+    ascending: bool,
+}
+fn default_header_row() -> u32 {
+    1
+}
+fn default_true() -> bool {
+    true
+}
+#[derive(Deserialize)]
+struct SearchReplace {
+    sheet: Option<String>,
+    query: String,
+    replacement: String,
+    #[serde(default)]
+    case_sensitive: bool,
+    #[serde(default)]
+    dry_run: bool,
+}
+#[derive(Deserialize)]
+struct FillDown {
+    sheet: String,
+    range: String,
+}
+#[derive(Deserialize)]
+struct AutoFitColumns {
+    sheet: String,
+    columns: Option<Vec<String>>,
+}
+fn parse_column_spec(sheet: &crate::model::Sheet, spec: &str) -> Result<u32> {
+    let trimmed = spec.trim();
+    ensure!(!trimmed.is_empty(), "column specifier is empty");
+    if trimmed.bytes().all(|b| b.is_ascii_alphabetic()) && trimmed.len() <= 3 {
+        return Ok(Coord::parse(&format!("{trimmed}1"))?.col);
+    }
+    if let Ok(n) = trimmed.parse::<u32>()
+        && (1..=crate::model::COLS).contains(&n)
+    {
+        return Ok(n);
+    }
+    // Match header cell in rows 1..=3
+    for r in 1..=3 {
+        for (a1, cell) in &sheet.cells {
+            if let Ok(c) = Coord::parse(a1)
+                && c.row == r
+                && cell.display.trim().eq_ignore_ascii_case(trimmed)
+            {
+                return Ok(c.col);
+            }
+        }
+    }
+    bail!("cannot resolve column: {trimmed}")
+}
 fn parse<T: DeserializeOwned>(v: Value) -> Result<T> {
     serde_json::from_value(v).context("invalid tool arguments")
 }
@@ -548,6 +611,52 @@ fn call(name: &str, root: &str, mut args: Value) -> Result<Value> {
             recalculate(&mut wb);
             Workspace::save(&dir, &file, &wb, true)?;
             Ok(json!({"path":path,"worksheets":wb.sheets.len()}))
+        }
+        "excel__sort_range" => {
+            let a: SortRange = parse(args)?;
+            let idx = wb.sheet_index(&a.sheet)?;
+            let col = parse_column_spec(&wb.sheets[idx], &a.column)?;
+            let rows_sorted =
+                ops::sort_sheet_by_column(&mut wb, &a.sheet, col, a.header_row.max(1), a.ascending)?;
+            Workspace::save(&dir, &file, &wb, true)?;
+            Ok(json!({"path":path,"sheet":a.sheet,"column":Coord::column(col),"rows_sorted":rows_sorted,"ascending":a.ascending}))
+        }
+        "excel__search_replace" => {
+            let a: SearchReplace = parse(args)?;
+            let matches = ops::search_replace(
+                &mut wb,
+                a.sheet.as_deref(),
+                &a.query,
+                &a.replacement,
+                a.case_sensitive,
+                a.dry_run,
+            )?;
+            if matches > 0 && !a.dry_run {
+                Workspace::save(&dir, &file, &wb, true)?;
+            }
+            Ok(json!({"path":path,"matches":matches,"dry_run":a.dry_run}))
+        }
+        "excel__fill_down" => {
+            let a: FillDown = parse(args)?;
+            let filled = ops::fill_down(&mut wb, &a.sheet, &a.range)?;
+            Workspace::save(&dir, &file, &wb, true)?;
+            Ok(json!({"path":path,"sheet":a.sheet,"range":a.range,"filled":filled}))
+        }
+        "excel__auto_fit_columns" => {
+            let a: AutoFitColumns = parse(args)?;
+            let idx = wb.sheet_index(&a.sheet)?;
+            let cols = a
+                .columns
+                .as_ref()
+                .map(|list| {
+                    list.iter()
+                        .map(|s| parse_column_spec(&wb.sheets[idx], s))
+                        .collect::<Result<Vec<_>>>()
+                })
+                .transpose()?;
+            let updated = ops::auto_fit_columns(&mut wb, &a.sheet, cols.as_deref())?;
+            Workspace::save(&dir, &file, &wb, true)?;
+            Ok(json!({"path":path,"sheet":a.sheet,"columns_updated":updated.len()}))
         }
         _ => Err(anyhow!("unknown tool")),
     }

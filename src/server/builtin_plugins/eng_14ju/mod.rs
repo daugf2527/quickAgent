@@ -7,6 +7,8 @@
 //! - `生成十章方案` (alias `plan_build_and_deliver`): orchestrates 2.1.31 two-phase 10-chapter plan build + zero-Docker LibreOffice 3-round TOC + Shield V3 gate
 //! - `check_word_server_guardrail`: blocks `word-server` from exporting/editing/annotating engineering `.docx`
 
+mod edition;
+use standard_retrieval::reference;
 use crate::{
     server::plugin_protocol::{NativeContributions, NativeTool, ToolPermission},
     server::skill_packages::Package,
@@ -31,12 +33,26 @@ use tokio::{
 const FALLBACK_MAIYULAO_BIN: &str = ".local/bin/maiyulao-cad";
 const FALLBACK_CADPEEK_BIN: &str = ".local/bin/cadpeek-rs";
 const DEFAULT_SHIELD_V3_SCRIPT: &str = "/home/sunsun/work/v2-landing/agent-v5/packages/14ju-excavation-plan/2.1.31/skills/v5-autonomous-engine/scripts/universal_shield_v3.py";
-const LEGACY_SHIELD_V3_SCRIPT: &str = "/home/sunsun/.gemini/antigravity-cli/brain/6d259934-08e4-4765-97cb-b3b417433198/scratch/tools-v3/shield-v3/universal_shield_v3.py";
 const DEFAULT_SCAN_BLUEPRINT_2131_SCRIPT: &str = "/home/sunsun/work/v2-landing/agent-v5/packages/14ju-excavation-plan/2.1.31/skills/v5-autonomous-engine/scripts/scan_blueprint_parser.py";
 const DEFAULT_PACKAGE_2131_DIR: &str = "/home/sunsun/work/v2-landing/agent-v5/packages/14ju-excavation-plan/2.1.31";
 const DEFAULT_DELIVERY_SCRIPT: &str = "/home/sunsun/work/v2-landing/agent-v5/skills/document-renderer/scripts/delivery.py";
 const DEFAULT_TOKEN_CFG_REL: &str = ".config/14ju-qianwen-token-plan.json";
 const DEFAULT_RAG_V2_URL: &str = "http://127.0.0.1:9100";
+
+const DOCX_INSPECT_DEFAULT_TIMEOUT_SECS: u64 = 30;
+const DOCX_INSPECT_MIN_TIMEOUT_SECS: u64 = 5;
+const DOCX_INSPECT_MAX_TIMEOUT_SECS: u64 = 120;
+const DOCX_INSPECT_DEFAULT_LIMIT: u64 = 120;
+const DOCX_INSPECT_MAX_LIMIT: u64 = 500;
+const DOCX_TRACK_CHANGES_DEFAULT_TIMEOUT_SECS: u64 = 120;
+const DOCX_TRACK_CHANGES_MIN_TIMEOUT_SECS: u64 = 10;
+const DOCX_TRACK_CHANGES_MAX_TIMEOUT_SECS: u64 = 300;
+const RAG_RETRY_DEADLINE_SECS: u64 = 40;
+const RAG_PER_ATTEMPT_TIMEOUT_SECS: u64 = 18;
+const RAG_DEFAULT_TEXT_TOP_K: u64 = 8;
+const RAG_MAX_TEXT_TOP_K: u64 = 20;
+const RAG_DEFAULT_IMAGE_TOP_K: u64 = 3;
+const RAG_MAX_IMAGE_TOP_K: u64 = 5;
 
 const ENGINEERING_WORD_GUARDRAIL_MSG: &str = "ENGINEERING_WORD_GUARDRAIL: 严禁使用 word-server (office/crates/word-server) 编辑、导出或批注施工方案 .docx（不支持 comments.xml 批注、TOC 目录刷新及合并单元格表格）。请改走 Python OOXML 外置引擎（如 document-renderer）或调用 十四局工程.方案合规审稿 (universal_shield_v3.py)。";
 
@@ -99,12 +115,46 @@ fn resolve_input_path(workspace: &Workspace, raw: &str) -> Result<PathBuf> {
             .any(|c| matches!(c, Component::ParentDir)),
         "parent traversal (`..`) is not allowed in path `{trimmed}`"
     );
+    let ws_canon = workspace
+        .root()
+        .canonicalize()
+        .unwrap_or_else(|_| workspace.root().to_path_buf());
     let resolved = if candidate.is_absolute() {
         crate::tools::file_edit::strip_verbatim_prefix(candidate)
     } else {
         workspace.root().join(trimmed)
     };
-    Ok(resolved)
+    // Canonicalize the deepest existing ancestor so both existing symlink escapes
+    // and non-existent output_dir paths are strictly confined inside workspace.root().
+    let resolved_canon = if resolved.exists() {
+        resolved
+            .canonicalize()
+            .with_context(|| format!("failed to canonicalize path `{trimmed}`"))?
+    } else {
+        let mut ancestor = resolved.as_path();
+        let mut tail: Vec<std::ffi::OsString> = Vec::new();
+        while !ancestor.exists() {
+            if let Some(name) = ancestor.file_name() {
+                tail.push(name.to_os_string());
+            }
+            match ancestor.parent() {
+                Some(parent) => ancestor = parent,
+                None => bail!("path `{trimmed}` escapes workspace root"),
+            }
+        }
+        let mut base = ancestor
+            .canonicalize()
+            .with_context(|| format!("failed to canonicalize ancestor of `{trimmed}`"))?;
+        for part in tail.into_iter().rev() {
+            base.push(part);
+        }
+        base
+    };
+    ensure!(
+        resolved_canon.starts_with(&ws_canon),
+        "OUTSIDE_WORKSPACE: path `{trimmed}` resolves outside workspace root"
+    );
+    Ok(resolved_canon)
 }
 
 fn resolve_cadpeek_bin(explicit: Option<&str>) -> Result<PathBuf> {
@@ -163,17 +213,424 @@ fn resolve_shield_script(explicit: Option<&str>) -> Result<PathBuf> {
         ensure!(path.is_file(), "SHIELD_V3_SCRIPT not found: {}", path.display());
         return Ok(path);
     }
-    for candidate in [DEFAULT_SHIELD_V3_SCRIPT, LEGACY_SHIELD_V3_SCRIPT] {
-        let path = PathBuf::from(candidate);
+    let path = PathBuf::from(DEFAULT_SHIELD_V3_SCRIPT);
+    if path.is_file() {
+        return Ok(path);
+    }
+    bail!(
+        "universal_shield_v3.py not found (checked SHIELD_V3_SCRIPT and {})",
+        DEFAULT_SHIELD_V3_SCRIPT
+    )
+}
+
+fn resolve_track_changes_script() -> Result<PathBuf> {
+    if let Ok(raw) = env::var("DOCX_TRACK_CHANGES_SCRIPT")
+        && !raw.trim().is_empty()
+    {
+        let path = PathBuf::from(raw.trim());
+        ensure!(
+            path.is_file(),
+            "DOCX_TRACK_CHANGES_SCRIPT not found: {}",
+            path.display()
+        );
+        return Ok(path);
+    }
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(shield) = resolve_shield_script(None)
+        && let Some(parent) = shield.parent()
+    {
+        candidates.push(parent.join("docx_track_changes.py"));
+    }
+    candidates.push(
+        crate::resources::root()
+            .join("src/server/builtin_plugins/eng_14ju/docx_track_changes.py"),
+    );
+    candidates.push(PathBuf::from(
+        "/home/sunsun/work/v2-landing/scripts/docx_track_changes.py",
+    ));
+    for path in &candidates {
         if path.is_file() {
-            return Ok(path);
+            return Ok(path.clone());
         }
     }
     bail!(
-        "universal_shield_v3.py not found (checked SHIELD_V3_SCRIPT, {}, and {})",
-        DEFAULT_SHIELD_V3_SCRIPT,
-        LEGACY_SHIELD_V3_SCRIPT
+        "docx_track_changes.py not found (checked DOCX_TRACK_CHANGES_SCRIPT and {:?})",
+        candidates
     )
+}
+
+fn resolve_docx_inspect_script() -> Result<PathBuf> {
+    if let Ok(raw) = env::var("DOCX_INSPECT_SCRIPT")
+        && !raw.trim().is_empty()
+    {
+        let path = PathBuf::from(raw.trim());
+        ensure!(
+            path.is_file(),
+            "DOCX_INSPECT_SCRIPT not found: {}",
+            path.display()
+        );
+        return Ok(path);
+    }
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(shield) = resolve_shield_script(None)
+        && let Some(parent) = shield.parent()
+    {
+        candidates.push(parent.join("docx_inspect.py"));
+    }
+    candidates.push(
+        crate::resources::root()
+            .join("src/server/builtin_plugins/eng_14ju/docx_inspect.py"),
+    );
+    candidates.push(PathBuf::from(
+        "/home/sunsun/work/v2-landing/scripts/docx_inspect.py",
+    ));
+    for path in &candidates {
+        if path.is_file() {
+            return Ok(path.clone());
+        }
+    }
+    bail!(
+        "docx_inspect.py not found (checked DOCX_INSPECT_SCRIPT and {:?})",
+        candidates
+    )
+}
+
+async fn execute_docx_inspect(
+    workspace: Arc<Workspace>,
+    http: reqwest::Client,
+    args: Value,
+) -> Result<Value> {
+    let raw_input = args["input_docx"]
+        .as_str()
+        .context("读取Word文档 requires `input_docx`")?;
+    let input_docx = resolve_input_path(&workspace, raw_input)?;
+    ensure!(
+        input_docx.is_file(),
+        "input_docx not found: {}",
+        input_docx.display()
+    );
+    ensure!(
+        input_docx
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("docx")),
+        "input_docx must be a .docx file: {}",
+        input_docx.display()
+    );
+
+    let offset = args["offset"].as_u64().unwrap_or(0);
+    let limit = args["limit"]
+        .as_u64()
+        .unwrap_or(DOCX_INSPECT_DEFAULT_LIMIT)
+        .clamp(1, DOCX_INSPECT_MAX_LIMIT);
+    let search = args["search"].as_str().unwrap_or("").trim().to_owned();
+    let include_tables = args["include_tables"].as_bool().unwrap_or(true);
+    let include_text = args["include_text"].as_bool().unwrap_or(true);
+    let check_standards = args["check_standards"].as_bool().unwrap_or(true);
+    let timeout_secs = args["timeout_secs"]
+        .as_u64()
+        .unwrap_or(DOCX_INSPECT_DEFAULT_TIMEOUT_SECS)
+        .clamp(
+            DOCX_INSPECT_MIN_TIMEOUT_SECS,
+            DOCX_INSPECT_MAX_TIMEOUT_SECS,
+        );
+
+    let script = resolve_docx_inspect_script()?;
+    let mut cmd = tokio::process::Command::new(shield_python_executable());
+    configure_subprocess(&mut cmd);
+    cmd.arg(&script)
+        .arg(&input_docx)
+        .arg("--offset")
+        .arg(offset.to_string())
+        .arg("--limit")
+        .arg(limit.to_string())
+        .arg("--include-tables")
+        .arg(if include_tables { "true" } else { "false" })
+        .arg("--include-text")
+        .arg(if include_text { "true" } else { "false" });
+    if !search.is_empty() {
+        cmd.arg("--search").arg(&search);
+    }
+    if check_standards {
+        cmd.arg("--with-std-texts");
+    }
+
+    let started = Instant::now();
+    let output = tokio::time::timeout(Duration::from_secs(timeout_secs), cmd.output())
+        .await
+        .context("读取Word文档 timed out")??;
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        tracing::warn!(
+            tool = "读取Word文档",
+            input = %raw_input,
+            elapsed_ms,
+            exit_code = ?output.status.code(),
+            stderr = %stderr.trim(),
+            "docx_inspect failed"
+        );
+        bail!(
+            "读取Word文档 failed (exit {:?}): {} {}",
+            output.status.code(),
+            stderr.trim(),
+            stdout.trim()
+        );
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut report: Value = serde_json::from_str(stdout.trim())
+        .with_context(|| format!("invalid JSON from docx_inspect.py: {}", stdout.trim()))?;
+
+    let ws_root = workspace
+        .root()
+        .canonicalize()
+        .unwrap_or_else(|_| workspace.root().to_path_buf());
+    let input_canon = input_docx
+        .canonicalize()
+        .unwrap_or_else(|_| input_docx.clone());
+    let rel_in = input_canon
+        .strip_prefix(&ws_root)
+        .ok()
+        .map(|p| p.to_string_lossy().replace('\\', "/"));
+    report["path"] = json!(rel_in.as_deref().unwrap_or(raw_input));
+
+    let std_texts = report
+        .as_object_mut()
+        .and_then(|obj| obj.remove("standard_scan_texts"));
+
+    if check_standards {
+        let texts = std_texts.unwrap_or_else(|| json!([]));
+        match rag_base_url(&args) {
+            Ok(base_url) => {
+                let mut payload = json!({ "texts": texts });
+                if let Some(libs) = args.get("selected_libraries").filter(|v| v.is_array()) {
+                    payload["selected_libraries"] = libs.clone();
+                }
+                if let Some(day) = args["as_of_date"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    payload["as_of_date"] = json!(day);
+                }
+                let url = format!("{base_url}/api/v1/standards/check-batch");
+                let req = rag_auth_header(http.post(&url).json(&payload));
+                match read_rag(req).await {
+                    Ok(ledger) => {
+                        report["standard_ledger_ok"] = json!(true);
+                        report["standard_ledger"] = ledger;
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            tool = "读取Word文档",
+                            input = %raw_input,
+                            error = %err,
+                            "check-batch ledger call failed"
+                        );
+                        report["standard_ledger_ok"] = json!(false);
+                        report["standard_ledger_error"] = json!(err.to_string());
+                    }
+                }
+            }
+            Err(err) => {
+                report["standard_ledger_ok"] = json!(false);
+                report["standard_ledger_error"] = json!(err.to_string());
+            }
+        }
+    }
+    tracing::info!(
+        tool = "读取Word文档",
+        input = %raw_input,
+        elapsed_ms,
+        paragraphs = report["stats"]["paragraphs"].as_u64().unwrap_or(0),
+        comments = report["stats"]["comments"].as_u64().unwrap_or(0),
+        ledger_ok = report["standard_ledger_ok"].as_bool().unwrap_or(false),
+        "docx_inspect completed"
+    );
+
+    Ok(report)
+}
+
+async fn execute_docx_track_changes(workspace: Arc<Workspace>, args: Value) -> Result<Value> {
+    let raw_input = args["input_docx"]
+        .as_str()
+        .context("修订Word文档 requires `input_docx`")?;
+    let input_docx = resolve_input_path(&workspace, raw_input)?;
+    ensure!(
+        input_docx.is_file(),
+        "input_docx not found: {}",
+        input_docx.display()
+    );
+    ensure!(
+        input_docx
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("docx")),
+        "input_docx must be a .docx file: {}",
+        input_docx.display()
+    );
+
+    let revisions = args["revisions"]
+        .as_array()
+        .filter(|arr| !arr.is_empty())
+        .context("修订Word文档 requires non-empty `revisions` array")?;
+    for (idx, item) in revisions.iter().enumerate() {
+        let old = item["old"].as_str().map(str::trim).unwrap_or("");
+        let comment = item["comment"].as_str().map(str::trim).unwrap_or("");
+        ensure!(
+            !old.is_empty() && !comment.is_empty(),
+            "revisions[{idx}] requires non-empty `old` and `comment`"
+        );
+    }
+
+    let ws_root = workspace
+        .root()
+        .canonicalize()
+        .unwrap_or_else(|_| workspace.root().to_path_buf());
+    let input_canon = input_docx
+        .canonicalize()
+        .unwrap_or_else(|_| input_docx.clone());
+
+    // Deterministic single canonical derived output path per source document:
+    // prevents arbitrary `_v2`/`_v3` clones and structurally cannot overwrite input_docx.
+    let stem = input_docx
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("scheme");
+    let clean_stem = stem.strip_suffix("_修订审稿版").unwrap_or(stem);
+    let canonical_name = format!("{clean_stem}_修订审稿版.docx");
+    let out_dir = match args["output_dir"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => resolve_input_path(&workspace, raw)?,
+        None => {
+            if input_canon.starts_with(&ws_root) {
+                input_docx
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| ws_root.clone())
+            } else {
+                ws_root.join("outputs")
+            }
+        }
+    };
+    let output_docx = out_dir.join(&canonical_name);
+    let dry_run = args["dry_run"].as_bool().unwrap_or(false);
+    let output_norm = if output_docx.exists() {
+        output_docx
+            .canonicalize()
+            .unwrap_or_else(|_| output_docx.clone())
+    } else {
+        output_docx.clone()
+    };
+    ensure!(
+        output_norm != input_canon,
+        "output_docx must not overwrite input_docx in place"
+    );
+    if !dry_run {
+        std::fs::create_dir_all(&out_dir)?;
+    }
+
+    let script = resolve_track_changes_script()?;
+    let state_root = crate::context::database::resolve_state_root(workspace.root());
+    let tmp_dir = state_root
+        .join(".codex-workspace-mcp")
+        .join("track_changes_tmp");
+    std::fs::create_dir_all(&tmp_dir)?;
+    let tmp_json = tmp_dir.join(format!("rev_{}.json", crate::server::agent_service::uuid_like()));
+    std::fs::write(&tmp_json, serde_json::to_vec_pretty(revisions)?)?;
+
+    let timeout_secs = args["timeout_secs"]
+        .as_u64()
+        .unwrap_or(DOCX_TRACK_CHANGES_DEFAULT_TIMEOUT_SECS)
+        .clamp(
+            DOCX_TRACK_CHANGES_MIN_TIMEOUT_SECS,
+            DOCX_TRACK_CHANGES_MAX_TIMEOUT_SECS,
+        );
+
+    let mut cmd = tokio::process::Command::new(shield_python_executable());
+    configure_subprocess(&mut cmd);
+    cmd.arg(&script)
+        .arg(&input_docx)
+        .arg(&output_docx)
+        .arg(&tmp_json);
+    if dry_run {
+        cmd.arg("--dry-run");
+    }
+
+    let started = Instant::now();
+    let run_res = tokio::time::timeout(Duration::from_secs(timeout_secs), cmd.output()).await;
+    let _ = std::fs::remove_file(&tmp_json);
+    let output = run_res.context("修订Word文档 timed out")??;
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        tracing::warn!(
+            tool = "修订Word文档",
+            input = %raw_input,
+            dry_run,
+            elapsed_ms,
+            exit_code = ?output.status.code(),
+            stderr = %stderr.trim(),
+            "docx_track_changes failed"
+        );
+        bail!(
+            "修订Word文档 failed (exit {:?}): {} {}",
+            output.status.code(),
+            stderr.trim(),
+            stdout.trim()
+        );
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let report: Value = serde_json::from_str(stdout.trim())
+        .with_context(|| format!("invalid JSON from docx_track_changes.py: {}", stdout.trim()))?;
+    tracing::info!(
+        tool = "修订Word文档",
+        input = %raw_input,
+        dry_run,
+        elapsed_ms,
+        applied = report["applied_count"].as_u64().unwrap_or(0),
+        skipped = report["skipped_count"].as_u64().unwrap_or(0),
+        accept_ok = report["all_accept_ok"].as_bool().unwrap_or(false),
+        reject_ok = report["all_reject_ok"].as_bool().unwrap_or(false),
+        "docx_track_changes completed"
+    );
+    let rel_out = if dry_run {
+        output_docx
+            .strip_prefix(&ws_root)
+            .ok()
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+    } else {
+        let output_canon = output_docx
+            .canonicalize()
+            .unwrap_or_else(|_| output_docx.clone());
+        output_canon
+            .strip_prefix(&ws_root)
+            .ok()
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+    };
+    let summary = json!({
+        "ok": true,
+        "dry_run": dry_run,
+        "applied_count": report["applied_count"],
+        "skipped_count": report["skipped_count"],
+        "skipped": report["skipped"],
+        "output_docx": rel_out.as_deref().unwrap_or_else(|| output_docx.to_str().unwrap_or("")),
+        "bytes": report["bytes"],
+        "xml_del_count": report["xml_del_count"],
+        "xml_ins_count": report["xml_ins_count"],
+        "xml_comment_count": report["xml_comment_count"],
+        "track_revisions_enabled": report["track_revisions_enabled"],
+        "all_accept_ok": report["all_accept_ok"],
+        "all_reject_ok": report["all_reject_ok"],
+    });
+    Ok(summary)
 }
 
 fn resolve_scan_blueprint_script(explicit: Option<&str>) -> Result<PathBuf> {
@@ -261,6 +718,7 @@ pub(crate) fn check_word_server_guardrail(tool_name: &str, args: &Value) -> Resu
         "施工方案",
         "专项方案",
         "施工组织",
+        "施工工法",
         "施组",
         "危大",
         "专家审稿",
@@ -272,6 +730,7 @@ pub(crate) fn check_word_server_guardrail(tool_name: &str, args: &Value) -> Resu
         "开挖",
         "支护",
         "爆破",
+        "修订审稿版",
         "dl/t 5099",
         "dl/t 5407",
         "comment",
@@ -677,7 +1136,7 @@ fn normalize_mcp_drawing(file_path: &Path, raw: Value, elapsed_s: f64) -> Value 
     out
 }
 
-async fn execute_cadpeek_extract(workspace: Arc<Workspace>, args: Value) -> Result<Value> {
+pub(crate) async fn execute_cadpeek_extract(workspace: Arc<Workspace>, args: Value) -> Result<Value> {
     let raw_path = args["path"]
         .as_str()
         .context("cadpeek_extract requires `path`")?;
@@ -749,7 +1208,20 @@ async fn execute_cadpeek_extract(workspace: Arc<Workspace>, args: Value) -> Resu
     Ok(result)
 }
 
+fn pass_project_scope(cmd: &mut tokio::process::Command, args: &Value) -> Result<()> {
+    cmd.env_remove("PLAN_PROJECT_SCOPE");
+    if let Some(scope) = args.get("project_scope") {
+        ensure!(scope.is_object(), "project_scope must be an object");
+        cmd.arg("--project-scope").arg(serde_json::to_string(scope)?);
+    }
+    Ok(())
+}
+
 async fn execute_shield_v3_review(workspace: Arc<Workspace>, args: Value) -> Result<Value> {
+    if args.get("project_scope").is_none() {
+        return Ok(json!({"ok":false,"status":"awaiting_project_scope",
+                         "required":["industry","risk_level","confirmed_by"]}));
+    }
     let raw_docx = args["input_docx"]
         .as_str()
         .context("shield_v3_review requires `input_docx`")?;
@@ -807,6 +1279,7 @@ async fn execute_shield_v3_review(workspace: Arc<Workspace>, args: Value) -> Res
         .arg(&input_docx)
         .arg("--out-dir")
         .arg(&out_dir);
+    pass_project_scope(&mut cmd, &args)?;
 
     if let Some(ref cfg_path) = token_cfg {
         cmd.arg("--token-cfg").arg(cfg_path);
@@ -861,12 +1334,37 @@ async fn execute_shield_v3_review(workspace: Arc<Workspace>, args: Value) -> Res
         "output_docx": doc["output_docx"],
         "source_docx": doc["source_docx"],
         "domain_classification": doc["domain_classification"],
+        "project_scope": doc["project_scope"],
         "doc_stats": doc["doc_stats"],
         "counts": doc["counts"],
         "ooxml_verification": doc["ooxml_verification"],
         "timings_sec": doc["timings_sec"],
         "findings": doc["findings"],
     }))
+}
+
+const DEFAULT_FORBIDDEN_RAG_HOSTS: &[&str] = &["10.83.252.3"];
+
+pub(crate) fn is_forbidden_rag_host(host: &str) -> bool {
+    let target = host.trim();
+    if target.is_empty() {
+        return false;
+    }
+    if let Ok(raw) = env::var("RAG_FORBIDDEN_HOSTS") {
+        let configured: Vec<&str> = raw
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !configured.is_empty() {
+            return configured
+                .iter()
+                .any(|entry| entry.eq_ignore_ascii_case(target));
+        }
+    }
+    DEFAULT_FORBIDDEN_RAG_HOSTS
+        .iter()
+        .any(|entry| entry.eq_ignore_ascii_case(target))
 }
 
 fn rag_base_url(args: &Value) -> Result<String> {
@@ -883,14 +1381,18 @@ fn rag_base_url(args: &Value) -> Result<String> {
         .or_else(|| env::var("RAG_BASE_URL").ok().filter(|s| !s.trim().is_empty()))
         .unwrap_or_else(|| DEFAULT_RAG_V2_URL.to_owned());
     let parsed = reqwest::Url::parse(&raw).context("invalid rag_v2_search base_url")?;
-    ensure!(
-        parsed.host_str() != Some("10.83.252.3"),
-        "FORBIDDEN_TARGET: direct access to 10.83.252.3 is blocked by policy"
-    );
+    if let Some(host) = parsed.host_str() {
+        ensure!(
+            !is_forbidden_rag_host(host),
+            "FORBIDDEN_TARGET: direct access to {host} is blocked by policy"
+        );
+    }
     Ok(raw.trim_end_matches('/').to_owned())
 }
 
 fn rag_auth_header(req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    let req_id = format!("qa-{}", crate::server::agent_service::uuid_like());
+    let req = req.header("X-Request-Id", req_id);
     let key = env::var("RAG_V2_API_KEY")
         .ok()
         .filter(|s| !s.trim().is_empty())
@@ -901,6 +1403,123 @@ fn rag_auth_header(req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
     }
 }
 
+pub(super) fn format_rag_error_body(status: reqwest::StatusCode, body: &[u8]) -> String {
+    let detail = serde_json::from_slice::<Value>(body)
+        .ok()
+        .and_then(|v| {
+            if let Some(s) = v["detail"].as_str().filter(|s| !s.trim().is_empty()) {
+                return Some(s.trim().to_owned());
+            }
+            if let Some(arr) = v["detail"].as_array() {
+                let parts: Vec<String> = arr
+                    .iter()
+                    .filter_map(|item| item["msg"].as_str().map(str::to_owned))
+                    .collect();
+                if !parts.is_empty() {
+                    return Some(parts.join("; "));
+                }
+            }
+            if let Some(s) = v["error"].as_str().filter(|s| !s.trim().is_empty()) {
+                return Some(s.trim().to_owned());
+            }
+            if let Some(s) = v["error"]["message"].as_str().filter(|s| !s.trim().is_empty()) {
+                return Some(s.trim().to_owned());
+            }
+            v["message"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        })
+        .or_else(|| {
+            let text = std::str::from_utf8(body).ok()?.trim();
+            if text.is_empty() || text.starts_with('<') {
+                None
+            } else {
+                Some(text.to_owned())
+            }
+        });
+    match detail {
+        Some(msg) => {
+            let clipped: String = msg.chars().take(400).collect();
+            format!("rag-go HTTP {status}: {clipped}")
+        }
+        None => format!("rag-go HTTP {status}"),
+    }
+}
+
+// Only replay read-only retrieval calls. Clone the prepared request so a retry
+// cannot pick up another library, a newer local image, or a different query.
+async fn read_rag(request: reqwest::RequestBuilder) -> Result<Value> {
+    let deadline = Instant::now() + Duration::from_secs(RAG_RETRY_DEADLINE_SECS);
+    let delays = [0, 350, 1200, 3500, 8000];
+    for (attempt, delay) in delays.into_iter().enumerate() {
+        ensure!(deadline.saturating_duration_since(Instant::now()) > Duration::from_millis(delay),
+            "rag-go reconnect timed out");
+        tokio::time::sleep(Duration::from_millis(delay)).await;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        ensure!(!remaining.is_zero(), "rag-go reconnect timed out");
+        let call = request.try_clone().context("cannot replay knowledge request")?
+            .timeout(remaining.min(Duration::from_secs(RAG_PER_ATTEMPT_TIMEOUT_SECS)));
+        let trace_id = format!("qa-{}", crate::server::agent_service::uuid_like());
+        let call = if attempt == 0 { call } else { call.header("X-Request-Id", &trace_id) };
+        let sent = call.send().await;
+        match sent {
+            Ok(resp) => {
+                let status = resp.status();
+                let resp_req_id = resp
+                    .headers()
+                    .get("x-request-id")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_owned();
+                match resp.bytes().await {
+                    Ok(body) if status.is_success() => {
+                        let data: Value = serde_json::from_slice(&body).context("invalid rag-go JSON")?;
+                        ensure!(data.is_object() && data["ok"] != false && data["error"].is_null(),
+                            "rag-go returned a failed response");
+                        if attempt > 0 {
+                            tracing::info!(attempt = attempt + 1, request_id = %resp_req_id, "rag-go read recovered");
+                        }
+                        return Ok(data);
+                    }
+                    Ok(body) => {
+                        let transient = matches!(status.as_u16(), 408 | 502 | 503 | 504);
+                        let err_msg = format_rag_error_body(status, &body);
+                        tracing::warn!(
+                            status = status.as_u16(),
+                            attempt = attempt + 1,
+                            transient = transient,
+                            request_id = %resp_req_id,
+                            detail = %err_msg,
+                            "rag-go non-2xx response"
+                        );
+                        if !transient || attempt + 1 == delays.len() || Instant::now() >= deadline {
+                            bail!("{err_msg}");
+                        }
+                    }
+                    Err(error) => {
+                        let transient = error.is_body() || error.is_timeout();
+                        if !transient || attempt + 1 == delays.len() || Instant::now() >= deadline {
+                            return Err(error.without_url().into());
+                        }
+                        tracing::warn!(attempt = attempt + 1, request_id = %resp_req_id, "rag-go read body failed, retrying");
+                    }
+                }
+            }
+            Err(error) => {
+                let transient = error.is_connect() || error.is_timeout() || error.is_body()
+                    || error.status().is_some_and(|s| matches!(s.as_u16(), 408 | 502 | 503 | 504));
+                if !transient || attempt + 1 == delays.len() || Instant::now() >= deadline {
+                    return Err(error.without_url().into());
+                }
+                tracing::warn!(attempt = attempt + 1, "rag-go read temporarily unavailable, retrying");
+            }
+        }
+    }
+    bail!("rag-go unavailable")
+}
+
 async fn fetch_rag_outline(
     client: &reqwest::Client,
     base_url: &str,
@@ -909,19 +1528,7 @@ async fn fetch_rag_outline(
     let trimmed = doc_id.trim();
     ensure!(!trimmed.is_empty(), "doc_id must not be empty");
     let url = format!("{base_url}/api/v1/documents/{trimmed}/outline");
-    let resp = rag_auth_header(client.get(&url))
-        .send()
-        .await
-        .with_context(|| format!("requesting document outline {url}"))?;
-    let status = resp.status();
-    let body = resp.text().await.unwrap_or_default();
-    ensure!(
-        status.is_success(),
-        "rag-go outline returned HTTP {}: {}",
-        status.as_u16(),
-        body
-    );
-    serde_json::from_str(&body).context("invalid JSON from rag-go outline endpoint")
+    read_rag(rag_auth_header(client.get(&url))).await.context("rag-go outline")
 }
 
 fn apply_lifecycle_request_fields(args: &Value, payload: &mut serde_json::Map<String, Value>) {
@@ -931,13 +1538,27 @@ fn apply_lifecycle_request_fields(args: &Value, payload: &mut serde_json::Map<St
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            payload.insert(str_key.into(), json!(val));
+            let canonical = match (str_key, val) {
+                ("purpose", "历史复核" | "历史审查" | "历史审核") => "historical_review",
+                _ => val,
+            };
+            payload.insert(str_key.into(), json!(canonical));
         }
     }
     for bool_key in ["allow_future_preview", "historical_authorized"] {
         if let Some(flag) = args[bool_key].as_bool() {
             payload.insert(bool_key.into(), json!(flag));
         }
+    }
+}
+
+fn append_lifecycle_query(args: &Value, url: &mut reqwest::Url) {
+    let mut fields = serde_json::Map::new();
+    apply_lifecycle_request_fields(args, &mut fields);
+    let mut query = url.query_pairs_mut();
+    for (key, value) in fields {
+        let text = value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string());
+        query.append_pair(&key, &text);
     }
 }
 
@@ -982,19 +1603,7 @@ async fn execute_rag_v2_search(
     match action {
         "libraries" => {
             let url = format!("{base_url}/api/v1/libraries");
-            let resp = rag_auth_header(client.get(&url))
-                .send()
-                .await
-                .context("requesting rag-go libraries")?;
-            let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
-            ensure!(
-                status.is_success(),
-                "rag-go libraries returned HTTP {}: {}",
-                status.as_u16(),
-                body
-            );
-            let data: Value = serde_json::from_str(&body)?;
+            let data = read_rag(rag_auth_header(client.get(&url))).await.context("rag-go libraries")?;
             Ok(json!({
                 "ok": true,
                 "action": "libraries",
@@ -1017,11 +1626,10 @@ async fn execute_rag_v2_search(
                 "outline": outline,
             }))
         }
+        "standard" | "catalog" | "explore" => standard_retrieval::run(&client, &base_url, &args).await,
         "search" => {
-            let message = args["message"]
-                .as_str()
-                .map(str::trim)
-                .unwrap_or("");
+            let message = args["message"].as_str().map(str::trim).filter(|s| !s.is_empty())
+                .or_else(|| args["query"].as_str().map(str::trim)).unwrap_or("");
             let mut image_b64 = args["image_base64"]
                 .as_str()
                 .map(str::trim)
@@ -1100,7 +1708,7 @@ async fn execute_rag_v2_search(
                 .unwrap_or_default();
             ensure!(
                 !selected_libraries.is_empty() || !doc_ids.is_empty(),
-                "rag_v2_search requires explicit `selected_libraries` (or `doc_ids`); global ActiveLibrary fallback is forbidden"
+                "rag_v2_search requires explicit `selected_libraries` (or `doc_ids`). 请先用 action=libraries 核对可用库，再传入具体库名和原 message 重试。"
             );
 
             let mut payload = serde_json::Map::new();
@@ -1122,11 +1730,11 @@ async fn execute_rag_v2_search(
             }
             payload.insert(
                 "text_top_k".into(),
-                json!(args["text_top_k"].as_u64().unwrap_or(8).clamp(1, 20)),
+                json!(args["text_top_k"].as_u64().unwrap_or(RAG_DEFAULT_TEXT_TOP_K).clamp(1, RAG_MAX_TEXT_TOP_K)),
             );
             payload.insert(
                 "image_top_k".into(),
-                json!(args["image_top_k"].as_u64().unwrap_or(3).clamp(0, 10)),
+                json!(args["image_top_k"].as_u64().unwrap_or(RAG_DEFAULT_IMAGE_TOP_K).clamp(1, RAG_MAX_IMAGE_TOP_K)),
             );
             payload.insert(
                 "search_mode".into(),
@@ -1138,7 +1746,8 @@ async fn execute_rag_v2_search(
             if let Some(domain) = args["domain"].as_str().filter(|s| !s.trim().is_empty()) {
                 payload.insert("domain".into(), json!(domain.trim()));
             }
-            for key in ["chapter_tags", "domain_tags", "tag_value_ids"] {
+            standard_retrieval::validate_categories(&args)?;
+            for key in ["chapter_tags", "domain_tags", "tag_value_ids", "standard_categories"] {
                 if let Some(arr) = args.get(key).filter(|v| v.is_array()) {
                     payload.insert(key.into(), arr.clone());
                 }
@@ -1179,22 +1788,18 @@ async fn execute_rag_v2_search(
             }
             apply_lifecycle_request_fields(&args, &mut payload);
 
+            if let Some(scope) = args.get("_resolved_edition") {
+                payload.insert("edition_scope".into(), scope.clone());
+            }
             let url = format!("{base_url}/api/v1/retriever");
-            let resp = rag_auth_header(client.post(&url).json(&Value::Object(payload)))
-                .send()
-                .await
-                .with_context(|| format!("requesting rag-go retriever {url}"))?;
-            let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
-            ensure!(
-                status.is_success(),
-                "rag-go retriever returned HTTP {}: {}",
-                status.as_u16(),
-                body
-            );
-            let mut result: Value =
-                serde_json::from_str(&body).context("invalid JSON from rag-go retriever")?;
+            let mut result = read_rag(rag_auth_header(client.post(&url).json(&payload)))
+                .await.context("rag-go retriever")?;
 
+            if tokio::time::timeout(Duration::from_secs(8),
+                reference::supplement(&client, &base_url, &payload, &mut result, None)
+            ).await.is_err() {
+                result["reference_notice"] = json!("同版原文补查超时，请单独核实。");
+            }
             let mut outlines = serde_json::Map::new();
             if args["include_outline"].as_bool() == Some(true) {
                 let mut matched_doc_ids = BTreeSet::new();
@@ -1286,6 +1891,7 @@ async fn execute_rag_v2_search(
                 }
                 apply_lifecycle_response_guard(obj);
             }
+            crate::engineering::remember(workspace.root(), &mut result)?;
             Ok(result)
         }
         other => bail!("unsupported rag_v2_search action `{other}`"),
@@ -1458,7 +2064,7 @@ async fn execute_rag_v2_kg_query(
         .unwrap_or("红线安全库")
         .to_owned();
 
-    let (route, resp) = match action {
+    let (route, request) = match action {
         "query_graph" => {
             let mut payload = serde_json::Map::new();
             payload.insert("library_name".into(), json!(library_name));
@@ -1483,10 +2089,7 @@ async fn execute_rag_v2_kg_query(
             apply_lifecycle_request_fields(&args, &mut payload);
             let route = "/api/v1/kg/tools/query-graph";
             let url = format!("{base_url}{route}");
-            let r = kg_auth_header(client.post(&url).json(&Value::Object(payload)))
-                .send()
-                .await
-                .with_context(|| format!("requesting rag-go KG {url}"))?;
+            let r = kg_auth_header(client.post(&url).json(&Value::Object(payload)));
             (route, r)
         }
         "search_subjects" => {
@@ -1504,10 +2107,7 @@ async fn execute_rag_v2_kg_query(
             apply_lifecycle_request_fields(&args, &mut payload);
             let route = "/api/v1/kg/tools/search-subjects";
             let url = format!("{base_url}{route}");
-            let r = kg_auth_header(client.post(&url).json(&Value::Object(payload)))
-                .send()
-                .await
-                .with_context(|| format!("requesting rag-go KG {url}"))?;
+            let r = kg_auth_header(client.post(&url).json(&Value::Object(payload)));
             (route, r)
         }
         "subject_entries" => {
@@ -1542,10 +2142,7 @@ async fn execute_rag_v2_kg_query(
             apply_lifecycle_request_fields(&args, &mut payload);
             let route = "/api/v1/kg/tools/subject-entries";
             let url = format!("{base_url}{route}");
-            let r = kg_auth_header(client.post(&url).json(&Value::Object(payload)))
-                .send()
-                .await
-                .with_context(|| format!("requesting rag-go KG {url}"))?;
+            let r = kg_auth_header(client.post(&url).json(&Value::Object(payload)));
             (route, r)
         }
         "search_chunks" => {
@@ -1572,10 +2169,7 @@ async fn execute_rag_v2_kg_query(
             apply_lifecycle_request_fields(&args, &mut payload);
             let route = "/api/v1/kg/tools/search-chunks";
             let url = format!("{base_url}{route}");
-            let r = kg_auth_header(client.post(&url).json(&Value::Object(payload)))
-                .send()
-                .await
-                .with_context(|| format!("requesting rag-go KG {url}"))?;
+            let r = kg_auth_header(client.post(&url).json(&Value::Object(payload)));
             (route, r)
         }
         "find_classes" => {
@@ -1596,12 +2190,10 @@ async fn execute_rag_v2_kg_query(
             if let Some(limit) = args["limit"].as_u64() {
                 payload.insert("limit".into(), json!(limit.clamp(1, 8)));
             }
+            apply_lifecycle_request_fields(&args, &mut payload);
             let route = "/api/v1/kg/tools/find-classes";
             let url = format!("{base_url}{route}");
-            let r = kg_auth_header(client.post(&url).json(&Value::Object(payload)))
-                .send()
-                .await
-                .with_context(|| format!("requesting rag-go KG {url}"))?;
+            let r = kg_auth_header(client.post(&url).json(&Value::Object(payload)));
             (route, r)
         }
         "code_search" => {
@@ -1612,6 +2204,7 @@ async fn execute_rag_v2_kg_query(
                 .context("rag_v2_kg_query action=code_search requires non-empty `query`")?;
             let route = "/api/v1/kg/code/search";
             let mut url = reqwest::Url::parse(&format!("{base_url}{route}"))?;
+            append_lifecycle_query(&args, &mut url);
             {
                 let mut qp = url.query_pairs_mut();
                 qp.append_pair("library_name", &library_name);
@@ -1620,10 +2213,7 @@ async fn execute_rag_v2_kg_query(
                     qp.append_pair("limit", &limit.clamp(1, 50).to_string());
                 }
             }
-            let r = kg_auth_header(client.get(url.clone()))
-                .send()
-                .await
-                .with_context(|| format!("requesting rag-go KG {url}"))?;
+            let r = kg_auth_header(client.get(url.clone()));
             (route, r)
         }
         "code_class" => {
@@ -1639,31 +2229,23 @@ async fn execute_rag_v2_kg_query(
                 .unwrap_or("prod");
             let route = "/api/v1/kg/code/class";
             let mut url = reqwest::Url::parse(&format!("{base_url}{route}"))?;
+            append_lifecycle_query(&args, &mut url);
             {
                 let mut qp = url.query_pairs_mut();
                 qp.append_pair("library_name", &library_name);
                 qp.append_pair("subject_name", subject_name);
                 qp.append_pair("workspace", workspace_param);
             }
-            let r = kg_auth_header(client.get(url.clone()))
-                .send()
-                .await
-                .with_context(|| format!("requesting rag-go KG {url}"))?;
+            let r = kg_auth_header(client.get(url.clone()));
             (route, r)
         }
         other => bail!("unsupported rag_v2_kg_query action `{other}`"),
     };
 
-    let status = resp.status();
-    let body = resp.text().await.unwrap_or_default();
-    ensure!(
-        status.is_success(),
-        "rag-go KG {route} returned HTTP {}: {}",
-        status.as_u16(),
-        body
-    );
-    let mut data: Value = serde_json::from_str(&body)
-        .with_context(|| format!("invalid JSON from rag-go KG {route}"))?;
+    let mut data = read_rag(request).await.with_context(|| format!("rag-go KG {route}"))?;
+    if let Some(date) = args["as_of_date"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        ensure!(data["as_of_date"].as_str() == Some(date), "图谱没有确认指定的审查日期，停止引用。");
+    }
     let mut envelope = serde_json::Map::new();
     envelope.insert("ok".into(), json!(true));
     envelope.insert("action".into(), json!(action));
@@ -1707,7 +2289,7 @@ async fn execute_plan_build_and_deliver(workspace: Arc<Workspace>, args: Value) 
     ensure!(
         matches!(
             stage,
-            "check" | "phase1" | "apply_confirm" | "phase2" | "deliver" | "full"
+            "check" | "phase1" | "review" | "apply_confirm" | "approve" | "phase2" | "deliver" | "full"
         ),
         "unsupported plan_build_and_deliver stage `{stage}`"
     );
@@ -1719,6 +2301,11 @@ async fn execute_plan_build_and_deliver(workspace: Arc<Workspace>, args: Value) 
         .clamp(30, 1800);
     let toc_rounds = args["toc_rounds"].as_u64().unwrap_or(3).clamp(1, 5);
 
+    ensure!(
+        args["overrides_json"].is_null() || args["overrides"].is_null(),
+        "pass only one review request"
+    );
+    let inline_request;
     let overrides_path: Option<PathBuf> = if let Some(raw) = args["overrides_json"]
         .as_str()
         .map(str::trim)
@@ -1728,9 +2315,9 @@ async fn execute_plan_build_and_deliver(workspace: Arc<Workspace>, args: Value) 
         ensure!(p.is_file(), "overrides_json not found: {}", p.display());
         Some(p)
     } else if let Some(obj) = args.get("overrides").filter(|v| v.is_object()) {
-        let p = plan_ws.join("work").join("quickagent_overrides.json");
-        std::fs::write(&p, serde_json::to_string_pretty(obj)?)?;
-        Some(p)
+        inline_request = tempfile::NamedTempFile::new_in(plan_ws.join("work"))?;
+        serde_json::to_writer(inline_request.as_file(), obj)?;
+        Some(inline_request.path().to_path_buf())
     } else {
         None
     };
@@ -1777,6 +2364,7 @@ async fn execute_plan_build_and_deliver(workspace: Arc<Workspace>, args: Value) 
         cmd.arg("--delivery-script").arg(DEFAULT_DELIVERY_SCRIPT);
     }
 
+    pass_project_scope(&mut cmd, &args)?;
     if let Some(ref ov_path) = overrides_path {
         cmd.arg("--overrides-json").arg(ov_path);
     }
@@ -1797,8 +2385,13 @@ async fn execute_plan_build_and_deliver(workspace: Arc<Workspace>, args: Value) 
             stdout
         );
     }
-    let parsed: Value = serde_json::from_str(&stdout)
+    let mut parsed: Value = serde_json::from_str(&stdout)
         .with_context(|| format!("invalid JSON from plan_orchestrator_bridge: {stdout}"))?;
+    if matches!(stage,"phase1"|"phase2"|"full"|"apply_confirm"|"review") && parsed["ok"]==true {
+        parsed["citation_capture"] = tokio::task::spawn_blocking(move ||
+            crate::engineering::capture_plan(workspace.root(), &plan_ws)
+        ).await?.unwrap_or_else(|e|json!({"ok":false,"warning":e.to_string()}));
+    }
     Ok(parsed)
 }
 
@@ -1815,6 +2408,27 @@ pub fn package() -> Result<Package> {
             .to_owned();
         let (handler, permission): (crate::server::builtin_plugins::ToolHandler, ToolPermission) =
             match name.as_str() {
+                "查公开资料" => {
+                    let local = reqwest::Client::builder()
+                        .no_proxy()
+                        .redirect(reqwest::redirect::Policy::none())
+                        .timeout(Duration::from_secs(22))
+                        .build()?;
+                    (
+                        Arc::new(move |_, _, args| {
+                            let client = local.clone();
+                            Box::pin(async move {
+                                let response = client.post("http://127.0.0.1:18471/refs")
+                                    .json(&args).send().await.context("公开资料服务连接失败")?;
+                                let status = response.status();
+                                let value = response.json::<Value>().await?;
+                                ensure!(status.is_success(), "公开资料查询失败 {status} {value}");
+                                Ok(value)
+                            })
+                        }),
+                        ToolPermission::ReadOnly,
+                    )
+                }
                 "解析CAD图纸" | "cadpeek_extract" => (
                     Arc::new(|workspace, _, args| {
                         Box::pin(async move { execute_cadpeek_extract(workspace, args).await })
@@ -1827,13 +2441,31 @@ pub fn package() -> Result<Package> {
                     }),
                     ToolPermission::WorkspaceWrite,
                 ),
+                "读取Word文档" | "docx_inspect" => {
+                    let client = http.clone();
+                    (
+                        Arc::new(move |workspace, _, args| {
+                            let client = client.clone();
+                            Box::pin(async move {
+                                execute_docx_inspect(workspace, client, args).await
+                            })
+                        }),
+                        ToolPermission::ReadOnly,
+                    )
+                }
+                "修订Word文档" | "docx_track_changes" => (
+                    Arc::new(|workspace, _, args| {
+                        Box::pin(async move { execute_docx_track_changes(workspace, args).await })
+                    }),
+                    ToolPermission::WorkspaceWrite,
+                ),
                 "检索知识库" | "rag_v2_search" => {
                     let client = http.clone();
                     (
                         Arc::new(move |workspace, _, args| {
                             let client = client.clone();
                             Box::pin(async move {
-                                execute_rag_v2_search(workspace, client, args).await
+                                edition::execute(workspace, client, args, false).await
                             })
                         }),
                         ToolPermission::ReadOnly,
@@ -1851,7 +2483,7 @@ pub fn package() -> Result<Package> {
                         Arc::new(move |workspace, _, args| {
                             let client = client.clone();
                             Box::pin(async move {
-                                execute_rag_v2_kg_query(workspace, client, args).await
+                                edition::execute(workspace, client, args, true).await
                             })
                         }),
                         ToolPermission::ReadOnly,
@@ -1861,6 +2493,24 @@ pub fn package() -> Result<Package> {
                     Arc::new(|workspace, _, args| {
                         Box::pin(async move { execute_plan_build_and_deliver(workspace, args).await })
                     }),
+                    ToolPermission::WorkspaceWrite,
+                ),
+                "工程核查" => (
+                    Arc::new(|workspace, _, args| Box::pin(async move {
+                        tokio::task::spawn_blocking(move || crate::server::agent_service::project_review::inspect(workspace.root(), args)).await?
+                    })),
+                    ToolPermission::ReadOnly,
+                ),
+                "更新资料索引" => (
+                    Arc::new(|workspace, _, _| Box::pin(async move {
+                        tokio::task::spawn_blocking(move || crate::server::agent_service::project_archive::refresh(workspace.root())).await?
+                    })),
+                    ToolPermission::WorkspaceWrite,
+                ),
+                "设计变更复核" => (
+                    Arc::new(|workspace, _, args| Box::pin(async move {
+                        tokio::task::spawn_blocking(move || crate::engineering::review(workspace.root(), args)).await?
+                    })),
                     ToolPermission::WorkspaceWrite,
                 ),
                 other => bail!("unknown eng_14ju tool `{other}`"),
@@ -1897,7 +2547,7 @@ mod tests {
     use tokio::net::TcpListener;
 
     #[test]
-    fn builtin_package_registers_six_14ju_tools_under_chinese_library() {
+    fn builtin_package_registers_14ju_tools_under_chinese_library() {
         let pkg = package().expect("eng-14ju builtin plugin must load");
         assert_eq!(pkg.manifest.id, "eng-14ju");
         assert_eq!(pkg.manifest.title, "十四局工程工具集");
@@ -1905,12 +2555,18 @@ mod tests {
         assert_eq!(
             pkg.manifest.tools,
             vec![
+                "查公开资料",
                 "检索知识库",
                 "查询知识图谱",
                 "解析CAD图纸",
                 "识别扫描蓝图",
                 "方案合规审稿",
+                "读取Word文档",
+                "修订Word文档",
                 "生成十章方案",
+                "设计变更复核",
+                "工程核查",
+                "更新资料索引",
             ]
         );
 
@@ -1954,7 +2610,12 @@ mod tests {
             "解析CAD图纸",
             "识别扫描蓝图",
             "方案合规审稿",
+            "读取Word文档",
+            "修订Word文档",
             "生成十章方案",
+            "设计变更复核",
+            "工程核查",
+            "更新资料索引",
         ] {
             assert_eq!(libs["十四局工程"][tool], tool);
         }
@@ -1981,6 +2642,7 @@ mod tests {
                 ("解析CAD图纸".to_owned(), "解析CAD图纸".to_owned()),
                 ("识别扫描蓝图".to_owned(), "识别扫描蓝图".to_owned()),
                 ("方案合规审稿".to_owned(), "方案合规审稿".to_owned()),
+                ("修订Word文档".to_owned(), "修订Word文档".to_owned()),
                 ("生成十章方案".to_owned(), "生成十章方案".to_owned()),
             ]),
         );
@@ -2371,6 +3033,40 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
+    async fn resilience_rechecks_original_query_and_stops_on_denial() {
+        use axum::http::StatusCode;
+        let calls = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let seen = calls.clone();
+        let app = Router::new().route("/api/v1/retriever", post(move |Json(body): Json<Value>| {
+            let seen = seen.clone();
+            async move {
+                let mut log = seen.lock().unwrap();
+                log.push(body.clone());
+                let status = if body["message"] == "deny" { StatusCode::FORBIDDEN }
+                    else if log.len() == 1 { StatusCode::SERVICE_UNAVAILABLE }
+                    else { StatusCode::OK };
+                (status, Json(json!({"text_matches":[],"image_matches":[],"request_id":"after-reconnect"})))
+            }
+        }));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let root = tempfile::tempdir().unwrap();
+        let work = Arc::new(Workspace::new(root.path()).unwrap());
+        let mut args = json!({"base_url":format!("http://{addr}"),"selected_libraries":["A"],"doc_ids":["d"],"message":"query","as_of_date":"2026-01-01","image_top_k":0});
+        let result = execute_rag_v2_search(work.clone(), reqwest::Client::new(), args.clone()).await.unwrap();
+        assert_eq!(result["request_id"], "after-reconnect");
+        assert_eq!(result["block_auto_signoff"], true);
+        args["message"] = json!("deny");
+        assert!(execute_rag_v2_search(work, reqwest::Client::new(), args).await.is_err());
+        let log = calls.lock().unwrap();
+        assert_eq!(log.len(), 3);
+        assert_eq!(log[0]["image_top_k"], 1);
+        assert_eq!(log[0], log[1]);
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn rag_v2_search_forwards_3d_tags_and_fetches_outline() {
         #[derive(Clone, Default)]
         struct MockState {
@@ -2447,6 +3143,7 @@ for line in sys.stdin:
                 "domain": "hydropower",
                 "chapter_tags": ["ch5_construction_method"],
                 "domain_tags": ["shaft", "vertical_transport"],
+                "standard_categories": ["industry"],
                 "norm_status": ["active"],
                 "project_id": "proj-14ju-test",
                 "enable_rerank": true,
@@ -2467,6 +3164,7 @@ for line in sys.stdin:
             let payloads = state.retriever_payloads.lock().unwrap();
             assert_eq!(payloads.len(), 1);
             assert_eq!(payloads[0]["chapter_tags"], json!(["ch5_construction_method"]));
+            assert_eq!(payloads[0]["standard_categories"], json!(["industry"]));
             assert_eq!(payloads[0]["domain_tags"], json!(["shaft", "vertical_transport"]));
             assert_eq!(payloads[0]["norm_status"], json!(["active"]));
             assert!(payloads[0].get("include_superseded").is_none());
@@ -2843,7 +3541,36 @@ print(json.dumps({
         assert_eq!(res["ok"], true);
         assert_eq!(res["stage"], "check");
         assert_eq!(res["units_checked"], 13);
-        assert!(tmp_ws.join("work/quickagent_overrides.json").is_file());
+        assert!(!tmp_ws.join("work/quickagent_overrides.json").exists());
+        let chapters = tmp_ws.join("output/chapters");
+        std::fs::create_dir_all(&chapters).unwrap();
+        for name in ["overview.md", "basis.md", "construction-plan.md"] {
+            std::fs::write(chapters.join(name), "current draft").unwrap();
+        }
+        std::fs::write(tmp_ws.join("work/spec.json"), "{}").unwrap();
+        std::fs::write(tmp_ws.join("output/v5-ssot-bundle.json"), r#"{"spec":{}}"#).unwrap();
+        std::fs::write(
+            tmp_ws.join("output/confirm-card.json"),
+            r#"{"schema":"v5.confirm-card.v2","entries":[{"key":"example","required":true}]}"#,
+        )
+        .unwrap();
+        let ws = Arc::new(Workspace::new(tmp_ws.clone()).unwrap());
+        let query = json!({"stage":"review","project_scope":{
+            "industry":"municipal","risk_level":"high","confirmed_by":"engineer"
+        }});
+        let initial = execute_plan_build_and_deliver(ws.clone(), query.clone()).await.unwrap();
+        assert_eq!(initial["project_scope"]["industry"], "municipal");
+        assert_eq!(initial["project_scope"]["risk_level"], "high");
+        let edit = json!({"stage":"review","overrides":{
+            "revision":initial["review"]["revision"], "reviewer":"test",
+            "chapter":2, "quote":"current draft", "comment":"verify source",
+            "replacement":"edited draft"
+        }});
+        execute_plan_build_and_deliver(ws.clone(), edit).await.unwrap();
+        let saved = execute_plan_build_and_deliver(ws, query).await.unwrap();
+        assert_eq!(saved["review"]["notes"][0]["comment"], "verify source");
+        assert_eq!(saved["status"], "awaiting_human_confirmation");
+        assert_eq!(std::fs::read_to_string(chapters.join("basis.md")).unwrap(), "edited draft");
     }
 
     #[test]
@@ -2894,5 +3621,171 @@ print(json.dumps({
         apply_lifecycle_response_guard(&mut conflict_resp);
         assert_eq!(conflict_resp["verification_incomplete"], true);
         assert_eq!(conflict_resp["block_auto_signoff"], true);
+    }
+
+    #[tokio::test]
+    async fn docx_inspect_reads_accepted_view_and_calls_check_batch() {
+        let captured = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let captured_srv = captured.clone();
+        let mock_rag = Router::new().route(
+            "/api/v1/standards/check-batch",
+            post(move |Json(body): Json<Value>| {
+                let captured_srv = captured_srv.clone();
+                async move {
+                    captured_srv.lock().unwrap().push(body);
+                    Json(json!({
+                        "ok": true,
+                        "extracted_codes": ["AQ2004-2005", "GB50017-2003"],
+                        "abolished_alerts": [{"standard_code": "GB 50017-2003"}],
+                        "unmatched_codes": ["AQ2004-2005"]
+                    }))
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_rag).await;
+        });
+
+        let ws_root = env::temp_dir().join(format!(
+            "eng14ju_docx_inspect_{}",
+            crate::server::agent_service::uuid_like()
+        ));
+        std::fs::create_dir_all(&ws_root).unwrap();
+        let sample_docx = ws_root.join("sample.docx");
+        let build_script = r#"
+import sys, zipfile
+p = sys.argv[1]
+doc = '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p>
+      <w:r><w:t>依据 </w:t></w:r>
+      <w:del w:id="1" w:author="a"><w:r><w:delText>OLD_STD_9999</w:delText></w:r></w:del>
+      <w:ins w:id="2" w:author="a"><w:r><w:t>GB 50017-2003</w:t></w:r></w:ins>
+    </w:p>
+    <w:tbl><w:tr><w:tc><w:p><w:r><w:t>AQ 2004-2005</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+  </w:body>
+</w:document>'''
+hdr = '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:p><w:r><w:t>Header DL/T 5099-2011</w:t></w:r></w:p>
+</w:hdr>'''
+with zipfile.ZipFile(p, 'w') as zf:
+    zf.writestr('word/document.xml', doc)
+    zf.writestr('word/header1.xml', hdr)
+"#;
+        let py = shield_python_executable();
+        let status = std::process::Command::new(&py)
+            .args(["-c", build_script, sample_docx.to_str().unwrap()])
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let ws = Arc::new(Workspace::new(ws_root.clone()).unwrap());
+        let client = reqwest::Client::new();
+        let res = execute_docx_inspect(
+            ws.clone(),
+            client.clone(),
+            json!({
+                "input_docx": "sample.docx",
+                "base_url": format!("http://{addr}"),
+                "check_standards": true
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(res["ok"], true);
+        assert_eq!(res["standard_ledger_ok"], true);
+        assert!(res.get("standard_scan_texts").is_none());
+        assert_eq!(res["stats"]["paragraphs"], 1);
+        assert_eq!(res["stats"]["tables"], 1);
+        assert_eq!(res["stats"]["headers"], 1);
+        assert_eq!(res["stats"]["existing_ins"], 1);
+        assert_eq!(res["stats"]["existing_del"], 1);
+        assert_eq!(res["paragraphs"][0]["text"], "依据 GB 50017-2003");
+        assert_eq!(res["standard_ledger"]["extracted_codes"][1], "GB50017-2003");
+
+        let sent = captured.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        let texts = sent[0]["texts"].as_array().unwrap();
+        assert!(texts.iter().any(|v| v == "依据 GB 50017-2003"));
+        assert!(texts.iter().any(|v| v == "AQ 2004-2005"));
+        assert!(texts.iter().any(|v| v == "Header DL/T 5099-2011"));
+        assert!(!texts.iter().any(|v| v.as_str().unwrap_or("").contains("OLD_STD_9999")));
+
+        // Offline/unreachable rag-go must report standard_ledger_ok=false honestly.
+        let offline_res = execute_docx_inspect(
+            ws,
+            client,
+            json!({
+                "input_docx": "sample.docx",
+                "base_url": "http://127.0.0.1:1",
+                "check_standards": true,
+                "timeout_secs": 10
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(offline_res["ok"], true);
+        assert_eq!(offline_res["standard_ledger_ok"], false);
+        assert!(offline_res["standard_ledger_error"].as_str().is_some_and(|s| !s.is_empty()));
+
+        srv.abort();
+        let _ = std::fs::remove_dir_all(&ws_root);
+    }
+
+    #[test]
+    fn resolve_input_path_blocks_absolute_and_symlink_escapes() {
+        let base = env::temp_dir().join(format!(
+            "eng14ju_path_guard_{}",
+            crate::server::agent_service::uuid_like()
+        ));
+        let ws_root = base.join("ws");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&ws_root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let secret = outside.join("secret.docx");
+        std::fs::write(&secret, b"nope").unwrap();
+        let ws = Workspace::new(ws_root.clone()).unwrap();
+
+        assert!(resolve_input_path(&ws, "ok/doc.docx").is_ok());
+        assert!(resolve_input_path(&ws, "../outside/secret.docx").is_err());
+        assert!(
+            resolve_input_path(&ws, secret.to_str().unwrap())
+                .unwrap_err()
+                .to_string()
+                .contains("OUTSIDE_WORKSPACE")
+        );
+        #[cfg(unix)]
+        {
+            let link = ws_root.join("escape.docx");
+            std::os::unix::fs::symlink(&secret, &link).unwrap();
+            assert!(
+                resolve_input_path(&ws, "escape.docx")
+                    .unwrap_err()
+                    .to_string()
+                    .contains("OUTSIDE_WORKSPACE")
+            );
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn format_rag_error_body_preserves_detail_and_validation_messages() {
+        let msg = format_rag_error_body(
+            reqwest::StatusCode::BAD_REQUEST,
+            r#"{"detail":"doc_id=doc-1 所属逻辑库 红线安全库 不在本次查询范围内"}"#.as_bytes(),
+        );
+        assert!(msg.contains("400 Bad Request"), "{msg}");
+        assert!(msg.contains("红线安全库"), "{msg}");
+
+        let val = format_rag_error_body(
+            reqwest::StatusCode::UNPROCESSABLE_ENTITY,
+            br#"{"detail":[{"msg":"String should have at least 1 character"}]}"#,
+        );
+        assert!(val.contains("422"), "{val}");
+        assert!(val.contains("at least 1 character"), "{val}");
     }
 }

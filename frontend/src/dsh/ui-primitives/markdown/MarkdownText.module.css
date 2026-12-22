@@ -206,29 +206,17 @@
 }
 
 .tableScroll {
+  width: 100%;
   max-width: 100%;
   overflow-x: auto;
   overscroll-behavior-x: contain;
 }
 
-/* Wide tables reveal their horizontal bar on hover (or keyboard focus)
-   instead of keeping it painted. Chromium never repaints state-conditioned
-   scrollbar STYLES (neither hover-conditioned `::-webkit-scrollbar*` rules
-   nor a :hover `scrollbar-color` change reaches the painted bar), so the
-   toggle is `overflow-x` itself — a layout change repaints reliably. The
-   resting padding matches the themed bar's height on the WebKit scrollbar
-   path. There, `scroll` reserves that height even when the table fits.
-   Other engines and overlay scrollbars may reserve a different height.
-   Wheel and trackpad scrolling need the pointer over the table, which is
-   already the hover that re-enables scrolling. */
+/* Keep comparison tables (4–6 columns) readable without horizontal clipping or
+   hidden scrollbars: wrap cells naturally inside the message column. Scrollbar
+   only activates when a table genuinely exceeds the container width. */
 .tableScroll:global(.md-table-wide) {
-  overflow-x: hidden;
-  padding-bottom: var(--dsh-scrollbar-width, 5px);
-}
-
-.tableScroll:global(.md-table-wide):hover,
-.tableScroll:global(.md-table-wide):focus-visible {
-  overflow-x: scroll;
+  overflow-x: auto;
   padding-bottom: 0;
 }
 
@@ -239,19 +227,13 @@
   box-shadow: 0 0 0 2px var(--dsw-alias-state-business-primary);
 }
 
-/* Many-column tables (the renderer's `md-table-wide` hook) keep their
-   natural width and scroll inside the wrapper; a hosting layout may widen
-   the wrapper through the hook (deepsuite chat TableWrapper parity). */
 .tableScroll table {
   border-collapse: collapse;
-  width: max-content;
-  max-width: max-content;
+  width: 100%;
+  max-width: 100%;
+  table-layout: auto;
 }
 
-/* Tables under four columns, and any table inside a blockquote, fill the
-   column instead: cells wrap down to their minimum readable width, and the
-   wrapper's scroll only remains for the below-floor case (deepsuite chat
-   parity: `.wrapper:not(:has(th:nth-child(4), td:nth-child(4)))`). */
 .tableFill table {
   width: 100%;
   max-width: none;
@@ -259,22 +241,24 @@
 
 .tableScroll th {
   text-align: start;
-  padding: 10px 16px;
+  padding: 8px 10px;
   border-bottom: 0.5px solid var(--dsw-alias-border-l3);
   border-top: none;
   font: var(--dsw-font-markdown-table-head);
-  max-width: 320px;
-  max-width: min(30vw, 320px);
-  min-width: 100px;
+  min-width: 0;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .tableScroll td {
-  padding: 10px 16px;
+  padding: 8px 10px;
   border-bottom: 0.5px solid var(--dsw-alias-border-l2);
   font: var(--dsw-font-markdown-table);
-  max-width: 320px;
-  max-width: min(30vw, 320px);
-  min-width: 100px;
+  min-width: 0;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .tableScroll th:first-child,
@@ -565,4 +549,38 @@
   color: var(--dsw-alias-label-secondary);
   font-size: 12px;
   line-height: 18px;
+}
+
+.markdown a.chunkCiteLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 3px;
+  padding: 1px 7px;
+  border: 1px solid #bfdbfe;
+  border-radius: 999px;
+  background: #eff6ff;
+  color: #004ea2;
+  font-size: 0.86em;
+  font-weight: 600;
+  line-height: 1.45;
+  text-decoration: none;
+  vertical-align: baseline;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.markdown a.chunkCiteLink:hover,
+.markdown a.chunkCiteLink:focus-visible {
+  background: #004ea2;
+  border-color: #004ea2;
+  color: #ffffff;
+  text-decoration: none;
+}
+
+.chunkCiteId {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.9em;
+  font-weight: 500;
+  opacity: 0.8;
 }

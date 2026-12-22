@@ -7,7 +7,7 @@ import { WORKSPACE_PATH_TYPE } from '../codeChat.ts'
 import { useAgentApi, useCodeChat } from '../host/runtime.tsx'
 import { ChatView } from './ChatView.tsx'
 import { randomId } from '../randomId.ts'
-import { clipboardHasFileUriList, extractClipboardFiles, isPasteShortcut, readFallbackClipboardFiles } from '../clipboardPaste.ts'
+import { useComposerPaste } from '../useComposerPaste.ts'
 import { useSession, type Session } from '../useSession.ts'
 import { compactRelativeTime, isChat, taskTitle, workspaceName } from '../sidebarModel.ts'
 import { filterDockSessions, type DockSessionScope } from './dockSessions.ts'
@@ -108,6 +108,10 @@ export function CodeChatDock({ workspace, onOpenInChat, onFilePreview, diagnosti
   const [sessionQuery, setSessionQuery] = useState('')
   const [fetchedSessions, setFetchedSessions] = useState<readonly Task[] | null>(null)
   const [loadingSessions, setLoadingSessions] = useState(false)
+  const [sessionOffset, setSessionOffset] = useState(0)
+  const [moreSessions, setMoreSessions] = useState(false)
+  const [sessionFailed, setSessionFailed] = useState(false)
+  const [retrySession, setRetrySession] = useState(0)
 
   const usingLinked = !!linkedTaskId && sessionOverride === null
   const taskId = usingLinked
@@ -127,19 +131,21 @@ export function CodeChatDock({ workspace, onOpenInChat, onFilePreview, diagnosti
   // Live studio view context (e.g. DB connection + active SQL + SSH active server) is re-offered whenever the view changes.
   const [dismissedViewId, setDismissedViewId] = useState<string>()
   const activeViewContext = viewContext && viewContext.id !== dismissedViewId ? viewContext : undefined
-  const ownSession = useSession(usingLinked && linkedSession ? undefined : taskId, () => {})
+  const ownSession = useSession(usingLinked && linkedSession ? undefined : taskId, () => {}, undefined, true)
   const session = usingLinked && linkedSession ? linkedSession : ownSession
   const task = session.task?.task_id === taskId ? session.task : undefined
   const mergedSessions = useMemo(() => {
     const byId = new Map<string, Task>()
-    for (const item of sessions ?? []) byId.set(item.task_id, item)
+    for (const item of sessions ?? []) {
+      if (!api.sidebarTasks || item.task_id === linkedTaskId || item.task_id === taskId) byId.set(item.task_id, item)
+    }
     for (const item of fetchedSessions ?? []) {
       const existing = byId.get(item.task_id)
       if (!existing || item.updated_at >= existing.updated_at) byId.set(item.task_id, item)
     }
     if (task) byId.set(task.task_id, task)
     return [...byId.values()]
-  }, [sessions, fetchedSessions, task])
+  }, [sessions, fetchedSessions, task, api, linkedTaskId, taskId])
   const visibleSessions = useMemo(
     () => filterDockSessions(mergedSessions, {
       scope: sessionScope,
@@ -162,25 +168,44 @@ export function CodeChatDock({ workspace, onOpenInChat, onFilePreview, diagnosti
   const transcript = useRef<HTMLDivElement>(null)
   const { away: tailHidden, jump: jumpToTail, following } = useScrollToBottom(transcript, open)
   const filePicker = useRef<HTMLInputElement>(null)
-  const pasteEventSeen = useRef(false)
-  const fallbackPasteTimer = useRef<number | null>(null)
-  useEffect(() => () => {
-    if (fallbackPasteTimer.current !== null) window.clearTimeout(fallbackPasteTimer.current)
-  }, [])
-  const refreshSessions = useCallback(() => {
-    if (typeof api.listTasks !== 'function') return
-    setLoadingSessions(true)
-    api.listTasks(200).then(
-      items => { setFetchedSessions(items); setLoadingSessions(false) },
-      () => { setLoadingSessions(false) },
-    )
-  }, [api])
+  const sessionFilter = JSON.stringify([sessionScope, workspace, sessionQuery.trim()])
+  const lastFilter = useRef('')
   useEffect(() => {
-    if (!open) { setSessionsOpen(false); return }
-    if (!sessionsOpen) return
-    refreshSessions()
-    window.requestAnimationFrame(() => sessionSearchInput.current?.focus())
-  }, [open, sessionsOpen, refreshSessions])
+    if (!open) setSessionsOpen(false)
+    if (!open || !sessionsOpen) {
+      lastFilter.current = ''
+      setSessionOffset(0)
+      return
+    }
+    const changed = lastFilter.current !== sessionFilter
+    if (changed) {
+      setFetchedSessions(null)
+      setMoreSessions(false)
+      setSessionOffset(0)
+      if (sessionOffset !== 0) return
+      lastFilter.current = sessionFilter
+      sessionSearchInput.current?.focus()
+    }
+    const controller = new AbortController()
+    setLoadingSessions(true)
+    setSessionFailed(false)
+    const timer = window.setTimeout(async () => {
+      try {
+        const page = typeof api.sidebarTasks === 'function'
+          ? await api.sidebarTasks({mode:'directory', dock:sessionScope,
+            workspace:sessionScope === 'workspace' ? workspace : '', q:sessionQuery.trim(), limit:24, offset:sessionOffset}, controller.signal)
+          : {tasks: await api.listTasks(24), more:false}
+        if (controller.signal.aborted) return
+        setFetchedSessions(prev => sessionOffset ? [...(prev ?? []), ...page.tasks] : page.tasks)
+        setMoreSessions(page.more)
+      } catch {
+        if (!controller.signal.aborted) setSessionFailed(true)
+      } finally {
+        if (!controller.signal.aborted) setLoadingSessions(false)
+      }
+    }, changed && sessionQuery.trim() ? 250 : 0)
+    return () => { controller.abort(); window.clearTimeout(timer) }
+  }, [open, sessionsOpen, sessionFilter, sessionOffset, retrySession, api])
   useEffect(() => {
     if (!open || !sessionsOpen) return
     const onKeyDown = (event: KeyboardEvent) => {
@@ -195,7 +220,9 @@ export function CodeChatDock({ workspace, onOpenInChat, onFilePreview, diagnosti
   }, [open, sessionsOpen])
 
   // The dock's own box: what is pasted here waits here, whatever else is open.
-  const attachments = useAttachmentDraft('code-chat')
+  const attachmentKey = 'code-chat:' + (taskId ?? 'new')
+  const attachments = useAttachmentDraft(attachmentKey)
+  const paste = useComposerPaste(attachmentKey, sending, attachments.add, input)
   /** The providers to choose from: the same list the main composer offers. */
   const [settings, setSettings] = useState<SettingsData | undefined>(undefined)
   /** The model picked here; until then this chat follows the app default. */
@@ -459,7 +486,7 @@ export function CodeChatDock({ workspace, onOpenInChat, onFilePreview, diagnosti
       if (id === taskId) session.reload()
       else if (linkedTaskId) setSessionOverride({ mode: 'task', taskId: id })
       else setTaskId(id)
-      refreshSessions()
+      setSessionsOpen(false)
     } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)) }
     finally { setSending(false) }
   }
@@ -600,7 +627,7 @@ export function CodeChatDock({ workspace, onOpenInChat, onFilePreview, diagnosti
                 </button>
               ))}
             </div>
-            <div className={css.sessionList}>
+            <div className={css.sessionList} key={sessionFilter}>
               {loadingSessions && visibleSessions.length === 0 ? (
                 <p className={css.sessionEmpty}>正在加载会话…</p>
               ) : visibleSessions.length === 0 ? (
@@ -630,6 +657,10 @@ export function CodeChatDock({ workspace, onOpenInChat, onFilePreview, diagnosti
                   </button>
                 )
               })}
+              {sessionFailed
+                ? <button type="button" className={css.sessionItem} onClick={() => setRetrySession(i=>i+1)}>加载失败，点击重试</button>
+                : moreSessions && <button type="button" className={css.sessionItem} disabled={loadingSessions}
+                    onClick={() => setSessionOffset(offset => offset+24)}>{loadingSessions ? '正在加载…' : '加载更多会话'}</button>}
             </div>
           </aside>
         </div>
@@ -638,6 +669,7 @@ export function CodeChatDock({ workspace, onOpenInChat, onFilePreview, diagnosti
         {taskId && task && (session.events.length > 0 || running)
           ? <ChatView {...{
             events: session.events,
+            history: session.history,
             task,
             running,
             onOpenTask: onOpenInChat,
@@ -657,7 +689,7 @@ export function CodeChatDock({ workspace, onOpenInChat, onFilePreview, diagnosti
       {taskId && task && (session.events.length > 0 || running) && <ScrollToBottom show={tailHidden} onJump={jumpToTail} />}
     </div>
     {dropping && <div className={css.dropMask}>松开即添加为上下文</div>}
-    <footer className={css.composer}>
+    <footer className={css.composer} onClick={paste.onCardClick}>
       {(activeViewContext || tags.length > 0) && <div className={css.tags}>
         {activeViewContext && <span className={clsx(css.tag, css.tagCurrent)} title={`发送时将自动附带以下视图上下文：\n${activeViewContext.text}`}>
           <Icon name="plug" size={13} />
@@ -669,48 +701,22 @@ export function CodeChatDock({ workspace, onOpenInChat, onFilePreview, diagnosti
           <button type="button" aria-label={`移除 ${path}`} onClick={() => { if (path === current) setSkipped(path); else chat.remove(path) }}><Icon name="close" size={12} /></button>
         </span>)}
       </div>}
-      <AttachmentRail items={attachments.items} onRemove={attachments.remove} disabled={sending} />
+      <AttachmentRail items={attachments.items} onRemove={id => { attachments.remove(id); paste.focusInput() }} disabled={sending} />
+      {paste.notice && <div role="status">{paste.notice}</div>}
+      {running && attachments.items.length > 0 && <div role="status">附件已暂存，本轮结束后可发送。</div>}
       <div className={css.inputCard}>
         <textarea ref={input} rows={2} value={draft} placeholder={activeViewContext ? '直接针对当前视图数据提问…' : effectiveMode === 'chat' ? '输入你想聊的问题…' : tags.length ? '问问这些代码…' : '描述你的需求或提出代码问题…'} disabled={sending}
           title="Enter 发送 · Shift+Enter 换行"
           onChange={event => setDraft(event.target.value)}
-          onPaste={event => {
-            pasteEventSeen.current = true
-            if (fallbackPasteTimer.current !== null) {
-              window.clearTimeout(fallbackPasteTimer.current)
-              fallbackPasteTimer.current = null
-            }
-            const files = extractClipboardFiles(event.clipboardData)
-            const plainText = event.clipboardData?.getData('text/plain') ?? ''
-            const hasUriFiles = clipboardHasFileUriList(event.clipboardData)
-            if (files.length && !sending) {
-              if (!plainText || hasUriFiles) event.preventDefault()
-              attachments.add(files)
-            } else if (!files.length && (hasUriFiles || !plainText) && !sending) {
-              if (hasUriFiles) event.preventDefault()
-              void readFallbackClipboardFiles().then(fallbackFiles => {
-                if (fallbackFiles.length) attachments.add(fallbackFiles)
-              })
-            }
-          }}
+          onPaste={paste.onPaste}
           onKeyDown={event => {
-            if (isPasteShortcut(event) && !sending) {
-              pasteEventSeen.current = false
-              if (fallbackPasteTimer.current !== null) window.clearTimeout(fallbackPasteTimer.current)
-              fallbackPasteTimer.current = window.setTimeout(() => {
-                fallbackPasteTimer.current = null
-                if (pasteEventSeen.current) return
-                void readFallbackClipboardFiles().then(fallbackFiles => {
-                  if (fallbackFiles.length) attachments.add(fallbackFiles)
-                })
-              }, 40)
-            }
+            paste.onShortcut(event)
             if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send() }
           }} />
         <div className={css.actions}>
           <button type="button" className={clsx(css.toolButton, css.newChat)} title="新对话" aria-label="新对话" disabled={sending} onClick={startNewChat}><span className={css.plus}>+</span></button>
-          <button type="button" className={clsx(css.toolButton, css.attach)} title="添加附件" aria-label="添加附件" disabled={sending || running} onClick={() => filePicker.current?.click()}><Icon name="clip" size={15} /></button>
-          <input ref={filePicker} type="file" multiple hidden onChange={event => { if (event.target.files) attachments.add(event.target.files); event.target.value = '' }} />
+          <button type="button" className={clsx(css.toolButton, css.attach)} title="添加附件" aria-label="添加附件" disabled={sending} onClick={() => filePicker.current?.click()}><Icon name="clip" size={15} /></button>
+          <input ref={filePicker} type="file" multiple hidden onChange={paste.onPick} />
           {/* The same selector the main composer uses: one pill, one card. */}
           <ModelSelect
             className={css.modelPill}

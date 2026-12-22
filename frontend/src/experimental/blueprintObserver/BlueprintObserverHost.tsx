@@ -105,6 +105,8 @@ function saveDrawerWidth(width: number): void {
   }
 }
 
+let stateDeniedUntil = 0
+
 async function kernelJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     ...init,
@@ -115,6 +117,9 @@ async function kernelJson<T>(url: string, init?: RequestInit): Promise<T> {
   })
   const data = (await res.json().catch(() => ({}))) as T & { error?: string }
   if (!res.ok) {
+    if (res.status === 403 && url.startsWith('/api/blueprint/observer/state?')) {
+      stateDeniedUntil = Date.now() + 60_000
+    }
     throw new Error(data.error || `HTTP ${res.status}`)
   }
   return data
@@ -198,6 +203,8 @@ function BlueprintObserverInner({
 
   // Fetch durable observer config + per-session link state from Rust kernel.
   const refreshKernelState = useCallback(async (announceNewApply: boolean) => {
+    // Mirror the kernel's local_browser guard for automatic status requests.
+    if (!['localhost', '127.0.0.1', '[::1]'].includes(location.hostname) || Date.now() < stateDeniedUntil) return
     try {
       const qs = new URLSearchParams({ watched_task_id: watchedTaskId })
       const data = await kernelJson<{ config: KernelObserverConfig; link: KernelObserverLink }>(
@@ -222,6 +229,13 @@ function BlueprintObserverInner({
       // Non-fatal: kernel state will sync on next lifecycle change.
     }
   }, [showToast, watchedTaskId])
+
+  useEffect(() => {
+    if (drawerOpen) {
+      stateDeniedUntil = 0
+      void refreshKernelState(false)
+    }
+  }, [drawerOpen, refreshKernelState])
 
   // Sync on mount and whenever the watched main task changes status (e.g. running -> completed).
   useEffect(() => {

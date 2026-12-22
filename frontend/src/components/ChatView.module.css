@@ -1,3 +1,48 @@
+.sentSkills {
+  box-sizing: border-box;
+  max-width: 100%;
+  padding-inline-end: 96px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+  margin-bottom: 4px;
+}
+
+.sentSkills span + span {
+  color: var(--sprout-strong, #0f6e56);
+  background: var(--sprout-soft, #e3f1ea);
+  padding: 3px 7px;
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+
+.sentSkills span[data-status] {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  background: var(--codex-hover-bg);
+  color: var(--dsw-alias-label-secondary);
+}
+.sentSkills small { white-space: nowrap; font-size: 11px; font-weight: 500; }
+@media (max-width: 640px) {
+  .sentSkills { padding-inline-end: 0; padding-top: 32px; }
+}
+.sentSkills span[data-status="已完成"] {
+  background: var(--sprout-soft, #e3f1ea);
+  color: var(--sprout-strong, #0f6e56);
+}
+.sentSkills :is([data-status="待核实"], [data-status="待补资料"], [data-status="未完成"]) small {
+  color: #96500c;
+}
+:global(body[data-ds-dark-theme]) .sentSkills :is([data-status="待核实"], [data-status="待补资料"], [data-status="未完成"]) small {
+  color: #f7c980;
+}
+
 .turnNote {
   color: var(--dsw-alias-label-tertiary);
   font-size: var(--dsh-content-font-size-secondary, 13px);
@@ -517,6 +562,19 @@
 .gateNoticeText {
   flex: 1;
 }
+
+.pastFault {
+  color: var(--codex-text-secondary, #666);
+  border-top: 1px solid var(--codex-border-subtle, #ddd);
+  padding: 8px 0;
+  margin-top: 8px;
+  font-size: 12.5px;
+}
+
+.pastFault .faultNoticeBadge { background: var(--codex-hover-bg, #8882); }
+.pastFault .faultDetailList { margin-top: 8px; }
+.pastFault, .faultNotice { overflow-wrap: anywhere; min-width: 0; }
+.faultNoticeTop .faultNoticeText { min-width: 9em; }
 
 .faultNotice {
   display: flex;

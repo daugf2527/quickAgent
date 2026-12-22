@@ -1,12 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { PermissionMode } from './api.ts'
 
-/**
- * A chat that never stored a level asks first. The default is never unsandboxed
- * full access, so a chat that has no level — a new one, or one saved before
- * levels were kept per chat — can only run with a level that asks or is sandboxed.
- */
-export const DEFAULT_PERMISSION_MODE: PermissionMode = 'ask'
+/** New conversations start with automatic review. Legacy values still ask. */
+export const DEFAULT_PERMISSION_MODE: PermissionMode = 'auto_review'
 
 const MODES: readonly PermissionMode[] = [
   'read_only',
@@ -27,7 +23,7 @@ export function knownPermissionMode(value: unknown): PermissionMode | undefined 
  * build does not know reads as asking first rather than granting more access.
  */
 export function resolvePermissionMode(stored: unknown): PermissionMode {
-  return knownPermissionMode(stored) ?? DEFAULT_PERMISSION_MODE
+  return knownPermissionMode(stored) ?? 'ask'
 }
 
 /** The chat a composer shows, as the task payload describes it. */
@@ -57,7 +53,7 @@ export function useChatPermissionMode(
 ): { mode: PermissionMode; select: (mode: PermissionMode) => void } {
   const [chosen, setChosen] = useState<Readonly<Record<string, PermissionMode>>>({})
   const key = task?.task_id ?? NEW_CHAT
-  const mode = chosen[key] ?? resolvePermissionMode(task?.permission_mode)
+  const mode = chosen[key] ?? (task ? resolvePermissionMode(task.permission_mode) : DEFAULT_PERMISSION_MODE)
 
   // A level chosen before the chat existed belongs to the chat the first message
   // created, not to the next new chat.

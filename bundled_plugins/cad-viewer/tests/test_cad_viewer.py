@@ -8,6 +8,7 @@ Does not delete any files and does not embed any secrets.
 from __future__ import annotations
 
 import base64
+import hashlib
 import http.client
 import json
 import os
@@ -314,8 +315,8 @@ class TestCadViewerDynamicIntegration(unittest.TestCase):
         # GET /api/drawings list
         code, _, raw = _http_request(self.port, "GET", "/api/drawings")
         self.assertEqual(code, 200)
-        ids = [d["id"] for d in json.loads(raw.decode("utf-8"))["drawings"]]
-        self.assertIn(did, ids)
+        drawings = {d["id"]: d for d in json.loads(raw.decode("utf-8"))["drawings"]}
+        self.assertEqual(drawings[did]["source_sha256"], hashlib.sha256(dwg_bytes).hexdigest())
 
         # GET dark SVG & light SVG
         code, hdrs, svg_dark = _http_request(self.port, "GET", f"/api/drawings/{did}/svg?theme=dark")

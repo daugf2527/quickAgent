@@ -11,7 +11,7 @@ use std::{
 };
 pub const MAX_OUT: usize = 200 * 1024;
 const MAX_IN: u64 = 1024 * 1024;
-pub const TOOLS: [&str; 9] = [
+pub const TOOLS: [&str; 10] = [
     "db__list_connections",
     "db__save_connection",
     "db__inspect_schema",
@@ -21,6 +21,7 @@ pub const TOOLS: [&str; 9] = [
     "db__export_xlsx",
     "db__import_xlsx",
     "db__focus_view",
+    "db__present_diagnosis",
 ];
 fn error(id: Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message.chars().take(1024).collect::<String>()}})

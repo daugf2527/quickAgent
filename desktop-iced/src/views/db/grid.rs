@@ -11,7 +11,7 @@ use iced::{Alignment, Border, Element, Length, mouse};
 use serde_json::Value;
 
 #[path = "grid_viewport.rs"]
-mod viewport;
+pub(crate) mod viewport;
 use viewport::{Band, Crop, Geometry, virtual_grid};
 
 #[derive(Clone, Copy, PartialEq, Eq)]

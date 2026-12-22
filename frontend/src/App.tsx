@@ -1,22 +1,22 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { lazy, Suspense, memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ConversationPage, HeroPage, SkillPackagesPage, type Tab } from './components/AgentPage.tsx'
-import { SkillWorkbench } from './components/SkillWorkbench.tsx'
-import { PluginPageHost } from './components/PluginPageHost.tsx'
-import { OfficeStudioView } from './components/OfficeStudioView.tsx'
-import { BLUEPRINT_OBSERVER_ENABLED, BlueprintObserverHost } from './experimental/blueprintObserver/index.ts'
+const PluginPageHost = lazy(() => import('./components/PluginPageHost.tsx').then(m => ({ default: m.PluginPageHost })))
+import { BLUEPRINT_OBSERVER_ENABLED } from './experimental/blueprintObserver/index.ts'
+const BlueprintObserverHost = lazy(() => import('./experimental/blueprintObserver/BlueprintObserverHost.tsx').then(m => ({default: m.BlueprintObserverHost})))
 import type { StudioAskAiRequest, StudioViewContext } from './plugins/protocol.ts'
 import { BlueprintContext } from './builtin_plugins/blueprint/api.ts'
-import { BlueprintAgentDock, type BlueprintAgentCommand } from './builtin_plugins/blueprint/BlueprintAgentDock.tsx'
+import type { BlueprintAgentCommand } from './builtin_plugins/blueprint/BlueprintAgentDock.tsx'
+const BlueprintAgentDock = lazy(() => import('./builtin_plugins/blueprint/BlueprintAgentDock.tsx').then(m => ({ default: m.BlueprintAgentDock })))
 import { buildDistillPlaybookPrompt } from './builtin_plugins/blueprint/playbookPrompts.ts'
 import type { Task } from './api.ts'
-import { CodeChatDock } from './components/CodeChatDock.tsx'
+const CodeChatDock = lazy(() => import('./components/CodeChatDock.tsx').then(m => ({ default: m.CodeChatDock })))
 import { type AiFocus, type RemoteTool, remoteTools, SshContext } from './builtin_plugins/ssh/api.ts'
 import { announceDraftReady } from './builtin_plugins/daily-report/api.ts'
 import { CodexDock } from './components/CodexDock.tsx'
 import { ParchmentQuillIcon } from './components/ParchmentQuillIcon.tsx'
-import { CodexRightPanel } from './components/CodexRightPanel.tsx'
-import { SettingsModal } from './components/SettingsModal.tsx'
-import { WorkspaceModal } from './components/WorkspaceModal.tsx'
+import { ReviewProvider } from './components/ReviewDesk.tsx'
+const CodexRightPanel = lazy(() => import('./components/CodexRightPanel.tsx').then(m => ({ default: m.CodexRightPanel })))
+const ProjectArchive = lazy(() => import('./components/ProjectArchive.tsx').then(m => ({ default: m.ProjectArchive })))
 import { ShellSetupDialog } from './components/ShellSetupDialog.tsx'
 import { AppDialogHost } from './components/AppDialog.tsx'
 import { startHorizontalResize } from './components/dragResize.ts'
@@ -29,6 +29,8 @@ import { useAgentWorkspace } from './useAgentWorkspace.ts'
 import css from './App.module.css'
 
 const limitPanelWidth = (width: number) => Math.min(Math.floor(window.innerWidth * 0.65), 1100, Math.max(300, width))
+const previewWidth = (viewport: number, preferred: number) =>
+  viewport < 860 ? viewport : Math.round(Math.min(viewport - 446, Math.max(380, preferred || viewport * 0.62)))
 type PreviewTabs = { taskId: string; files: PreviewFile[]; active: string | undefined }
 
 /** Keep hidden views mounted (preserving PTY/WebSocket & scroll) without re-rendering during background streaming. */
@@ -37,6 +39,10 @@ const HiddenFreeze = memo(
   (prev, next) => prev.hidden && next.hidden,
 )
 
+const SkillWorkbench = lazy(() => import('./components/SkillWorkbench.tsx').then(m => ({default: m.SkillWorkbench})))
+const OfficeStudioView = lazy(() => import('./components/OfficeStudioView.tsx').then(m => ({default: m.OfficeStudioView})))
+const SettingsModal = lazy(() => import('./components/SettingsModal.tsx').then(m => ({default: m.SettingsModal})))
+const WorkspaceModal = lazy(() => import('./components/WorkspaceModal.tsx').then(m => ({default: m.WorkspaceModal})))
 /** Assemble the task model and the Codex 4-column layout + SettingsModal overlay. */
 export function App() {
   const workspace = useAgentWorkspace()
@@ -90,18 +96,27 @@ export function App() {
     setOfficeChatOpenSignal(value => value + 1)
   }, [])
   const [dark, setDark] = useState(() => document.body.hasAttribute('data-ds-dark-theme'))
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => window.innerWidth < 860)
   const [sidebarWidth, setSidebarWidth] = useState(() => {
     const saved = localStorage.getItem('codex_sidebar_width')
     return saved ? Number(saved) : 276
   })
   const [rightPanelOpen, setRightPanelOpen] = useState(false)
+  const [viewport, setViewport] = useState(() => window.innerWidth)
+  const compact = viewport < 860
+  useEffect(() => {
+    setSidebarCollapsed(compact)
+  }, [compact])
+  const [preferredPreview, setPreferredPreview] = useState(() => {
+    try { return Number(localStorage.getItem('codex_document_width')) || 0 } catch { return 0 }
+  })
+  const [reading, setReading] = useState(false)
   const [rightPanelWidth, setRightPanelWidth] = useState(() => {
     const saved = localStorage.getItem('codex_right_panel_width')
     return limitPanelWidth((saved && Number(saved)) || 380)
   })
   const [newChatVersion, setNewChatVersion] = useState(0)
-  const [mode, setMode] = useState<'preview' | 'changes'>('changes')
+  const [mode, setMode] = useState<'preview' | 'changes' | 'archive'>('changes')
   const [preview, setPreview] = useState<PreviewTabs>()
   const [pendingOpen, setPendingOpen] = useState<PendingOpen>()
   const taskId = workspace.taskId
@@ -175,9 +190,22 @@ export function App() {
     setDailyReportPage({ owner: 'daily-report', seq: ready.seq })
     announceDraftReady()
   }, [taskId, workspace.session])
-  const taskRoot = workspace.task?.workspace ?? ''
-  const tabs = preview?.taskId === taskId ? preview : undefined
+  const [archiveDraft, setArchiveDraft] = useState<{ id: string; root: string }>()
+  useEffect(() => { setArchiveDraft(undefined) }, [workspace.activeWorkspace, workspace.sidebarMode, taskId])
+  const panelTask = taskId ?? (archiveDraft?.root === workspace.activeWorkspace && workspace.sidebarMode === 'code' ? archiveDraft.id : undefined)
+  const taskRoot = workspace.task?.workspace ?? workspace.activeWorkspace ?? ''
+  const tabs = preview?.taskId === panelTask ? preview : undefined
+  const openArchive = async () => {
+    const id = await workspace.prepareArchive()
+    if (!id) return
+    setArchiveDraft({ id, root: workspace.activeWorkspace })
+    setPreview(current => current?.taskId === id ? current : { taskId: id, files: [], active: undefined })
+    setMode('archive')
+    setRightPanelOpen(true)
+    setRightPanelWidth(width => limitPanelWidth(Math.max(480, width)))
+  }
   const openPreview = useCallback<OpenFilePreview>((path, options) => {
+    const taskId = panelTask
     if (!taskId) return
     const file = previewFile(taskId, path, options, taskRoot)
     if (!file) return
@@ -188,8 +216,7 @@ export function App() {
     })
     setMode('preview')
     setRightPanelOpen(true)
-    setRightPanelWidth(width => limitPanelWidth(width < 520 ? 560 : width))
-  }, [taskId, taskRoot])
+  }, [panelTask, taskRoot])
   const closePreview = (url: string) => setPreview(current => {
     if (!current) return current
     const index = current.files.findIndex(file => file.url === url)
@@ -229,10 +256,12 @@ export function App() {
     })
     setMode('preview')
     setRightPanelOpen(true)
-    setRightPanelWidth(width => limitPanelWidth(width < 520 ? 560 : width))
   }, [pluginPackages, editPreview, taskId, workspace.openTask])
   useEffect(() => {
-    const resize = () => setRightPanelWidth(limitPanelWidth)
+    const resize = () => {
+      setViewport(window.innerWidth)
+      setRightPanelWidth(limitPanelWidth)
+    }
     window.addEventListener('resize', resize)
     return () => window.removeEventListener('resize', resize)
   }, [])
@@ -273,7 +302,7 @@ export function App() {
 
   const sidebar = <Sidebar {...{
     tasks: workspace.tasks,
-    allTasks: workspace.allTasks,
+    sidebar: workspace.sidebar,
     projects: workspace.projects,
     mode: workspace.sidebarMode,
     onModeChange: workspace.changeSidebarMode,
@@ -328,14 +357,38 @@ export function App() {
     ...(gitWorkspace ? { diagnose: diagnoseSsh } : {}),
   }), [taskId, openSshChat, aiFocus, followAi, toggleFollowAi, titleForTask, gitWorkspace, diagnoseSsh])
   const isHome = !office && !ssh && !git && !workbench && tab !== 'skill-pages'
-  const showHomeSidebar = !sidebarCollapsed && isHome
+  const showInspector = isHome && rightPanelOpen && (!workspace.heroPhase || Boolean(tabs))
+  const viewingFile = showInspector && mode === 'preview' && Boolean(tabs?.files.length)
+  const overlay = showInspector && (viewport < 860 || (viewingFile && reading))
+  const showHomeSidebar = !sidebarCollapsed && isHome && !viewingFile && !overlay
+  const inspectorWidth = viewingFile ? previewWidth(viewport, preferredPreview) : rightPanelWidth
+  useEffect(() => { setReading(false) }, [viewingFile, panelTask])
+  const showConversation = useCallback(() => {
+    setReading(false)
+    if (viewport < 860) setRightPanelOpen(false)
+  }, [viewport])
+  useEffect(() => {
+    if (!overlay) return
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      showConversation()
+    }
+    window.addEventListener('keydown', escape)
+    window.addEventListener('quickagent:preview-escape', showConversation)
+    return () => {
+      window.removeEventListener('keydown', escape)
+      window.removeEventListener('quickagent:preview-escape', showConversation)
+    }
+  }, [overlay, showConversation])
 
   return (
+    <ReviewProvider task={taskId ? workspace.task?.task_id : panelTask} events={workspace.session.events} open={openPreview} onInsert={showConversation}>
     <div className={css.appFrame} data-ds-dark-theme={dark ? '' : undefined}>
       {/* 1. Activity Dock (48px fixed on left) */}
       <CodexDock
         activeTab={office ? 'office' : ssh ? 'ssh' : git ? 'git' : workbench ? 'skills' : tab === 'skill-pages' ? 'plugins' : 'home'}
         onSelectTab={selected => {
+          if (selected === 'home' && sidebarCollapsed) setSidebarCollapsed(false)
           setSsh(selected === 'ssh')
           if (selected === 'ssh') setSshMounted(true)
           if (selected !== 'ssh') setSshDraft(undefined)
@@ -398,9 +451,11 @@ export function App() {
 
       {/* 3. Center Main Column (Header + Conversation + Floating Composer) */}
       <div className={css.centerCol}>
+        <Suspense fallback={<div role="status">正在加载工具…</div>}>
         {officeMounted && (
           <div className={css.dockedView} style={{ display: office ? 'flex' : 'none' }}>
             <div className={css.dockedPage}>
+              <Suspense fallback={<div role="status">正在加载办公工具…</div>}>
               <OfficeStudioView
                 workspaceRoot={gitWorkspace}
                 resetSignal={officeResetSignal}
@@ -415,6 +470,7 @@ export function App() {
                   setTab('skill-pages')
                 }}
               />
+              </Suspense>
             </div>
             <HiddenFreeze hidden={!office}>
               <CodeChatDock
@@ -440,7 +496,23 @@ export function App() {
           </HiddenFreeze>
         </div>}
         {!office && !ssh && (git ? <div className={css.dockedView}>
-          <div className={css.dockedPage}><PluginPageHost owner="git" page="history" workspaceRoot={gitWorkspace} /></div>
+          <div className={css.dockedPage}>
+            <PluginPageHost key={gitWorkspace} owner="git" page="history" workspaceRoot={gitWorkspace}>
+              {panelTask && taskRoot === gitWorkspace
+                ? <ProjectArchive key={panelTask} id={panelTask} initialTab="全部资料" open={(path, options) => {
+                    setGit(false)
+                    setWorkbench(false)
+                    setTab('chat')
+                    openPreview(path, options)
+                  }} />
+                : <button type="button" onClick={() => {
+                    setGit(false)
+                    setWorkbench(false)
+                    setTab('chat')
+                    void openArchive()
+                  }}>打开工程资料建档</button>}
+            </PluginPageHost>
+          </div>
           {gitWorkspace && <CodeChatDock key="git" workspace={gitWorkspace} sessions={workspace.allTasks} onOpenInChat={id => { setGit(false); setWorkbench(false); setTab('chat'); workspace.openTask(id) }} onFilePreview={openDockFile} />}
         </div>
           : workbench ? (() => {
@@ -502,17 +574,20 @@ export function App() {
                     )}
                   </div>
                 ) : (
+                  <Suspense fallback={<div role="status">正在加载工作台…</div>}>
                   <SkillWorkbench tasks={workspace.allTasks} projects={workspace.projects} defaultWorkspace={workspace.info?.workspace ?? ''} onOpenChat={id => { setWorkbench(false); setTab('chat'); workspace.openTask(id) }} onDistillToBlueprint={distillTaskToBlueprint} onFilePreview={openDockFile} pageRequest={dailyReportPage} theme={dark ? 'dark' : 'light'} />
+                  </Suspense>
                 )}
               </div>
             </div>
           })()
             : tab === 'skill-pages' ? <SkillPackagesPage workspace={workspace} theme={dark ? 'dark' : 'light'} onBack={() => setTab('chat')} onOpenInChat={id => { setWorkbench(false); setTab('chat'); workspace.openTask(id) }} onFilePreview={openDockFile} /> : null)}
+        </Suspense>
         <div style={{ display: isHome ? 'flex' : 'none', flex: 1, flexDirection: 'row', minHeight: 0, minWidth: 0, overflow: 'hidden', position: 'relative' }}>
           <div style={{ display: 'flex', flex: 1, flexDirection: 'column', minHeight: 0, minWidth: 0, overflow: 'hidden' }}>
             <HiddenFreeze hidden={!isHome}>
               {workspace.heroPhase ? (
-                <HeroPage key={newChatVersion} workspace={workspace} />
+                <HeroPage key={newChatVersion} workspace={workspace} onArchive={openArchive} />
               ) : (
                 <ConversationPage
                   workspace={workspace}
@@ -526,7 +601,7 @@ export function App() {
             </HiddenFreeze>
           </div>
           {BLUEPRINT_OBSERVER_ENABLED && !workspace.heroPhase && workspace.task && (
-            <BlueprintObserverHost
+            <Suspense fallback={null}><BlueprintObserverHost
               watchedTask={workspace.task}
               watchedEvents={workspace.session.events}
               watchedRunning={workspace.running}
@@ -534,54 +609,66 @@ export function App() {
               onMainSessionUpdated={workspace.session.reload}
               onOpenTask={workspace.openTask}
               onFilePreview={openDockFile}
-            />
+            /></Suspense>
           )}
         </div>
       </div>
 
       {/* Drag handle for Right Panel */}
-      {rightPanelOpen && !workspace.heroPhase && tab !== 'skill-pages' && !workbench && !git && !ssh && !office && (
+      {showInspector && !overlay && (
         <div
           className={css.dragHandle}
           role="separator" aria-orientation="vertical" aria-label="调整预览抽屉宽度"
-          title="拖动调整面板宽度"
+          title={viewingFile ? '拖动调整面板宽度，双击恢复默认' : '拖动调整面板宽度'}
+          onDoubleClick={viewingFile ? () => {
+            setPreferredPreview(0)
+            try { localStorage.removeItem('codex_document_width') } catch {}
+          } : undefined}
           onPointerDown={(e) => {
             startHorizontalResize({
               event: e,
-              startWidth: rightPanelWidth,
+              startWidth: inspectorWidth,
               direction: -1,
-              min: 300,
-              max: () => limitPanelWidth(1100),
-              onWidth: setRightPanelWidth,
-              onCommit: updateRightPanelWidth,
+              min: viewingFile ? 380 : 300,
+              max: () => viewingFile ? window.innerWidth - 446 : limitPanelWidth(1100),
+              onWidth: viewingFile ? setPreferredPreview : setRightPanelWidth,
+              onCommit: viewingFile ? w => {
+                setPreferredPreview(w)
+                try { localStorage.setItem('codex_document_width', String(w)) } catch {}
+              } : updateRightPanelWidth,
             })
           }}
         />
       )}
 
       {/* 4. Right Inspector Panel (Changes, Sources) */}
-      {rightPanelOpen && !workspace.heroPhase && tab !== 'skill-pages' && !workbench && !git && !ssh && !office && (
+      {showInspector && (
+        <Suspense fallback={<div role="status">正在加载预览…</div>}>
         <CodexRightPanel
-          width={rightPanelWidth}
+          width={overlay ? viewport : inspectorWidth}
+          overlay={overlay}
+          onExpand={viewingFile && viewport >= 860 ? () => setReading(x => !x) : undefined}
           mode={tabs ? mode : 'changes'}
           files={tabs?.files}
           activeFile={tabs?.active}
           theme={dark ? 'dark' : 'light'}
           onMode={next => {
-            if (next === 'preview' && taskId) setPreview(current => current?.taskId === taskId ? current : { taskId, files: [], active: undefined })
+            if (next !== 'changes' && panelTask) setPreview(current => current?.taskId === panelTask ? current : { taskId: panelTask, files: [], active: undefined })
+            if (next === 'archive') setRightPanelWidth(width => limitPanelWidth(Math.max(480, width)))
             setMode(next)
           }}
           onSelectFile={url => setPreview(current => current ? { ...current, active: url } : current)}
           onCloseFile={closePreview}
           onFilePreview={openPreview}
           onEdit={editPreview}
-          taskId={workspace.taskId}
+          taskId={panelTask}
           running={workspace.running}
           onChangesUpdated={workspace.session.reload}
           workspacePath={workspace.task?.workspace ?? workspace.activeWorkspace ?? workspace.info?.workspace ?? ''}
           events={workspace.session.events}
           onClose={() => setRightPanelOpen(false)}
         />
+        </Suspense>
       )}
 
       <ShellSetupDialog
@@ -589,6 +676,7 @@ export function App() {
         scope={workspace.taskId ?? workspace.activeWorkspace ?? ''}
         onReady={workspace.refreshInfoAndSettings}
       />
+      {workspace.settingsOpen && <Suspense fallback={null}>
       <SettingsModal
         open={workspace.settingsOpen}
         activeTab={workspace.settingsTab}
@@ -598,13 +686,17 @@ export function App() {
         onThemeChanged={() => { setDark(document.body.hasAttribute('data-ds-dark-theme')) }}
         onSaved={workspace.refreshInfoAndSettings}
       />
+      </Suspense>}
 
+      {workspace.folderDialogOpen && <Suspense fallback={null}>
       <WorkspaceModal
         open={workspace.folderDialogOpen}
         onClose={workspace.closeFolderDialog}
         onAddWorkspace={workspace.addWorkspace}
       />
+      </Suspense>}
       <AppDialogHost />
     </div>
+    </ReviewProvider>
   )
 }

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
+import { TaskActivity } from './TaskActivity.tsx'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import clsx from 'clsx'
 import { BrandMark } from './BrandMark.tsx'
 import { PlanProgress } from './PlanProgress.tsx'
@@ -7,21 +8,23 @@ import { ScrollToBottom, useScrollToBottom } from './ScrollToBottom.tsx'
 import { ChatHistoryModal, flashCss, type HistoryJump } from './ChatHistoryModal.tsx'
 import { taskTitle, workspaceName } from './Sidebar.tsx'
 import { latestContextUsage } from './contextUsage.ts'
-import { SkillPagesView } from './SkillPagesView.tsx'
-import { ChatView } from './ChatView.tsx'
+const SkillPagesView = lazy(() => import('./SkillPagesView.tsx').then(m => ({ default: m.SkillPagesView })))
+const ChatView = lazy(() => import('./ChatView.tsx').then(m => ({ default: m.ChatView })))
 import { Composer } from './Composer.tsx'
-import { FlowView } from './FlowView.tsx'
+import { ServiceCheck } from './ServiceCheck.tsx'
 import type { OpenFilePreview } from '../filePreview.ts'
 import { NEW_CHAT_DRAFT } from '../composerDraft.ts'
 import root from '../dsh/conversation/ConversationRoot.module.css'
 import welcomeCss from './Welcome.module.css'
 import readonlyCss from '../dsh/subagent/SubagentReadOnlyComposer.module.css'
 import { t } from '../i18n.ts'
-import { chatItems, formatDuration } from '../model.ts'
+import { chatItems, continueReply, formatDuration } from '../model.ts'
 import { useTaskDuration } from '../useTaskDuration.ts'
 import type { AgentWorkspace } from '../useAgentWorkspace.ts'
 import css from '../App.module.css'
 import headerCss from './CodexHeader.module.css'
+
+const FlowView = lazy(() => import('./FlowView.tsx').then(m => ({default:m.FlowView})))
 
 /** The class the history dialog's stylesheet gives a revealed row. */
 const FLASH_CLASS: string = flashCss['flash'] ?? 'historyFlash'
@@ -40,7 +43,7 @@ interface PageProps {
   readonly workspace: AgentWorkspace
 }
 
-export function HeroPage({ workspace }: PageProps) {
+export function HeroPage({ workspace, onArchive }: PageProps & { onArchive: () => void }) {
   const currentWs = workspace.projects.find(project => project.path === workspace.activeWorkspace)?.path ?? ''
   const wsName = workspaceName(currentWs)
 
@@ -60,9 +63,10 @@ export function HeroPage({ workspace }: PageProps) {
           </h1>
         </div>
         <div className={welcomeCss.composerWrap}>
+          <ServiceCheck settings={workspace.settings} model={workspace.modelName ?? undefined} provider={workspace.modelProviderId} />
           <Composer {...{
             variant: 'hero',
-            draftKey: workspace.taskId ?? NEW_CHAT_DRAFT,
+            draftKey: workspace.taskId ?? (workspace.sidebarMode === 'code' ? NEW_CHAT_DRAFT + ':' + currentWs : NEW_CHAT_DRAFT),
             disabled: !workspace.ready,
             note: workspace.composerNote,
             running: false,
@@ -85,6 +89,11 @@ export function HeroPage({ workspace }: PageProps) {
             onSubmit: workspace.submit,
             onStop: undefined,
           }} />
+          {workspace.sidebarMode === 'code' && (
+            <button type="button" className={welcomeCss.archive} onClick={onArchive}>
+              {currentWs ? '工程资料建档' : '选择项目资料目录'}
+            </button>
+          )}
         </div>
       </div>
     </main>
@@ -99,7 +108,7 @@ export function SkillPackagesPage({ workspace, theme, onBack, onOpenInChat, onFi
   onFilePreview?: ((taskId: string, path: string, options?: { line?: number; url?: string }, root?: string) => void) | undefined
 }) {
   return <main className={root.root} style={{ minHeight: 0 }}>
-    <SkillPagesView
+    <Suspense fallback={<div role="status">正在加载技能…</div>}><SkillPagesView
       workspaceRoot={workspace.activeWorkspace ?? workspace.info?.workspace ?? ''}
       stateWorkspaceRoot={workspace.info?.workspace ?? ''}
       dailyReportAvailable={workspace.info?.daily_report_available ?? false}
@@ -108,7 +117,7 @@ export function SkillPackagesPage({ workspace, theme, onBack, onOpenInChat, onFi
       sessions={workspace.allTasks}
       onOpenInChat={onOpenInChat}
       onFilePreview={onFilePreview}
-    />
+    /></Suspense>
   </main>
 }
 
@@ -156,6 +165,11 @@ export function ConversationPage({
     if (message === null) {
       message = scroll.querySelector<HTMLElement>('[data-chat-turn-message="' + CSS.escape(key) + '"]')
     }
+    if (message === null) {
+      message = scroll.querySelector<HTMLElement>('[data-history-row="' + CSS.escape(key) + '"]')
+      if (message === null && turn !== undefined)
+        message = scroll.querySelector<HTMLElement>('[data-history-turn="' + turn + '"]')
+    }
     if (message === null) return false
     followTail.current = false
     message.focus({ preventScroll: true })
@@ -195,7 +209,9 @@ export function ConversationPage({
     // when they arrive, so the jump survives the wait instead of being lost.
     if (jump.taskId !== workspace.taskId) return
     if (scrollToMessage(jump.key, jump.turn, workspace.taskId)) pendingJump.current = undefined
-  }, [tab, workspace.taskId, workspace.session.events.length, scrollToMessage])
+    else if (workspace.session.history?.more && !workspace.session.history.failed && !workspace.session.history.loading)
+      workspace.session.history.load()
+  }, [tab, workspace.taskId, workspace.session.events.length, workspace.session.history, scrollToMessage])
   // The floating control clears the composer, which changes height as the draft
   // grows; the seat is measured instead of guessed so it never covers the input.
   useLayoutEffect(() => {
@@ -228,7 +244,19 @@ export function ConversationPage({
   const durationInfo = useTaskDuration(session.events, task, running)
   const contextUsage = useMemo(() => latestContextUsage(session.events), [session.events])
   const currentTitle = task === undefined ? t('app.untitled') : taskTitle(task)
-  const items = useMemo(() => chatItems(session.events, task), [session.events, task])
+  const previous = useRef<{ events: typeof session.events; task: typeof task; items: ReturnType<typeof chatItems> }>()
+  const items = useMemo(() => {
+    const old = previous.current
+    const events = session.events
+    const n = old?.events.length ?? 0
+    if (old && old.task === task && n && events.length > n && old.events[0] === events[0]
+      && old.events[n - 1] === events[n - 1] && old.events[n - 1]?.type === 'assistant/delta') {
+      const updated = continueReply(old.items, events.slice(n))
+      if (updated) return updated
+    }
+    return chatItems(events, task)
+  }, [session.events, task])
+  useLayoutEffect(() => { previous.current = { events: session.events, task, items } }, [session.events, task, items])
   const recentTurns = useMemo(() => items.filter(item => item.kind === 'user').slice(-2).map(item => ({
     key: item.key,
     text: stripStudioViewContext(item.text).trim().replace(/\s+/g, ' ') || item.attachments?.map(file => file.name).join('、') || '附件消息',
@@ -265,8 +293,8 @@ export function ConversationPage({
     // Queue it for the pending-jump effect, which waits for the transcript.
     pendingJump.current = { taskId: jump.task_id, key: jump.key, turn: jump.turn }
     if (jump.task_id !== workspace.taskId) workspace.openTask(jump.task_id)
-    else scrollToMessage(jump.key, jump.turn, workspace.taskId)
-  }, [tab, workspace.taskId, workspace.openTask, scrollToMessage])
+    else if (workspace.session.history?.more) workspace.session.history.load()
+  }, [tab, workspace.taskId, workspace.openTask, workspace.session.history, scrollToMessage])
   // A summary file link reveals the inspector when it is closed; the toggle is
   // only asked to open, so a click never folds a panel the user is reading.
   const revealRightPanel = () => {
@@ -378,9 +406,9 @@ export function ConversationPage({
           <div className={css.session} data-slot="conversation.session" style={tab === 'flow' ? { height: '100%', flex: 1, display: 'flex', flexDirection: 'column' } : undefined}>
             <div className={root.viewArea} style={tab === 'flow' ? { height: '100%', flex: 1, minHeight: 520, display: 'flex' } : undefined}>
               {tab === 'chat'
-                ? <ChatView events={session.events} projectedItems={items} task={task} running={running} onOpenTask={openTask} onChangesUpdated={session.reload} onRevealRightPanel={revealRightPanel} onFilePreview={onFilePreview}
-                  onAnswerQuestion={canContinue && !isChild ? label => submit(label, workspace.permissionMode) : undefined} />
-                : <FlowView taskId={workspace.taskId} events={session.events} task={task} running={running} />}
+                ? <Suspense fallback={<div role="status">正在加载会话…</div>}><ChatView dockActivity history={session.history} events={session.events} projectedItems={items} task={task} running={running} onOpenTask={openTask} onChangesUpdated={session.reload} onRevealRightPanel={revealRightPanel} onFilePreview={onFilePreview}
+                  onAnswerQuestion={canContinue && !isChild ? label => submit(label, workspace.permissionMode) : undefined} /></Suspense>
+                : <Suspense fallback={<div role="status">正在加载流程图…</div>}><FlowView taskId={workspace.taskId} events={session.events} task={task} running={running} /></Suspense>}
             </div>
           </div>
           {tab === 'chat' && (
@@ -391,11 +419,9 @@ export function ConversationPage({
             />
           )}
           <div ref={composerRef} className={root.composerSeat}>
-            {session.error && <div className={css.connectionError} role="alert">
-              <span>{session.error}</span>
-              <button type="button" onClick={session.reload}>重新连接</button>
-            </div>}
-            {tab === 'chat' && <PlanProgress key={workspace.taskId ?? 'plan'} events={session.events} variant="dock" running={running} taskStatus={task?.status} />}
+            {!isChild && <ServiceCheck muted={!!session.error || session.connection === 'reconnecting'} settings={workspace.settings} model={workspace.modelName ?? undefined} provider={workspace.modelProviderId} />}
+            {workspace.taskId && <TaskActivity key={'activity:' + workspace.taskId} session={session} id={workspace.taskId} />}
+            {tab === 'chat' && <PlanProgress key={'plan:' + workspace.taskId} events={session.events} variant="dock" running={running} taskStatus={task?.status} />}
 
             {isChild
               ? (
@@ -415,7 +441,7 @@ export function ConversationPage({
                   // The text follows the session, not the box: come back and it is still there.
                   draftKey: workspace.taskId ?? NEW_CHAT_DRAFT,
                   // A running turn still takes messages: interjections or a queue.
-                  disabled: !ready || (!canContinue && !running),
+                  disabled: !ready || !!session.error || session.connection === 'reconnecting' || (!canContinue && !running),
                   note: composerNote,
                   running,
                   workspacePath: workspace.activeWorkspace ?? workspace.info?.workspace,

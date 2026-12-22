@@ -49,6 +49,7 @@ export interface DailyReportSyncAction {
   readonly content?: string | undefined
 }
 export interface PluginPageProps {
+  children?: ReactNS.ReactNode
   workspaceRoot: string
   owner: SkillPackage
   pageId: string

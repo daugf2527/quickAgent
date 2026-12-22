@@ -113,7 +113,7 @@
         let response = reqwest::get(format!("http://{address}/")).await.unwrap();
         let root_for_task = root.clone();
         let consumer = tokio::spawn(async move {
-            consume_model_stream_observed(response, &root_for_task, "task", 1, 1, Some("main"), &CancellationToken::new(), None).await.unwrap()
+            consume_model_stream_observed(response, &root_for_task, "task", 1, 1, Some("main"), false, &CancellationToken::new(), None).await.unwrap()
         });
         let progress = tokio::time::timeout(Duration::from_secs(3), async {
             loop {
@@ -139,6 +139,7 @@
         address: std::net::SocketAddr,
     ) -> AgentServiceState {
         AgentServiceState {
+            engineering: Default::default(),
             workspace: Arc::new(crate::tools::Workspace::new(root.to_path_buf()).unwrap()),
             model_client: crate::model::model_transport::client().unwrap(),
             model_request_slots: Arc::new(tokio::sync::Semaphore::new(3)),
@@ -437,7 +438,7 @@
     }
 
     #[tokio::test]
-    async fn workspace_file_routes_general_chat_to_unified_chat_assets_folder() {
+    async fn workspace_file_routes_general_chat_to_private_folder() {
         use axum::{routing::get, Router};
         let root = std::env::temp_dir().join(format!("chat-assets-preview-{}", uuid_like()));
         let assets = crate::context::session_browser::chat_assets_dir(&root).unwrap();
@@ -451,14 +452,14 @@
         db.execute("INSERT INTO agent_session_meta(task_id,workspace,kind) VALUES('chat_legacy',?1,'chat')", [root.to_str().unwrap()]).unwrap();
         drop(db);
 
-        assert_eq!(
-            crate::context::session_browser::task_workspace(&root, "chat_new").unwrap(),
-            assets
-        );
-        assert_eq!(
-            crate::context::session_browser::task_workspace(&root, "chat_legacy").unwrap(),
-            assets
-        );
+        let first = crate::context::session_browser::task_workspace(&root, "chat_new").unwrap();
+        let second = crate::context::session_browser::task_workspace(&root, "chat_legacy").unwrap();
+        assert_ne!(first, second);
+        assert_ne!(first, assets);
+        for (dir, id) in [(&first,"chat_new"), (&second,"chat_legacy")] {
+            std::fs::create_dir_all(dir.join("daily-report-skill")).unwrap();
+            std::fs::write(dir.join("daily-report-skill/SKILL.md"), id).unwrap();
+        }
 
         let state = test_state(&root, "127.0.0.1:1".parse().unwrap());
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
@@ -475,16 +476,16 @@
                 .await
                 .unwrap();
             assert_eq!(resp.status(), 200, "{id}");
-            assert_eq!(resp.text().await.unwrap(), "# Daily Guide");
+            assert_eq!(resp.text().await.unwrap(), id);
 
-            // Absolute path inside chat-assets also resolves cleanly.
+            // Legacy shared paths cannot leak into either session.
             let abs_resp = client
                 .get(format!("{base}/{id}/workspace-file"))
                 .query(&[("path", assets.join("daily-report-skill/SKILL.md").to_str().unwrap())])
                 .send()
                 .await
                 .unwrap();
-            assert_eq!(abs_resp.status(), 200, "{id} abs");
+            assert_eq!(abs_resp.status(), 404, "{id} abs");
 
             // Traversal and host-state paths remain strictly blocked.
             let denied = client
@@ -495,15 +496,14 @@
                 .unwrap();
             assert_eq!(denied.status(), 404, "{id} denied");
         }
-        // Pre-migration file under root still remains readable as fallback for chat.
+        // No fallback to the host workspace.
         let legacy = client
             .get(format!("{base}/chat_legacy/workspace-file"))
             .query(&[("path", "legacy-note.md")])
             .send()
             .await
             .unwrap();
-        assert_eq!(legacy.status(), 200);
-        assert_eq!(legacy.text().await.unwrap(), "# Legacy");
+        assert_eq!(legacy.status(), 404);
 
         server.abort();
         let _ = server.await;

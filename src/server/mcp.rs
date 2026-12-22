@@ -169,6 +169,7 @@ impl McpShellScope {
         anyhow::ensure!(!self.cancel.is_cancelled(), "MCP shell session is closed");
         if self.state.is_none() {
             let state = crate::server::agent_service::AgentServiceState {
+                engineering: Default::default(),
                 workspace: workspace.clone(),
                 model_client: crate::model::model_transport::client()?,
                 model_request_slots: Arc::new(tokio::sync::Semaphore::new(1)),

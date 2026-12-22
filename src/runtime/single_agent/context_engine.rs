@@ -175,9 +175,16 @@ impl<'s, 'a> ContextEngine<'s, 'a> {
             )
         };
         let libs = library_compile_scope(s, &w);
-        if w.pinned_system_prompt.is_none() {
-            w.pinned_system_prompt = Some(model_call::pinned_system_prompt(s, &libs));
+        // A saved window can predate a permission change or a plugin being disabled.
+        let mut system = model_call::pinned_system_prompt(s, &libs);
+        if turn > 1 && state.engineering.automatic && state.engineering.task == task
+            && state.engineering.turn == turn && s.scope == "main"
+        {
+            if let Some(previous) = super::skill_review::previous(s)? {
+                system.push_str(&previous);
+            }
         }
+        w.pinned_system_prompt = Some(system);
 
         // Emit durable turn/start and user/message events for frontend timeline.
         append_event(
@@ -186,6 +193,9 @@ impl<'s, 'a> ContextEngine<'s, 'a> {
             json!({
                 "turn": turn,
                 "runtime": "single_agent",
+                "engineeringReview": !state.engineering.current(task, turn).is_empty(),
+                "engineeringSkills": state.engineering.current(task, turn).iter().map(|sk| sk.id).collect::<Vec<_>>(),
+                "engineeringAuto": state.engineering.automatic && state.engineering.task == task && state.engineering.turn == turn,
             }),
             false,
         )

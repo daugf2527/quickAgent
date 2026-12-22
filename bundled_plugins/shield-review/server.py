@@ -174,10 +174,6 @@ def _resolve_shield_script() -> Path | None:
             "/home/sunsun/work/v2-landing/agent-v5/packages/14ju-excavation-plan/"
             "2.1.31/skills/v5-autonomous-engine/scripts/universal_shield_v3.py"
         ),
-        Path(
-            "/home/sunsun/.gemini/antigravity-cli/brain/6d259934-08e4-4765-97cb-b3b417433198/"
-            "scratch/tools-v3/shield-v3/universal_shield_v3.py"
-        ),
     ]
     for cand in candidates:
         if cand.is_file():
@@ -247,10 +243,7 @@ def _resolve_xiaozhi_db() -> Path | None:
         return p if p.is_file() else None
     for cand in [
         Path("/opt/agent-joint-runtime/xiaozhi_mounted_kb.sqlite"),
-        Path(
-            "/home/sunsun/.gemini/antigravity-cli/brain/6d259934-08e4-4765-97cb-b3b417433198/"
-            "scratch/battle4-xiaozhi-mount/xiaozhi_mounted_kb.sqlite"
-        ),
+        Path.home() / ".local" / "share" / "14ju" / "xiaozhi-mount" / "xiaozhi_mounted_kb.sqlite",
     ]:
         if cand.is_file():
             return cand
@@ -629,6 +622,88 @@ def _l1_only_runner_code() -> str:
     )
 
 
+def _build_revision_items_from_findings(
+    findings: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Derive human-style Track Changes items from structured Shield V3 findings.
+
+    - Findings carrying explicit structured `{old_code, new_code}` (or
+      `suggested_replacement`) emit minimal <w:del>/<w:ins> revisions + paired
+      comment bubbles without reverse-parsing localized Chinese titles.
+    - All other findings become anchored comment-only bubbles (never blindly
+      altering design parameters).
+    """
+    items: list[dict[str, Any]] = []
+    for f in findings:
+        anchor = str(f.get("anchor_text") or "").strip()
+        if not anchor or len(anchor) < 3:
+            continue
+        title = str(f.get("title") or "").strip()
+        tag = str(f.get("tag") or "").strip()
+        comment = str(f.get("comment_text") or title).strip()
+        if tag and not comment.startswith(tag):
+            comment = f"{tag}{comment}"
+        para_hint = f.get("anchor_para_idx")
+        if not isinstance(para_hint, int):
+            para_hint = None
+
+        old_target = anchor
+        new_target: str | None = None
+        old_code = str(f.get("old_code") or "").strip()
+        new_code = str(f.get("new_code") or "").strip()
+        suggested = str(f.get("suggested_replacement") or "").strip()
+        if old_code and new_code and old_code in anchor:
+            old_target = old_code
+            new_target = new_code
+        elif suggested:
+            new_target = suggested
+        items.append(
+            {
+                "old": old_target,
+                "new": new_target,
+                "comment": comment,
+                "author": str(f.get("author") or "十四局AI审稿"),
+                "para_hint": para_hint,
+            }
+        )
+    return items
+
+
+def _generate_revised_docx(
+    script_path: Path,
+    input_docx: Path,
+    revised_dst: Path,
+    findings: list[dict[str, Any]],
+) -> dict[str, Any]:
+    tc_script = script_path.parent / "docx_track_changes.py"
+    if not tc_script.is_file():
+        return {"ok": False, "error": f"docx_track_changes.py not found next to {script_path}"}
+    items_raw = _build_revision_items_from_findings(findings)
+    if not items_raw:
+        return {"ok": False, "error": "no revisable findings"}
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("docx_track_changes_mod", str(tc_script))
+    if spec is None or spec.loader is None:
+        return {"ok": False, "error": "failed to load docx_track_changes.py"}
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["docx_track_changes_mod"] = mod
+    spec.loader.exec_module(mod)
+    rev_items = [
+        mod.RevisionItem(
+            old=it["old"],
+            new=it["new"],
+            comment=it["comment"],
+            author=it["author"],
+            para_hint=it["para_hint"],
+        )
+        for it in items_raw
+    ]
+    report = mod.apply_track_changes(input_docx, revised_dst, rev_items)
+    report["ok"] = True
+    return report
+
+
 def _execute_shield_review(
     review_id: str,
     review_dir: Path,
@@ -830,6 +905,22 @@ def _execute_shield_review(
     annotated_filename = f"{orig_stem}_专家审稿版.docx"
 
     normalized_findings = [_normalize_finding(f) for f in (doc_res.get("findings") or [])]
+
+    revised_dst = review_dir / "revised.docx"
+    revised_filename = f"{orig_stem}_修订审稿版.docx"
+    revised_sha256 = ""
+    revised_size = 0
+    track_changes_meta: dict[str, Any] = {}
+    try:
+        raw_findings = doc_res.get("findings") or []
+        tc_report = _generate_revised_docx(script_path, input_docx, revised_dst, raw_findings)
+        track_changes_meta = tc_report
+        if revised_dst.is_file():
+            rev_bytes = revised_dst.read_bytes()
+            revised_size = len(rev_bytes)
+            revised_sha256 = hashlib.sha256(rev_bytes).hexdigest()
+    except Exception as exc:
+        track_changes_meta = {"ok": False, "error": str(exc)}
     ver_meta = doc_res.get("ooxml_verification") or {}
     summary = _build_summary(normalized_findings, ver_meta)
     domain_info = doc_res.get("domain_classification") or {}
@@ -873,6 +964,12 @@ def _execute_shield_review(
         "annotated_size_bytes": annotated_size,
         "annotated_sha256": annotated_sha256,
         "annotated_download_url": f"api/reviews/{review_id}/annotated.docx",
+        "revised_ready": revised_dst.is_file(),
+        "revised_filename": revised_filename,
+        "revised_size_bytes": revised_size,
+        "revised_sha256": revised_sha256,
+        "revised_download_url": f"api/reviews/{review_id}/revised.docx",
+        "track_changes": track_changes_meta,
         "created_at": created_at,
         "completed_at": _now_iso(),
         "elapsed_sec": round(time.perf_counter() - t0, 3),
@@ -1149,6 +1246,40 @@ class ShieldReviewHandler(BaseHTTPRequestHandler):
             )
             return
 
+        m_rev = re.fullmatch(r"/api/reviews/([^/]+)/revised\.docx", path)
+        if m_rev:
+            review_id = m_rev.group(1)
+            if not _validate_review_id(review_id):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "无效的 review_id"})
+                return
+            rec = _load_review_record(work_dir, review_id)
+            if rec is None:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "审稿记录不存在"})
+                return
+            review_dir, data = rec
+            revised_path = review_dir / "revised.docx"
+            if not _is_within_dir(work_dir, revised_path) or not revised_path.is_file():
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "原生修订版 .docx 尚未生成或不存在"})
+                return
+            raw_docx = revised_path.read_bytes()
+            dl_name = _sanitize_filename(str(data.get("revised_filename") or f"{review_id}_revised.docx"))
+            if not dl_name.lower().endswith(".docx"):
+                dl_name += ".docx"
+            encoded_name = urllib.parse.quote(dl_name, safe="")
+            etag = f'"{hashlib.sha256(raw_docx).hexdigest()[:16]}"'
+            self._send_bytes(
+                HTTPStatus.OK,
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                raw_docx,
+                extra_headers={
+                    "Content-Disposition": f"attachment; filename=\"revised.docx\"; filename*=UTF-8''{encoded_name}",
+                    "ETag": etag,
+                    "Accept-Ranges": "bytes",
+                },
+                head_only=head_only,
+            )
+            return
+
         m_prev = re.fullmatch(r"/api/reviews/([^/]+)/preview-html", path)
         if m_prev:
             review_id = m_prev.group(1)
@@ -1220,19 +1351,30 @@ class ShieldReviewHandler(BaseHTTPRequestHandler):
             if req_mode not in ("view", "review"):
                 req_mode = "view"
 
+            req_variant = ((query.get("variant") or [""])[0]).strip().lower()
+            use_revised = (
+                (review_dir / "revised.docx").is_file()
+                and (req_variant == "revised" or (req_variant == "" and req_mode == "review"))
+            )
+            target_file = (review_dir / "revised.docx") if use_revised else annotated_path
+            target_endpoint = "revised.docx" if use_revised else "annotated.docx"
+
             api_prefix = oo["api_prefix"]
             req_prefix = (query.get("api_prefix") or [""])[0].strip()
             if req_prefix == "direct":
                 api_prefix = ""
 
-            doc_url = f"{public_base}{api_prefix}/api/reviews/{review_id}/annotated.docx"
+            doc_url = f"{public_base}{api_prefix}/api/reviews/{review_id}/{target_endpoint}"
             callback_url = f"{public_base}{api_prefix}/api/reviews/{review_id}/onlyoffice-callback"
 
-            sha_hex = str(data.get("annotated_sha256") or "")
+            sha_hex = str(data.get("revised_sha256" if use_revised else "annotated_sha256") or "")
             if not sha_hex:
-                sha_hex = hashlib.sha256(annotated_path.read_bytes()).hexdigest()
-            doc_key = re.sub(r"[^0-9A-Za-z._=-]", "_", f"shield-{review_id}-{sha_hex[:12]}")[:120]
-            title = str(data.get("annotated_filename") or f"{review_id}_专家审稿版.docx")
+                sha_hex = hashlib.sha256(target_file.read_bytes()).hexdigest()
+            doc_key = re.sub(r"[^0-9A-Za-z._=-]", "_", f"shield-{review_id}-{target_endpoint[:3]}-{sha_hex[:12]}")[:120]
+            title = str(
+                data.get("revised_filename" if use_revised else "annotated_filename")
+                or f"{review_id}_{'修订审稿版' if use_revised else '专家审稿版'}.docx"
+            )
 
             if req_mode == "review":
                 editor_mode = "edit"
@@ -1492,7 +1634,7 @@ def main() -> None:
     _get_work_dir()
     server = ShieldHTTPServer((host, port), ShieldReviewHandler)
 
-    def _shutdown_handler(signum: int, _frame: Any) -> None:
+    def _shutdown_handler(_signum: int, _frame: Any) -> None:
         threading.Thread(target=server.shutdown, daemon=True).start()
 
     signal.signal(signal.SIGTERM, _shutdown_handler)

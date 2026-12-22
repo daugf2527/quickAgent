@@ -986,6 +986,7 @@ pub(crate) async fn dispatch_observer_prompt(
         .await??;
 
     let req = ContinueTaskRequest {
+        engineering: Default::default(),
         program_resource: None,
         prompt,
         content: Vec::new(),

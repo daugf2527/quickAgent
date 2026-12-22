@@ -635,6 +635,9 @@ impl QuickAgentApp {
                 Task::none()
             }
             Message::ToggleRightPanel => {
+                let ws = self.state.active_workspace();
+                self.state.preview_review.ensure(&ws);
+                self.state.preview_selection = None;
                 self.state.right_open = !self.state.right_open;
                 if !self.state.right_open {
                     self.state.observer.open = false;
@@ -643,8 +646,10 @@ impl QuickAgentApp {
                 self.ensure_preview_catalog()
             }
             Message::SelectInspectorTab(tab) => {
+                self.state.preview_selection = None;
                 self.state.inspector_tab = tab;
                 match tab {
+                    InspectorTab::Comments => self.update(Message::PreviewReview(NoteAction::Reload)),
                     InspectorTab::Preview => self.ensure_preview_catalog(),
                     InspectorTab::Observer => self.load_observer_state(),
                     _ => Task::none(),

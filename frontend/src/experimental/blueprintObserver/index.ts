@@ -7,4 +7,4 @@
  */
 
 export const BLUEPRINT_OBSERVER_ENABLED = true
-export { BlueprintObserverHost, type BlueprintObserverHostProps } from './BlueprintObserverHost.tsx'
+export type { BlueprintObserverHostProps } from './BlueprintObserverHost.tsx'

@@ -1615,3 +1615,55 @@ pub fn recalculate(wb: &mut Workbook) {
 pub fn refresh_display(cell: &mut Cell) {
     cell.display = cell.value.display(cell.style.number_format.as_deref());
 }
+
+/// Shift non-absolute (`$`-free) cell references inside a formula by `(row_delta, col_delta)`
+/// for Excel-style fill-down / copy-paste operations.
+pub(crate) fn shift_relative(formula: &str, row_delta: i32, col_delta: i32) -> String {
+    if row_delta == 0 && col_delta == 0 {
+        return formula.to_owned();
+    }
+    let Ok(tokens) = lex(formula) else {
+        return formula.to_owned();
+    };
+    let mut patches: Vec<(usize, usize, String)> = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        let tok = &tokens[i];
+        if let Token::Word(raw) = &tok.token
+            && !tokens
+                .get(i + 1)
+                .is_some_and(|t| matches!(t.token, Token::Op("(") | Token::Op("!")))
+            && let Ok(coord) = Coord::parse(raw)
+        {
+            let dollar_col = raw.starts_with('$');
+            let dollar_row = raw.trim_start_matches('$').contains('$');
+            let next_row = if dollar_row {
+                coord.row
+            } else {
+                (coord.row as i64 + row_delta as i64).clamp(1, crate::model::ROWS as i64) as u32
+            };
+            let next_col = if dollar_col {
+                coord.col
+            } else {
+                (coord.col as i64 + col_delta as i64).clamp(1, crate::model::COLS as i64) as u32
+            };
+            patches.push((
+                tok.start,
+                tok.end,
+                ref_text(
+                    raw,
+                    Coord {
+                        row: next_row,
+                        col: next_col,
+                    },
+                ),
+            ));
+        }
+        i += 1;
+    }
+    let mut out = formula.to_owned();
+    for (start, end, repl) in patches.into_iter().rev() {
+        out.replace_range(start..end, &repl);
+    }
+    out
+}

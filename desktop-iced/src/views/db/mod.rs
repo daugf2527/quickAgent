@@ -1,6 +1,7 @@
 mod browse_controls;
 mod editor;
 mod grid;
+pub(crate) use grid::viewport;
 mod modals;
 mod sidebar;
 

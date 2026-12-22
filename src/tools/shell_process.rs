@@ -350,6 +350,12 @@ async fn launch(
     command.current_dir(&cwd).stdin(input).stdout(Stdio::piped()).stderr(Stdio::piped())
         .kill_on_drop(true);
     environment.apply_environment(&mut command)?;
+    let private = crate::context::session_browser::private_files(state.workspace.root(), task)?;
+    let temp = private.join("tmp");
+    std::fs::create_dir_all(&temp)?;
+    ensure!(temp.canonicalize()? == temp, "invalid session temporary directory");
+    command.env("TMPDIR", &temp).env("TMP", &temp).env("TEMP", &temp)
+        .env("QUICKAGENT_SESSION_DIR", &private);
     command.env_remove("BASH_ENV").env_remove("ENV")
         .env("PYTHONUTF8", "1").env("PYTHONIOENCODING", "utf-8")
         .env("GIT_TERMINAL_PROMPT", "0").env("NO_COLOR", "1");
@@ -965,7 +971,7 @@ mod tests {
         assert_eq!(v["encoding"]["stdout"], if cfg!(windows) { "gbk" } else { "utf-8-lossy" }, "{v}");
         #[cfg(windows)]
         {
-            let wrapped = pwsh_command("Write-Output ok");
+            let wrapped = pwsh_wrapper_script();
             assert!(!wrapped.contains("Invoke-Expression"), "{wrapped}");
             let v = f.run("$value = '中文$literal'; Write-Output \"$value`\"quote\"\nWrite-Output 'next'").await?;
             assert_eq!(v["exit_code"], 0, "{v}");

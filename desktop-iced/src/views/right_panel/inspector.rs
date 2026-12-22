@@ -88,8 +88,8 @@ pub fn view_right_inspector<'a>(
         workspace_basename(&ws)
     };
 
-    // Segmented 2-mode pill (`预览` | `变更`) matching React `CodexRightPanel.tsx`
-    let mode_btn = |tab: InspectorTab, label: &'static str| {
+    let narrow=app.workspace_columns().right<360.;
+    let mode_btn = |tab: InspectorTab, label: String| {
         let active = app.inspector_tab == tab;
         button(
             text(label)
@@ -98,7 +98,7 @@ pub fn view_right_inspector<'a>(
                 .shaping(text::Shaping::Advanced)
                 .color(if active { ink1 } else { ink3 }),
         )
-        .padding([4, 11])
+        .padding([4, if narrow { 5 } else { 9 }])
         .style(flat_button(
             if active { p.bg_paper } else { Color::TRANSPARENT },
             if active { p.bg_paper } else { p.bg_tint_hover },
@@ -108,10 +108,11 @@ pub fn view_right_inspector<'a>(
         .on_press(Message::SelectInspectorTab(tab))
     };
 
-    // Segmented mode pill (`预览` | `变更`, plus `观察者` ONLY while Observer is switched ON for this session)
+    let pending=app.preview_review.book(&ws).map_or(0,ReviewBook::pending);
     let mut mode_row = row![
-        mode_btn(InspectorTab::Preview, "预览"),
-        mode_btn(InspectorTab::Changes, "变更"),
+        mode_btn(InspectorTab::Preview, "预览".into()),
+        mode_btn(InspectorTab::Comments, if pending==0 {"意见".into()} else {format!("意见 {pending}")}),
+        mode_btn(InspectorTab::Changes, "变更".into()),
     ]
     .spacing(2);
     if app.observer_enabled_for_active() {
@@ -164,7 +165,7 @@ pub fn view_right_inspector<'a>(
 
     let header = container(
         row![
-            row![
+            container(row![
                 ui_icon(UiIcon::Folder, 14.5, ink2),
                 text(project_name)
                     .size(12.5)
@@ -175,7 +176,7 @@ pub fn view_right_inspector<'a>(
             ]
             .spacing(7)
             .align_y(Alignment::Center)
-            .width(Length::Fill),
+            .width(Length::Fill)).width(Length::Fill).clip(true),
             mode_switch,
             button(
                 container(ui_icon(UiIcon::Close, 14.0, ink2))
@@ -212,11 +213,12 @@ pub fn view_right_inspector<'a>(
         app.inspector_tab
     };
 
-    let body: Element<'a, Message> = match effective_tab {
+    let body: Element<'a, Message> = if effective_tab==InspectorTab::Preview && let Some(detail)=super::review::rag_detail(app,p) { detail }else{match effective_tab {
         InspectorTab::Observer => view_observer_body(app, p, cache),
         InspectorTab::Changes => view_changes(app, p),
+        InspectorTab::Comments => super::review::list(app,p),
         InspectorTab::Preview => view_preview(app, p, cache, app.workspace_columns().right.max(MIN_INSPECTOR_WIDTH)),
-    };
+    }};
 
     let body_wrap = container(body)
         .width(Length::Fill)
@@ -247,9 +249,11 @@ fn view_preview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache, panel
     let mut col = column![].spacing(8).width(Length::Fill).height(Length::Fill);
 
     // 1. G07 Horizontal scrollable pure-paper multi-tab bar
-    if !app.open_preview_tabs.is_empty() {
+    let workspace = app.active_workspace();
+    if app.open_preview_tabs.iter().any(|tab| tab.workspace == workspace) {
         let mut tabs_row = row![].spacing(5).align_y(Alignment::Center);
         for (idx, tab) in app.open_preview_tabs.iter().enumerate() {
+            if tab.workspace != workspace { continue; }
             let is_active = idx == app.active_preview_idx;
             let base = workspace_basename(&tab.path);
             let label = truncate_tab_label(&base, 14);
@@ -391,6 +395,12 @@ fn view_preview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache, panel
             );
         }
 
+        if let Some(format) = OfficeFormat::for_file(&tab.path) {
+            let (label,slot) = format.studio();
+            toolbar = toolbar.push(inspector_command(label, Message::OpenOfficeInWebEditor {
+                path: tab.path.clone(), slot_id: slot.into(),
+            }, p));
+        }
         if !tab.is_image && tab.doc.as_ref().is_some_and(|d| !d.binary) {
             if is_markdown_path(&tab.path) {
                 toolbar = toolbar.push(
@@ -549,6 +559,9 @@ fn view_preview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache, panel
         toolbar = toolbar.push(inspector_command("全览", Message::ToggleEditorOverview, p));
     }
     col = col.push(toolbar);
+    if !app.editor_overview && let Some(panel)=super::review::inline(app,p) {
+        col=col.push(panel);
+    }
 
     // 3. Preview body (Inline Image | Markdown Render | Line-Numbered Code with #L highlight)
     if let Some(tab) = active_tab {
@@ -750,8 +763,17 @@ fn view_preview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache, panel
                     .align_y(Alignment::Center)
                     .style(move |_| flat_surface(p.bg_paper, 14.0.into())),
                 );
-            } else if is_markdown_path(&tab.path) && !tab.markdown_source {
-                let md_el = render_markdown(
+            } else if let Some(office) = &tab.office {
+                col = col.push(super::office::view(app, office, p, cache, panel_width));
+            } else if (is_markdown_path(&tab.path) && !tab.markdown_source) || tab.path.to_ascii_lowercase().ends_with(".docx") {
+                let md_el = if tab.path.to_ascii_lowercase().ends_with(".docx") {
+                    let mut body = column![].spacing(10);
+                    for line in doc.text.lines().filter(|s| !s.trim().is_empty()) {
+                        body = body.push(cache.render_selectable_text(line, 14., 23.,
+                            (panel_width - 54.).max(180.), p.ink_1, cosmic_text::Weight::NORMAL, false));
+                    }
+                    body.into()
+                } else { render_markdown(
                     &tab.editor.text(),
                     (panel_width - 54.0).max(180.0),
                     p,
@@ -759,14 +781,14 @@ fn view_preview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache, panel
                     MarkdownMedia { workspace: &app.active_workspace(), document: Some(&tab.path), visual_cache: None, task_id: None },
                     |code| Message::CopyToClipboard(code, "已复制代码".into()),
                     Message::OpenLink,
-                );
-                col = col.push(
-                    container(paper_scroll(md_el, p).width(Length::Fill).height(Length::Fill))
+                ) };
+                col = col.push(super::selection::with_ask(app, p, true,
+                    container(paper_scroll(md_el, p).id("preview-rendered").width(Length::Fill).height(Length::Fill))
                         .padding(12)
                         .width(Length::Fill)
-                        .height(Length::FillPortion(7))
-                        .style(move |_| flat_surface(p.bg_paper, 14.0.into())),
-                );
+                        .height(Length::Fill)
+                        .style(move |_| flat_surface(p.bg_paper, 14.0.into())).into(),
+                ));
         } else {
             let count = tab.editor.line_count().max(1);
             let gutter = preview_editor::gutter_width(count);
@@ -800,10 +822,10 @@ fn view_preview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache, panel
                 .style(paper_scrollbar_style(p))
                 .width(Length::Fill)
                 .height(Length::Fill);
-            col = col.push(
+            col = col.push(super::selection::with_ask(app, p, false,
                 container(scroller).clip(true).width(Length::Fill).height(Length::Fill)
-                    .style(move |_| flat_surface(p.bg_paper, 6.0.into())),
-            );
+                    .style(move |_| flat_surface(p.bg_paper, 6.0.into())).into(),
+            ));
         }
         }
     } else if app.editor_overview {

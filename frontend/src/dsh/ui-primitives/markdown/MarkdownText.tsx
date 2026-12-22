@@ -1,3 +1,4 @@
+import { useMarkupWorker } from './useMarkupWorker.ts'
 /**
  * Untrusted assistant-Markdown renderer over the direct mdast pipeline:
  * `parse.ts` grammars, the incremental streaming parser, and `render.tsx`.
@@ -33,8 +34,9 @@ function renderSettled(
   fileMentions: MarkdownFileMentions | undefined,
   pathImages: MarkdownPathImages | undefined,
   renderDiagram: MarkdownRenderContext['renderDiagram'],
+  parsed?: ReturnType<typeof parseGfmWithMath>,
 ): ReactNode[] {
-  const root = parseGfmWithMath(text)
+  const root = parsed ?? parseGfmWithMath(text)
   const targets = createReferenceTargets()
   collectReferenceTargets(root.children, targets)
   const context: MarkdownRenderContext = {
@@ -184,19 +186,22 @@ export const MarkdownText = memo(function MarkdownText({
   renderDiagram?: MarkdownRenderContext['renderDiagram']
   variant?: 'body' | 'compact'
 }) {
+  const large = !streaming && text.length >= 3000
+  const parsed = useMarkupWorker('markdown', large, text)
   const streamRef = useRef<StreamingRenderer | null>(null)
   const streamLabelsRef = useRef<MarkdownLabels>(labels)
   const children = useMemo(() => {
     if (!streaming) {
       streamRef.current = null
-      return renderSettled(text, labels, fileMentions, pathImages, renderDiagram)
+      if (large && !parsed) return <div style={{whiteSpace: 'pre-wrap'}}>{text}</div>
+      return renderSettled(text, labels, fileMentions, pathImages, renderDiagram, parsed?.value)
     }
     if (streamRef.current === null || streamLabelsRef.current !== labels) {
       streamRef.current = new StreamingRenderer(labels)
       streamLabelsRef.current = labels
     }
     return streamRef.current.render(text)
-  }, [text, streaming, labels, fileMentions, pathImages, renderDiagram])
+  }, [text, streaming, labels, fileMentions, pathImages, renderDiagram, large, parsed])
   return <div className={clsx(css.markdown, variant === 'compact' && css.compact)}
     data-markdown-variant={variant === 'compact' ? variant : undefined}>{children}</div>
 })

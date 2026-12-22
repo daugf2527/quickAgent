@@ -55,6 +55,31 @@ pub struct ComposerOrigin {
 pub struct ComposerDraft {
     pub text: String,
     pub attachments: Vec<String>,
+    pub quote: Vec<PreviewSelection>,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PreviewQuote {
+    pub path: String,
+    pub version: String,
+    pub location: String,
+    pub text: String,
+}
+
+impl PreviewQuote {
+    pub fn prompt(&self) -> String {
+        let version = if self.version.is_empty() { String::new() }
+            else { format!(" · 版本 {}", self.version) };
+        let body = self.text.replace('\n', "\n> ");
+        format!("引用文件《{}》 · {}{version}\n> {body}\n\n", self.path, self.location)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PreviewSelection {
+    pub anchor: super::ReviewAnchor,
+    pub quote: PreviewQuote,
+    pub position: iced::Point,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,6 +110,7 @@ pub enum ChatSubView {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InspectorTab {
     Preview,
+    Comments,
     Changes,
     Observer,
 }

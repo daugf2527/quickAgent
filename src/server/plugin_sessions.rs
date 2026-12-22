@@ -276,6 +276,17 @@ pub fn check(root: &std::path::Path, task: &str, plugin: &str) -> Result<()> {
 }
 /// Both the page seat and the iframe bridge call this endpoint. Neither may
 /// choose a workspace, tool allowlist, general session, or permission mode.
+#[derive(Debug)]
+struct ScopeStaleError(&'static str);
+
+impl std::fmt::Display for ScopeStaleError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for ScopeStaleError {}
+
 pub async fn request(
     State(state): State<AgentServiceState>,
     Path(id): Path<String>,
@@ -294,6 +305,11 @@ pub async fn request(
     }
     match handle(state, &id, args).await {
         Ok(response) => response,
+        Err(error) if error.downcast_ref::<ScopeStaleError>().is_some() => (
+            StatusCode::CONFLICT,
+            Json(json!({"error":format!("{error:#}"),"code":"SCOPE_STALE"})),
+        )
+            .into_response(),
         Err(error) => (
             StatusCode::BAD_REQUEST,
             Json(json!({"error":format!("{error:#}")})),
@@ -312,16 +328,16 @@ pub(crate) async fn handle(state: AgentServiceState, id: &str, args: Value) -> R
         .context("tool registry unavailable")?;
     let package_scope = args["package_scope"]
         .as_u64()
-        .context("plugin page is unavailable or stale")?;
-    ensure!(
-        catalog
-            .packages
-            .scopes(&std::collections::BTreeSet::from([id.to_owned()]))
-            .get(id)
-            .copied()
-            == Some(package_scope),
-        "plugin page is unavailable or stale"
-    );
+        .ok_or_else(|| anyhow::Error::new(ScopeStaleError("plugin page is unavailable or stale")))?;
+    if catalog
+        .packages
+        .scopes(&std::collections::BTreeSet::from([id.to_owned()]))
+        .get(id)
+        .copied()
+        != Some(package_scope)
+    {
+        return Err(ScopeStaleError("plugin page is unavailable or stale").into());
+    }
     let root = state.workspace.root();
     if args["method"] == "models" {
         return Ok(Json(crate::model::model_catalog::for_plugin(&state, id).await?).into_response());

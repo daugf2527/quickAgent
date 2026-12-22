@@ -3,7 +3,8 @@ import type { StudioAskAiRequest, StudioViewContext } from '../plugins/protocol.
 import { usePluginPagesSnapshot } from '../host/runtime.tsx'
 
 /** One plugin page shown on its own, outside the plugin list. */
-export function PluginPageHost({ owner, page, workspaceRoot, pendingOpen, theme, onStudioContext, onAskAi }: {
+export function PluginPageHost({ owner, page, workspaceRoot, pendingOpen, theme, onStudioContext, onAskAi, children }: {
+  children?: React.ReactNode
   owner: string
   page: string
   workspaceRoot: string
@@ -20,5 +21,5 @@ export function PluginPageHost({ owner, page, workspaceRoot, pendingOpen, theme,
     return <p style={{ padding: 32, color: 'var(--codex-text-muted)' }}>{reason}</p>
   }
   const Page = contribution.component
-  return <Page key={`${owner}:${installed.scope}:${page}`} owner={installed} pageId={page} workspaceRoot={workspaceRoot} pendingOpen={pendingOpen} theme={theme} onStudioContext={onStudioContext} onAskAi={onAskAi} />
+  return <Page key={`${owner}:${installed.scope}:${page}`} owner={installed} pageId={page} workspaceRoot={workspaceRoot} pendingOpen={pendingOpen} theme={theme} onStudioContext={onStudioContext} onAskAi={onAskAi}>{children}</Page>
 }

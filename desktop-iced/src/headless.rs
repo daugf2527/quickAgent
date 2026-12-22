@@ -931,6 +931,8 @@ impl HeadlessSession {
                             &mut self.renderer,
                         );
                         ui.operate(&self.renderer, op.as_mut());
+                        // Complete query operations (e.g. the measured position of a review note).
+                        let _ = op.finish();
                         self.ui_cache = Some(ui.into_cache());
                     }
                     Action::Reload => {
@@ -1882,3 +1884,7 @@ mod tests {
 #[cfg(test)]
 #[path = "headless_word_test.rs"]
 mod word_tests;
+
+#[cfg(test)]
+#[path = "headless_preview_test.rs"]
+mod preview_tests;

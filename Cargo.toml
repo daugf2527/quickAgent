@@ -6,7 +6,7 @@ authors = ["hahaliangchen"]
 license = "AGPL-3.0-only"
 repository = "https://github.com/hahaliangchen/quickAgent"
 [workspace]
-members = ["quickagent-bridge"]
+members = ["quickagent-bridge", "plugins/standard-retrieval"]
 exclude = ["desktop-iced", "desktop"]
 resolver = "3"
 
@@ -24,12 +24,30 @@ path = "src/runtime/vm_measurements.rs"
 required-features = ["vm-measurements"]
 
 [dependencies]
+standard-retrieval = { path = "plugins/standard-retrieval" }
+rust-docx = { path = "office/crates/word-server" }
+calamine = "0.40"
+lopdf = { version = "0.42", default-features = false, features = ["rayon"] }
 mimalloc = { version = "0.1", default-features = false }
 flate2 = "1"
 getrandom = "0.4.2"
-tower-http = { version = "0.6.11", features = ["cors", "fs", "trace"] }
+tower-http = { version = "0.6.11", features = ["cors", "fs", "trace", "compression-gzip"] }
 axum = { version = "0.8.9", features = ["ws"] }
-russh = { version = "0.61", default-features = false, features = ["ring", "rsa"] }
+russh = { version = "0.66", default-features = false, features = [
+    "ring",
+    "cipher-aes-cbc",
+    "cipher-aes-ctr",
+    "cipher-aes-gcm",
+    "kex-dh",
+    "kex-ecdh",
+    "kex-mlkem",
+    "kex-mlkem-nistp",
+    "key-ecdsa",
+    "key-mldsa",
+    "key-rsa",
+    "key-encryption",
+    "hash-sha1",
+] }
 russh-sftp = "2"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.149", features = ["raw_value"] }
@@ -71,12 +89,12 @@ syn = { version = "2.0.117", features = ["full", "visit", "extra-traits"] }
 proc-macro2 = { version = "1.0.106", features = ["span-locations"] }
 quote = "1.0.45"
 rustpython-parser = { version = "0.4.0", default-features = false, features = ["num-bigint"] }
-rusqlite = { version = "0.33.0", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled", "fallible_uint"] }
 base64 = "0.22.1"
 # Internal daily-report login envelope only (see the feature above).
 aes = { version = "0.9", optional = true }
 rand = { version = "0.10", optional = true }
-rsa = { version = "0.10.0-rc.18", optional = true }
+rsa = { version = "0.10", optional = true }
 sha2 = "0.10.9"
 image = { version = "0.25.9", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 jsonschema = { version = "0.60.2", default-features = false }

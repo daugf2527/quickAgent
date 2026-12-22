@@ -292,17 +292,23 @@ fn parse_draft(text: &str) -> Result<Value> {
 }
 
 async fn distill(state: &AgentServiceState, task: &str, steps: String) -> Result<Value> {
+    let text = text_only(state, task, "skill_distiller", DISTILL_PROMPT, steps).await?;
+    parse_draft(&text)
+}
+
+/// A single response with no tools, agent loop or workspace mutations.
+pub(crate) async fn text_only(state: &AgentServiceState, task: &str, actor: &str, instruction: &str, input: String) -> Result<String> {
     ensure!(!state.provider_url.is_empty(), "模型服务未配置");
     let model = &state.default_model;
     let body = json!({"model":model,"stream":true,"max_tokens":8192,"messages":[
-        {"role":"system","content":DISTILL_PROMPT},
-        {"role":"user","content":steps}]});
+        {"role":"system","content":instruction},
+        {"role":"user","content":input}]});
     // A Messages route gets the same request as its own blocks.
     let body = crate::model::anthropic_messages::wire_body(state, model, &body);
     let request_id = crate::server::agent_service::uuid_like();
     let log = crate::model::model_transport::ModelRequestLog::for_agent(
         state,
-        json!({"actor":"skill_distiller","request_id":request_id,"task_id":task,
+        json!({"actor":actor,"request_id":request_id,"task_id":task,
             "provider":state.provider_name,"model":model}),
         &body,
     ).await;
@@ -319,7 +325,7 @@ async fn distill(state: &AgentServiceState, task: &str, steps: String) -> Result
             .as_str()
             .unwrap_or_default()
             .to_owned();
-        parse_draft(&text)
+        Ok(text)
     };
     let result = log
         .watch(

@@ -17,6 +17,7 @@ use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
 mod changes_card;
 mod composer;
+mod review_suggestions;
 mod composer_attachments;
 mod composer_popups;
 mod composer_usage;

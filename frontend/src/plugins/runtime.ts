@@ -17,7 +17,7 @@ interface Mounted {
 }
 
 /**
- * Drives the page seat: polls `/agent/skill-packages` once a second, mounts the
+ * Drives the page seat: polls `/agent/skill-packages` every 30 seconds, mounts the
  * page module of every enabled package, and disposes a package's pages in
  * reverse order the moment it is disabled, removed, or re-scoped.
  */
@@ -34,7 +34,7 @@ export class PluginPageManager {
   start(): Promise<void> {
     if (this.alive) return Promise.resolve()
     this.alive = true
-    this.timer = setInterval(() => { void this.sync() }, 1000)
+    this.timer = setInterval(() => { if (typeof document === 'undefined' || !document.hidden) void this.sync() }, 30000)
     return this.sync()
   }
 

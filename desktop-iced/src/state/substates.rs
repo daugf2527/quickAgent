@@ -559,6 +559,8 @@ pub(crate) fn vertical_split(ratio: f32) -> iced::widget::pane_grid::State<bool>
 
 #[derive(Debug)]
 pub struct OpenPreviewTab {
+    pub office: Option<OfficePreview>,
+    pub workspace: String,
     pub path: String,
     pub doc: Option<WorkspaceDoc>,
     pub editor_columns: usize,

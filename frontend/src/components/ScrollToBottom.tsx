@@ -65,10 +65,22 @@ export function useScrollToBottom(scroller: RefObject<HTMLElement | null>, activ
     watch()
     measure()
     // Capture reaches the transcript's own scroller even when the frame never scrolls.
-    host.addEventListener('scroll', measure, { passive: true, capture: true })
+    // Scrolling does not change which container owns the transcript. Re-evaluate
+    // that only on resize, and read scroll geometry at most once per frame.
+    let frameId: number | undefined
+    const scrolled = () => {
+      if (frameId !== undefined) return
+      frameId = window.requestAnimationFrame(() => {
+        frameId = undefined
+        following.current = box.scrollHeight - box.scrollTop - box.clientHeight <= threshold
+        setAway(!following.current)
+      })
+    }
+    host.addEventListener('scroll', scrolled, { passive: true, capture: true })
     window.addEventListener('resize', measure)
     return () => {
-      host.removeEventListener('scroll', measure, true)
+      host.removeEventListener('scroll', scrolled, true)
+      if (frameId !== undefined) window.cancelAnimationFrame(frameId)
       window.removeEventListener('resize', measure)
       observer.disconnect()
     }

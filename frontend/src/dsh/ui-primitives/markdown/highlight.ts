@@ -250,14 +250,17 @@ function ensureGrammar(resolved: string): boolean {
   return false
 }
 
-// Engine + grammar construction costs a long task (~120-175ms); building it
-// during the first finalized fence's render would jank exactly when a stream
-// completes. Warm the singleton in a deferred task at module load (= plugin
-// boot) instead; the lazy path above stays as the correctness fallback for a
-// fence that renders before the timer fires. `unref` (Node-only) keeps a
-// non-browser import from pinning the event loop.
-const warmupTimer = setTimeout(() => { highlighter() }, 0)
-;(warmupTimer as { unref?: () => void }).unref?.()
+/** The worker can await a lazy grammar without initializing Shiki on page load. */
+export async function highlightAsync(code: string, lang: string | undefined) {
+  const id = lang && LANG_ALIASES.get(lang.toLowerCase())
+  if (!id) return undefined
+  const load = LAZY_GRAMMARS.get(id)
+  if (load && !highlighter().getLoadedLanguages().includes(id)) {
+    const mod = await load()
+    if (!highlighter().getLoadedLanguages().includes(id)) highlighter().loadLanguageSync(mod.default)
+  }
+  return highlightToHtml(code, lang)
+}
 
 /**
  * Highlight `code` into shiki's HTML (a single `<pre class="shiki">` tree)

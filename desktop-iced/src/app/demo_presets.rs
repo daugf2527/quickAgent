@@ -420,6 +420,8 @@ impl QuickAgentApp {
                             let path = "docs/demo-image.md".to_owned();
                             let text = "## 文档相对路径\n\n![文档图片预览](../desktop/icons/icon.png)".to_owned();
                             self.state.open_preview_tabs = vec![OpenPreviewTab {
+                                office: None,
+                                workspace: self.state.active_workspace(),
                                 path: path.clone(),
                                 doc: Some(WorkspaceDoc {
                                     path, version: "v1".into(), bytes: text.len(), line_ending: "lf".into(),
@@ -709,6 +711,8 @@ impl QuickAgentApp {
                         let md_editor = iced::widget::text_editor::Content::with_text(&md_text);
                         self.state.open_preview_tabs = vec![
                             OpenPreviewTab {
+                                office: None,
+                                workspace: self.state.active_workspace(),
                                 path: "desktop-iced/src/views/right_panel.rs".into(),
                                 editor_columns: Self::preview_columns(&sample_rs),
                                 editor_viewport: Default::default(),
@@ -735,6 +739,8 @@ impl QuickAgentApp {
                                 error: None,
                             },
                             OpenPreviewTab {
+                                office: None,
+                                workspace: self.state.active_workspace(),
                                 path: "docs/PLAN_DESKTOP_ICED_REACT_PARITY.md".into(),
                                 editor_columns: Self::preview_columns(&md_text),
                                 editor_viewport: Default::default(),
@@ -760,6 +766,8 @@ impl QuickAgentApp {
                                 error: None,
                             },
                             OpenPreviewTab {
+                                office: None,
+                                workspace: self.state.active_workspace(),
                                 path: "desktop/icons/icon.png".into(),
                                 editor_columns: 0,
                                 editor_viewport: Default::default(),

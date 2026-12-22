@@ -1,3 +1,4 @@
+import { useSessionDirectory } from '../useSessionDirectory.ts'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import clsx from 'clsx'
 import { api, type Project, type SessionProgram, type SessionTurn, type SkillPackage, type Task, type WorkflowDraftSummary, type WorkflowDraftView } from '../api.ts'
@@ -108,8 +109,18 @@ export function SkillWorkbench({ tasks, projects, defaultWorkspace, onOpenChat, 
   }, [pageRequest, pagePlugins])
 
   const hidden = useMemo(() => new Set(drafts.flatMap(item => item.chat_task ? [item.chat_task] : [])), [drafts])
-  const groups = useMemo(() => sessionGroups(tasks, projects, packages, defaultWorkspace, hidden, query), [tasks, projects, packages, defaultWorkspace, hidden, query])
-  const task = tasks.find(item => item.task_id === selectedId)
+  const matchedPlugins = query.trim() ? packages.filter(p => p.title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())).map(p => p.id).join(',') : ''
+  const directory = useSessionDirectory(query, '', matchedPlugins)
+  const groups = useMemo(() => sessionGroups(directory.tasks, projects, packages, defaultWorkspace, hidden, query), [directory.tasks, projects, packages, defaultWorkspace, hidden, query])
+  const [savedSelection, setSavedSelection] = useState<Task>()
+  const selected = directory.tasks.find(t => t.task_id === selectedId) ?? tasks.find(t => t.task_id === selectedId)
+  useEffect(() => {
+    if (selected || !selectedId) { setSavedSelection(selected); return }
+    const controller = new AbortController()
+    void api.getTask(selectedId, controller.signal).then(t => { if (!controller.signal.aborted) setSavedSelection(t) }, () => {})
+    return () => controller.abort()
+  }, [selectedId, selected])
+  const task = selected ?? (savedSelection?.task_id === selectedId ? savedSelection : undefined)
   const running = task?.status === 'running' || task?.status === 'cancelling'
   const plugin = task?.plugin_id ? packages.find(item => item.id === task.plugin_id) : undefined
   const pluginTitle = task?.plugin_id ? plugin?.title || task.plugin_id : undefined
@@ -224,7 +235,7 @@ export function SkillWorkbench({ tasks, projects, defaultWorkspace, onOpenChat, 
       <button type="button" className={styles.groupHead} title={entry.detail} aria-expanded={open} onClick={() => toggle(entry.key)}>
         <Icon name={icon} size={19} />
         <span className={styles.groupTitle}>{entry.title}{labelled && <small> · {entry.detail}</small>}</span>
-        <span className={styles.groupCount}>{entry.tasks.length}</span>
+        <span className={styles.groupCount}>{entry.tasks.length}{directory.more ? '+' : ''}</span>
         <span className={clsx(styles.chevron, open && styles.chevronOpen)}><Icon name="chevron" size={14} /></span>
       </button>
       {open && <div className={styles.groupRows}>{rowsOf(entry.key, entry.tasks)}</div>}
@@ -270,7 +281,10 @@ export function SkillWorkbench({ tasks, projects, defaultWorkspace, onOpenChat, 
         {groups.projects.length > 0 && section('section:projects', '我的项目', groups.projects.map(entry => group(entry, 'folder', false)))}
         {groups.plugins.length > 0 && section('section:plugins', '插件会话', groups.plugins.map(entry => group(entry, 'plug', true)))}
         {groups.chats.length > 0 && section('section:chats', '普通聊天', <div className={styles.groupRows}>{rowsOf('chats', groups.chats)}</div>)}
-        {empty && <p className={styles.hint}>{query.trim() ? '没有匹配的会话' : '还没有会话'}</p>}
+        {directory.more && <button type="button" className={styles.sessionRow} data-directory-more disabled={directory.status === 'loading'} onClick={directory.load}>
+          {directory.status === 'error' ? '加载失败，点击重试' : directory.status === 'loading' ? '正在加载会话…' : '加载更多会话'}
+        </button>}
+        {empty && !directory.more && <p className={styles.hint}>{query.trim() ? '没有匹配的会话' : '还没有会话'}</p>}
         {pagePlugins.length > 0 && section('section:plugin-pages', '插件页', <div className={styles.groupRows}>
           {pagePlugins.map(item => <button key={item.id} type="button" title={`打开 ${item.title}`}
             className={clsx(styles.sessionRow, pluginPage === item.id && styles.sessionActive)}

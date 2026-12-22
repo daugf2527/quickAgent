@@ -7,6 +7,16 @@ mod excel_studio;
 mod markdown_studio;
 mod message;
 mod pdf_studio;
+mod office_preview;
+mod preview_review;
+mod engineering_review;
+mod archive;
+pub use archive::*;
+pub use engineering_review::*;
+mod rag_source;
+pub use rag_source::*;
+mod desk;
+pub use desk::*;
 mod ppt_studio;
 mod ssh;
 mod studio_context;
@@ -22,6 +32,8 @@ pub use excel_studio::*;
 pub use markdown_studio::*;
 pub use message::*;
 pub use pdf_studio::*;
+pub use office_preview::*;
+pub use preview_review::*;
 pub use ppt_studio::*;
 pub use ssh::*;
 pub use substates::*;
@@ -280,6 +292,9 @@ pub struct AppRuntime {
     pub session_drafts: HashMap<MainDraftKey, ComposerDraft>,
     pub prompt_queues: HashMap<(PermissionTarget, String), PromptQueue>,
     pub composer_attachments: Vec<String>,
+    pub preview_selection: Option<PreviewSelection>,
+    pub preview_review: PreviewReview,
+    pub composer_quotes: Vec<PreviewSelection>,
     pub pending_user_messages: Vec<PendingUserMessage>,
     pub pending_thumbnail_paths: HashMap<String, std::path::PathBuf>,
     pub new_chat_permission: String,
@@ -362,14 +377,17 @@ impl AppRuntime {
         self.active_task_id = task_id;
         let next = self.main_draft_key();
         if next != previous {
+            self.preview_selection = None;
             let draft = ComposerDraft {
                 text: std::mem::take(&mut self.draft),
                 attachments: std::mem::take(&mut self.composer_attachments),
+                quote: std::mem::take(&mut self.composer_quotes),
             };
-            if !draft.text.is_empty() || !draft.attachments.is_empty() {
+            if !draft.text.is_empty() || !draft.attachments.is_empty() || !draft.quote.is_empty() {
                 self.session_drafts.insert(previous, draft);
             }
             let draft = self.session_drafts.remove(&next).unwrap_or_default();
+            self.composer_quotes = draft.quote;
             self.set_draft(draft.text);
             self.composer_attachments = draft.attachments;
         }
@@ -407,6 +425,7 @@ impl AppRuntime {
             let draft = ComposerDraft {
                 text: std::mem::take(&mut self.code_chat.draft),
                 attachments: std::mem::take(&mut self.code_chat.attachments),
+                quote: Vec::new(),
             };
             if !draft.text.is_empty() || !draft.attachments.is_empty() {
                 self.code_chat.session_drafts.insert(previous, draft);
@@ -443,10 +462,13 @@ impl AppRuntime {
 
     pub fn active_preview_tab(&self) -> Option<&OpenPreviewTab> {
         self.open_preview_tabs.get(self.active_preview_idx)
+            .filter(|tab| tab.workspace == self.active_workspace())
     }
 
     pub fn active_preview_tab_mut(&mut self) -> Option<&mut OpenPreviewTab> {
+        let workspace = self.active_workspace();
         self.open_preview_tabs.get_mut(self.active_preview_idx)
+            .filter(|tab| tab.workspace == workspace)
     }
 
     pub fn supports_code_chat_dock(&self) -> bool {
@@ -611,7 +633,7 @@ impl AppRuntime {
     }
 
     pub fn take_composer(&mut self, target: PermissionTarget) -> QueuedPrompt {
-        let context = match target {
+        let mut context = match target {
             PermissionTarget::Main => self
                 .visible_external_studio_context()
                 .map(|ctx| {
@@ -639,6 +661,9 @@ impl AppRuntime {
         };
         let (text, attachments) = match target {
             PermissionTarget::Main => {
+                for s in self.composer_quotes.drain(..) {
+                    context.get_or_insert_with(String::new).push_str(&s.quote.prompt());
+                }
                 let text = std::mem::take(&mut self.draft);
                 self.set_draft("");
                 (text, std::mem::take(&mut self.composer_attachments))

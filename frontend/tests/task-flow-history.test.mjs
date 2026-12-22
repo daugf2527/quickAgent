@@ -4,7 +4,7 @@ import test from 'node:test'
 import ts from 'typescript'
 const source = await readFile(new URL('../src/model.ts', import.meta.url), 'utf8')
 const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2024 } })
-const { chatItems, splitTurnItems } = await import('data:text/javascript;base64,' + Buffer.from(outputText).toString('base64'))
+const { chatItems, continueReply, splitTurnItems } = await import('data:text/javascript;base64,' + Buffer.from(outputText).toString('base64'))
 
 test('progress messages and tools stay in order while the last reply remains the conclusion', () => {
   const events = [
@@ -94,4 +94,26 @@ test('ordinary work messages survive history reload and image input records stay
   const items = chatItems(restored)
   assert.equal(items.filter(item => item.kind === 'assistant').length, 1)
   assert.ok(!items.some(item => item.kind === 'assistant' && item.text === limitation), 'the image input record is model input, shown with the request context')
+})
+
+test('stream appends preserve historical identity and match full projection through reset', () => {
+  const events = [
+    event('turn/start', { turn: 1 }),
+    event('user/message', { turn: 1, message: { content: 'Q' } }),
+    event('assistant/message', { turn: 1, message: { content: 'A' } }),
+    event('turn/end', { turn: 1 }),
+    event('turn/start', { turn: 2 }),
+    event('assistant/delta', { turn: 2, step: 1, text: '<thin' }),
+  ]
+  let items = chatItems(events)
+  const earlier = items[1]
+  for (const change of [{text:'king>work'}, {text:'</thinking>visible'}, {reasoning:'detail'}, {reset:true, text:'new answer'}]) {
+    const next = event('assistant/delta', { turn: 2, step: 1, ...change })
+    items = continueReply(items, [next])
+    events.push(next)
+    assert.deepEqual(items, chatItems(events))
+    assert.equal(items[1], earlier)
+  }
+  assert.equal(continueReply(items, [event('assistant/delta', { turn: 2, step: 2, text:'new' })]), undefined)
+  assert.equal(continueReply(items, [event('assistant/message', { turn: 2 })]), undefined)
 })

@@ -17,21 +17,29 @@ export interface HeldDraft {
   readonly text: string
 }
 
+function storageKey(key: string): string | undefined {
+  if (key === NEW_CHAT_DRAFT) return NEW_CHAT_STORAGE_KEY
+  if (key.startsWith(NEW_CHAT_DRAFT + ':')) return NEW_CHAT_STORAGE_KEY + key.slice(NEW_CHAT_DRAFT.length)
+  return undefined
+}
+
 /** What a session left in its box. */
 export function draftOf(key: string): string {
   const text = drafts.get(key)
-  if (text !== undefined || key !== NEW_CHAT_DRAFT) return text ?? ''
-  try { return sessionStorage.getItem(NEW_CHAT_STORAGE_KEY) ?? '' } catch { return '' }
+  const storage = storageKey(key)
+  if (text !== undefined || !storage) return text ?? ''
+  try { return sessionStorage.getItem(storage) ?? '' } catch { return '' }
 }
 
 /** Remember the text of a session's box; an empty box is a forgotten draft. */
 export function keepDraft(key: string, text: string): void {
   if (text === '') drafts.delete(key)
   else drafts.set(key, text)
-  if (key !== NEW_CHAT_DRAFT) return
+  const storage = storageKey(key)
+  if (!storage) return
   try {
-    if (text === '') sessionStorage.removeItem(NEW_CHAT_STORAGE_KEY)
-    else sessionStorage.setItem(NEW_CHAT_STORAGE_KEY, text)
+    if (text === '') sessionStorage.removeItem(storage)
+    else sessionStorage.setItem(storage, text)
   } catch { /* Storage can be disabled; navigation still uses the in-memory draft. */ }
 }
 
@@ -45,6 +53,12 @@ export function draftFor(key: string, held: HeldDraft): HeldDraft {
 
 /** Forget every text draft. */
 export function forgetDrafts(): void {
+  try {
+    for (let i = sessionStorage.length - 1; i >= 0; i--) {
+      const key = sessionStorage.key(i)
+      if (key?.startsWith(NEW_CHAT_STORAGE_KEY + ':')) sessionStorage.removeItem(key)
+    }
+  } catch { /* Storage can be disabled. */ }
   keepDraft(NEW_CHAT_DRAFT, '')
   drafts.clear()
 }

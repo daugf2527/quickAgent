@@ -1,19 +1,22 @@
-import { useMemo, useState } from 'react'
+import { useLayoutEffect, useMemo, useState } from 'react'
 import clsx from 'clsx'
+import { IconFullscreenOutlineRegular, IconListPenOutlineRegular } from '../dsh/ui-primitives/icons/index.tsx'
 import type { AgentEvent } from '../api.ts'
 import { changeSummaries } from '../changes.ts'
 import type { OpenFilePreview, PreviewFile, PreviewTheme } from '../filePreview.ts'
 import { FilePreviewPane } from './FilePreviewPane.tsx'
 import { ChangesCard } from './ChangesCard.tsx'
+import { ReviewPanel } from './ReviewDesk.tsx'
+import { ProjectArchive } from './ProjectArchive.tsx'
 import css from './CodexRightPanel.module.css'
 
 interface CodexRightPanelProps {
   workspacePath: string
-  mode: 'preview' | 'changes'
+  mode: 'preview' | 'changes' | 'archive'
   files?: readonly PreviewFile[] | undefined
   activeFile?: string | undefined
   theme: PreviewTheme
-  onMode: (mode: 'preview' | 'changes') => void
+  onMode: (mode: 'preview' | 'changes' | 'archive') => void
   onSelectFile: (url: string) => void
   onCloseFile: (url: string) => void
   onFilePreview: OpenFilePreview
@@ -24,6 +27,8 @@ interface CodexRightPanelProps {
   onClose?: (() => void) | undefined
   onChangesUpdated?: (() => void) | undefined
   width?: number | undefined
+  overlay?: boolean
+  onExpand?: (() => void) | undefined
 }
 
 export function CodexRightPanel({
@@ -34,8 +39,13 @@ export function CodexRightPanel({
   onClose,
   onChangesUpdated,
   width,
+  overlay,
+  onExpand,
 }: CodexRightPanelProps) {
+  const expandLabel = overlay ? '还原分屏' : '展开预览'
   const [expanded, setExpanded] = useState(true)
+  const [reviewOpen, setReviewOpen] = useState(false)
+  useLayoutEffect(() => { setReviewOpen(false) }, [taskId, activeFile, mode])
   const projectName = workspacePath.split(/[\\/]/).filter(Boolean).at(-1) ?? '工作区'
   const summaries = useMemo(() => running ? [] : [...changeSummaries(events).values()].filter(summary => summary.total > 0), [events, running])
   const active = summaries.flatMap(summary => summary.files.filter(file => !file.reverted))
@@ -43,7 +53,7 @@ export function CodexRightPanel({
   const deleted = active.reduce((sum, file) => sum + file.deleted, 0)
 
   return (
-    <aside className={css.panel} style={width ? { width } : undefined} aria-label="会话文件抽屉">
+    <aside className={clsx(css.panel, overlay && css.overlay)} style={width ? { width } : undefined} aria-label="会话文件抽屉">
       <div className={css.header}>
         <div className={css.titleRow}>
           <div className={css.headerTitleGroup}>
@@ -55,8 +65,18 @@ export function CodexRightPanel({
           <div className={css.modes} aria-label="抽屉模式">
             <button type="button" aria-pressed={mode === 'preview'} onClick={() => onMode('preview')}>预览</button>
             <button type="button" aria-pressed={mode === 'changes'} onClick={() => onMode('changes')}>变更</button>
+            {taskId && <button type="button" aria-pressed={mode === 'archive'} onClick={() => onMode('archive')}>资料建档</button>}
           </div>
           <div className={css.headerActions}>
+            {taskId && mode === 'preview' && (
+              <button type="button" className={css.iconBtn} aria-label="审阅" aria-expanded={reviewOpen}
+                title={reviewOpen ? '收起审阅' : '审阅'} onClick={() => setReviewOpen(open => !open)}>
+                <IconListPenOutlineRegular size={17} />
+              </button>
+            )}
+            {onExpand && <button type="button" className={css.iconBtn} title={expandLabel} aria-label={expandLabel} aria-pressed={overlay} onClick={onExpand}>
+              <IconFullscreenOutlineRegular size={17} />
+            </button>}
             <button type="button" className={css.iconBtn} title="关闭面板" onClick={onClose}>
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" />
@@ -65,8 +85,11 @@ export function CodexRightPanel({
           </div>
         </div>
       </div>
+      {taskId && mode === 'preview' && <ReviewPanel key={taskId + activeFile} file={files.find(f => f.url === activeFile)}
+        files={files} open={reviewOpen} setOpen={setReviewOpen} />}
       <FilePreviewPane taskId={taskId} files={files} active={activeFile} hidden={mode !== 'preview'} theme={theme}
         events={events} root={workspacePath} onSelect={onSelectFile} onClose={onCloseFile} onEdit={onEdit} />
+      {taskId && mode === 'archive' && <ProjectArchive key={taskId} id={taskId} open={onFilePreview} />}
       {mode === 'changes' && <div className={css.content}>
         <section className={css.section}>
           <button

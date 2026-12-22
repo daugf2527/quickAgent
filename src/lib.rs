@@ -1,11 +1,14 @@
 #![recursion_limit = "512"]
 
+mod standard_edition;
 mod cli;
 mod embedded;
 mod resources;
 mod index;
 mod media;
 pub mod memory_trim;
+pub mod engineering;
+pub mod platform;
 mod model;
 mod context;
 mod tools;

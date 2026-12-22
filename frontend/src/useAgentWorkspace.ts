@@ -1,9 +1,10 @@
+import { useSidebarTasks } from './useSidebarTasks.ts'
 import { randomId } from './randomId.ts'
 import { resolveEffort } from './reasoningEffort.ts'
 import type {AttachmentSubmission} from './components/Attachments'
 import { requestNotificationPermission, useTaskNotifications } from './useTaskNotifications.ts'
 import type { PermissionMode } from './api'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { acceptsPrompt, type AgentInfo, type SettingsData, type Task, type Project } from './api.ts'
 import { defaultsPayload, generationLocked, type GenerationDefaults } from './generationDefaults.ts'
 import { useChatPermissionMode } from './permissionMode.ts'
@@ -62,7 +63,6 @@ export function useAgentWorkspace() {
   const api = useAgentApi()
   const [info, setInfo] = useState<AgentInfo>()
   const [settings, setSettings] = useState<SettingsData>()
-  const [allTasks, setAllTasks] = useState<readonly Task[]>([])
   const [taskId, setTaskId] = useState(routeTaskId)
   const [notice, setNotice] = useState<string>()
   const [parent, setParent] = useState<Task>()
@@ -97,10 +97,10 @@ export function useAgentWorkspace() {
     try { localStorage.setItem('codex_active_workspace', ws) } catch {}
     openTask(undefined)
   }, [changeSidebarMode])
-  const addWorkspace = useCallback(async (path: string, title?: string) => {
-    const project = await api.addProject(path.trim(), title?.trim())
-    await refreshProjects()
-    selectWorkspace(project.path)
+  const addWorkspace = useCallback(async (path: string, title?: string, upload?: (project: string) => Promise<void>, resume?: string) => {
+    const target = resume ?? (await api.addProject(path.trim(), title?.trim())).path
+    try { await upload?.(target) } finally { await refreshProjects() }
+    selectWorkspace(target)
     setFolderDialogOpen(false)
   }, [api, refreshProjects, selectWorkspace])
   const removeWorkspace = useCallback(async (path: string) => {
@@ -123,19 +123,15 @@ export function useAgentWorkspace() {
     setSelectedFastModeOverride(undefined)
   }, [taskId])
 
-  const refreshTasks = useCallback(() => {
-    api.listTasks(10000).then(
-      list => { setAllTasks(list) },
-      () => {},
-    )
-  }, [api])
+  const [initialTask, setInitialTask] = useState(taskId)
+  const { allTasks, rows, sidebar, refresh: refreshTasks, remove } = useSidebarTasks(sidebarMode, taskId, !!initialTask)
 
   const refreshInfoAndSettings = useCallback(() => {
     api.info().then(
       value => {
         setInfo(value)
       },
-      (cause: unknown) => { setNotice(messageOf(cause)) },
+      (cause: unknown) => { setNotice(navigator.onLine ? messageOf(cause) : undefined) },
     )
     api.getSettings().then(
       value => { setSettings(value) },
@@ -158,20 +154,37 @@ export function useAgentWorkspace() {
           localStorage.removeItem('codex_workspaces')
         }
         if (!disposed) await refreshProjects()
-      } catch (cause) { if (!disposed) setNotice(messageOf(cause)) }
+      } catch (cause) { if (!disposed && navigator.onLine) setNotice(messageOf(cause)) }
     })()
     return () => { disposed = true }
   }, [api, refreshProjects])
 
   const deleteSession = useCallback(async (id: string) => {
     const result = await api.deleteSession(id)
-    setAllTasks(current => current.filter(task => !result.deleted.includes(task.task_id)))
+    remove(result.deleted)
     if (taskId && result.deleted.includes(taskId)) openTask(undefined)
     refreshTasks()
-  }, [api, taskId, refreshTasks])
+  }, [api, taskId, refreshTasks, remove])
 
-  const session = useSession(taskId, refreshTasks)
+  const recoverMissingTask = useCallback((id: string) => {
+    if (routeTaskId() !== id) return
+    history.replaceState(history.state, '', '#/')
+    setTaskId(undefined)
+    setNotice(undefined)
+    remove([id])
+  }, [remove])
+  const session = useSession(taskId, refreshTasks, recoverMissingTask, true)
   const task = session.task?.task_id === taskId ? session.task : undefined
+  // A deep link can point to either mode. Avoid painting the wrong list first.
+  useEffect(() => {
+    if (!initialTask) return
+    if (task || session.error || taskId !== initialTask) {
+      setInitialTask(undefined)
+      return
+    }
+    const timer = window.setTimeout(() => setInitialTask(undefined), 1500)
+    return () => window.clearTimeout(timer)
+  }, [task, taskId, initialTask, session.error])
   // The open chat's own permission level, saved as soon as it is chosen.
   const savePermissionMode = useCallback(async (id: string, mode: PermissionMode) => {
     const updated = await api.updateTask(id, { permission_mode: mode })
@@ -205,10 +218,13 @@ export function useAgentWorkspace() {
 
   useEffect(() => {
     refreshInfoAndSettings()
-    refreshTasks()
-    const timer = window.setInterval(refreshTasks, 5000)
-    return () => { window.clearInterval(timer) }
-  }, [refreshInfoAndSettings, refreshTasks])
+    const reconnect = () => {
+      refreshInfoAndSettings()
+      void refreshProjects().catch(() => {})
+    }
+    window.addEventListener('online', reconnect)
+    return () => window.removeEventListener('online', reconnect)
+  }, [refreshInfoAndSettings, refreshProjects])
 
   const parentId = task?.parent_task_id ?? undefined
   useEffect(() => {
@@ -322,7 +338,13 @@ export function useAgentWorkspace() {
     }
   }, [api, persistDefaults, session.reload, task?.status, taskId])
 
-  const tasks = allTasks.filter(item => item.parent_task_id === null)
+  const tasks = useMemo(() => {
+    const current = parent ?? task
+    if (sidebar.query.trim()) return rows
+    const roots = allTasks.filter(item => item.parent_task_id === null)
+    if (current && !roots.some(item => item.task_id === current.task_id)) return [...roots, current]
+    return roots
+  }, [allTasks, rows, sidebar.query, parent, task])
   const ready = info?.ready === true
   const isChild = task?.parent_task_id != null
   const running = task?.status === 'running' || task?.status === 'cancelling'
@@ -369,6 +391,30 @@ export function useAgentWorkspace() {
   const pendingSession=useRef<Promise<string>|null>(null)
   const uploadedAttachments=useRef(new Map<File,{task:string;receiptId:string}>())
   useEffect(()=>{pendingSession.current=null},[taskId,activeWorkspace,sidebarMode])
+  const ensureSession = useCallback(() => {
+    if (taskId) return Promise.resolve(taskId)
+    if (!pendingSession.current) {
+      const created = api.createSession(sidebarMode === 'code' ? activeWorkspace : undefined, sidebarMode)
+      pendingSession.current = created
+      void created.catch(() => {
+        if (pendingSession.current === created) pendingSession.current = null
+      })
+    }
+    return pendingSession.current
+  }, [api, taskId, activeWorkspace, sidebarMode])
+  const prepareArchive = useCallback(async () => {
+    if (sidebarMode !== 'code' || !projects.some(p => p.path === activeWorkspace)) {
+      setFolderDialogOpen(true)
+      return
+    }
+    try {
+      const pending = ensureSession()
+      const id = await pending
+      if (taskId || pendingSession.current === pending) return id
+    } catch (cause) {
+      setNotice(messageOf(cause))
+    }
+  }, [ensureSession, projects, sidebarMode, activeWorkspace, taskId])
   useTaskNotifications(allTasks, taskId, openTask)
   const submit = useCallback(async (text: string, permissionMode: PermissionMode, attachment?:AttachmentSubmission): Promise<boolean> => {
     setNotice(undefined)
@@ -379,17 +425,27 @@ export function useAgentWorkspace() {
     }
     requestNotificationPermission()
     try {
-      const id = taskId ?? await (pendingSession.current??=api.createSession(sidebarMode === 'code' ? activeWorkspace : undefined, sidebarMode).catch(error=>{pendingSession.current=null;throw error}))
+      const id = await ensureSession()
       const content=[]
       for(const file of attachment?.files??[]){
         let uploaded=uploadedAttachments.current.get(file)
-        if(!uploaded||uploaded.task!==id){const value=await api.upload(id,file,attachment!.signal,p=>attachment!.onProgress(`正在上传 ${file.name} · ${p}%`));uploaded={task:id,receiptId:value.receiptId};uploadedAttachments.current.set(file,uploaded)}
+        if (!uploaded || uploaded.task !== id) {
+          const update = (percent: number) => attachment!.onProgress({file, percent, phase: percent >= 100 ? 'processing' : 'uploading'})
+          update(0)
+          const value = await api.upload(id, file, attachment!.signal, update)
+          uploaded = {task:id, receiptId:value.receiptId}
+          uploadedAttachments.current.set(file, uploaded)
+        }
+        attachment!.onProgress({file, percent:100, phase:'ready'})
         content.push({type:'file',receiptId:uploaded.receiptId})
       }
       if(attachment?.signal.aborted)throw Error('上传已取消')
+      const lastFile = attachment?.files.at(-1)
+      if (attachment && lastFile) attachment.onProgress({file:lastFile,percent:100,phase:'sending'})
       if (!taskId) newTaskLaunch.current = { taskId: id, at: Date.now() }
       await api.prompt(id, text, {
         content,requestId:attachment?.requestId??randomId(),
+        engineering: attachment?.engineering,
         permission_mode: permissionMode,
         model: modelName ?? undefined,
         provider: modelProviderId,
@@ -418,7 +474,7 @@ export function useAgentWorkspace() {
       setNotice(messageOf(cause))
       return false
     }
-  }, [api, activeWorkspace, projects, sidebarMode, fastMode, modelName, modelProviderId, persistDefaults, reasoningEffort, refreshTasks, session.reload, settings, taskId])
+  }, [api, ensureSession, activeWorkspace, projects, sidebarMode, fastMode, modelName, modelProviderId, persistDefaults, reasoningEffort, refreshTasks, session.reload, settings, taskId])
 
   const stop = useCallback(() => {
     if (taskId === undefined) return
@@ -440,7 +496,7 @@ export function useAgentWorkspace() {
   }, [refreshInfoAndSettings])
 
   return {
-    info, settings, tasks, allTasks, taskId, task, parent, parentId, session,
+    info, settings, tasks, allTasks, sidebar, taskId, task, parent, parentId, session,
     ready, isChild, running, heroPhase, composerNote,
     modelName, modelProviderId, reasoningEffort, fastMode,
     permissionMode, selectPermissionMode,
@@ -450,7 +506,7 @@ export function useAgentWorkspace() {
     canContinue: ready && task !== undefined && acceptsPrompt(task),
     settingsOpen, settingsTab, setSettingsTab,
     openSettings, closeSettings, saveSettings, refreshInfoAndSettings, selectModel, setGenerationOptions,
-    openTask, startNewSession, submit, stop, interject, newTaskLaunch,
+    openTask, startNewSession, prepareArchive, submit, stop, interject, newTaskLaunch,
   }
 }
 

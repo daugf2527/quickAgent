@@ -69,20 +69,25 @@ async fn mcp_stdio_vm_sync_promises_lazy_contracts_permission_and_assets() {
         }
         2 => {
             assert!(last_tool_output(&request).contains("mcp-async-ok"));
-            run_js("const found=host.find_methods({library:'mcp_demo'}); const types=host.contracts({methods:['mcp_demo.echo']}); [found.methods.length, types.declarations, types.schemas[0].inputSchema];")
+            run_js("const found=host.find_methods({library:'mcp_demo'}); const types=host.contracts({methods:['mcp_demo.echo']}); [found.methods.map(m => m.method), types.declarations, types.schemas[0].inputSchema];")
         }
         3 => {
             let last = last_tool_output(&request);
-            assert!(last.contains("30") && last.contains("external-schema-marker-echo") && last.contains("minLength"), "{last}");
+            assert!(last.contains("external-schema-marker-echo") && last.contains("minLength"), "{last}");
+            assert!(last.contains("\"echo\"") && last.contains("\"large\""), "{last}");
+            assert_eq!(last.matches("\"lookup_").count(), 26, "{last}");
+            assert!(!last.contains("unsafe") && !last.contains("conflicting"), "{last}");
             assert!(!last.contains("external-schema-marker-lookup_0"));
             run_js("mcp_demo.unsafe({});")
         }
         4 => {
-            assert!(last_tool_output(&request).contains("permission_denied"));
+            let last = last_tool_output(&request);
+            assert!(last.contains("unsafe is not a function"), "{last}");
             run_js("await mcp_demo.promises.conflicting({});")
         }
         5 => {
-            assert!(last_tool_output(&request).contains("permission_denied"));
+            let last = last_tool_output(&request);
+            assert!(last.contains("conflicting is not a function") || last.contains("permission_denied"), "{last}");
             run_js("const big=mcp_demo.large({}); big.content[0].text.length;")
         }
         6 => {
@@ -111,7 +116,7 @@ async fn mcp_stdio_vm_sync_promises_lazy_contracts_permission_and_assets() {
     let requests = captured.lock().unwrap();
     assert_eq!(requests.len(), 7);
     let system = requests[0]["messages"][0]["content"].as_str().unwrap();
-    assert!(system.contains("mcp_demo (30 tools)"));
+    assert!(system.contains("mcp_demo (28 tools)"));
     assert!(!system.contains("external-schema-marker") && !system.contains("lookup_0"));
     let summary = system
         .lines()

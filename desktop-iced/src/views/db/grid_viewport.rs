@@ -9,13 +9,13 @@ use iced::{Element, Event, Length, Point, Rectangle, Renderer, Size, Theme, Vect
 use std::{collections::HashMap, ops::Range};
 
 #[derive(Clone, Default, PartialEq, Eq)]
-pub(super) struct Crop {
+pub(crate) struct Crop {
     pub cols: Range<usize>,
     pub rows: Range<usize>,
     pub gutter: bool,
 }
 
-pub(super) struct Geometry {
+pub(crate) struct Geometry {
     edges: Vec<f32>,
     rows: usize,
     row_height: f32,
@@ -76,7 +76,7 @@ impl Geometry {
     }
 }
 
-pub(super) fn virtual_grid<'a>(
+pub(crate) fn virtual_grid<'a>(
     tab_id: u64,
     horizontal: Id,
     vertical: Id,
@@ -335,7 +335,7 @@ where
 }
 
 /// A strip of widgets laid out at their full-content positions, even when its ends are absent.
-pub(super) struct Band<'a> {
+pub(crate) struct Band<'a> {
     size: Size,
     vertical: bool,
     page: Option<(usize, u64)>,

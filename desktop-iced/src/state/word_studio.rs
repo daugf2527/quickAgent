@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 
 mod paper;
 pub use paper::*;
+mod review;
+pub use review::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WordSidebarTab {
@@ -209,6 +211,7 @@ pub struct WordOutlineItem {
 
 #[derive(Debug, Clone)]
 pub enum WordMessage {
+    Review(ReviewAction),
     Enter(Option<String>),
     RefreshFiles,
     FilesLoaded(Vec<WordFileEntry>),
@@ -261,6 +264,7 @@ pub enum WordMessage {
 const MAX_UNDO: usize = 40;
 
 pub struct WordStudioState {
+    pub review: WordReview,
     pub file_path: Option<String>,
     pub document: Document,
     pub dirty: bool,
@@ -299,6 +303,7 @@ pub struct WordStudioState {
 impl Default for WordStudioState {
     fn default() -> Self {
         let mut s = Self {
+            review: WordReview::default(),
             file_path: None,
             document: template_document(WordTemplate::Blank, "未命名文档"),
             dirty: false,
@@ -367,6 +372,7 @@ impl WordStudioState {
     }
 
     pub fn load_document(&mut self, path: Option<String>, doc: Document) {
+        self.review = WordReview::open(path.as_deref(), &crate::kernel::desktop_data_dir());
         self.file_path = path;
         self.paper_epoch = self.paper_epoch.wrapping_add(1);
         self.document = doc;
@@ -628,6 +634,8 @@ pub fn make_table_block(
             let cells = cols
                 .iter()
                 .map(|cell_txt| Cell {
+                    col_span: None,
+                    row_merge: None,
                     id: next_id("tc"),
                     blocks: vec![Block::Paragraph {
                         id: next_id("tp"),

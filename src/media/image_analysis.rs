@@ -142,7 +142,8 @@ pub async fn execute(
     }
     messages.push(json!({"role":"user","content":content}));
     let model = &state.default_model;
-    let mut body = json!({"model":model,"stream":true,"max_tokens":8192,"messages":messages});
+    let max_tokens = analysis_max_tokens(model);
+    let mut body = json!({"model":model,"stream":true,"max_tokens":max_tokens,"messages":messages});
     if let Some(effort) = &state.reasoning_effort {
         body["reasoning_effort"] = json!(effort);
     }
@@ -189,10 +190,26 @@ pub async fn execute(
         let completed = crate::model::model_transport::consume_response(response, &diagnostics).await?;
         raw_response = json!({"choices":[{"message":completed.message,"finish_reason":completed.stats["finish_reason"]}],"usage":completed.stats["usage"]});
         diagnostics.phase("response_validation");
+        let finish_reason = completed.stats["finish_reason"].as_str().unwrap_or("unknown");
+        if finish_reason == "length" {
+            tracing::warn!(
+                task_id = %context.task_id(),
+                model = %model,
+                images = sent.len(),
+                max_tokens = max_tokens,
+                "analyze_images truncated by length limit"
+            );
+        }
         ensure!(
-            completed.terminated && completed.stats["finish_reason"] == "stop",
-            "image analysis did not finish normally: {}",
-            completed.stats["finish_reason"]
+            completed.terminated && finish_reason == "stop",
+            if finish_reason == "length" {
+                "image analysis output truncated (finish_reason=length); retry with fewer images or a narrower question".to_owned()
+            } else {
+                format!(
+                    "image analysis did not finish normally: {}",
+                    completed.stats["finish_reason"]
+                )
+            }
         );
         let message = &raw_response["choices"][0]["message"];
         ensure!(
@@ -784,4 +801,21 @@ mod tests {
         drop(conn);
         std::fs::remove_dir_all(root).unwrap();
     }
+
+    #[test]
+    fn analysis_max_tokens_scales_above_minimum_preset() {
+        assert_eq!(analysis_max_tokens("deepseek-v4.1-flash"), 32_768);
+        assert_eq!(analysis_max_tokens("custom-unknown-vision-model"), 16_384);
+    }
+}
+
+fn analysis_max_tokens(model: &str) -> u64 {
+    let desired = 32_768u64;
+    crate::model::model_presets::lookup_preset(model)
+        .map(|preset| {
+            let min_out = preset.min_output_tokens.unwrap_or(8_192) as u64;
+            let max_out = preset.max_output_tokens as u64;
+            desired.max(min_out).min(max_out)
+        })
+        .unwrap_or(16_384)
 }

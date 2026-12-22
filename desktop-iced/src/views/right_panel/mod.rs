@@ -10,6 +10,10 @@ mod flow_graph;
 mod flow_model;
 mod inspector;
 mod observer;
+mod selection;
+pub(super) mod review;
+mod office;
+pub(crate) use office::reveal_sheet_range;
 
 pub use code_chat::{view_code_chat_dock, view_code_chat_launcher};
 pub use flow_graph::view_flow_canvas;

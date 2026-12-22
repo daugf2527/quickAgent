@@ -1,4 +1,18 @@
 import type {AttachmentRef} from './components/Attachments.tsx'
+export interface EngineeringSkill {
+  id: string
+  title: string
+  group: string
+  mode: string
+  triggers: string
+  description: string
+  body: string
+}
+export interface EngineeringSelection {
+  selected: readonly string[]
+  disabled: readonly string[]
+}
+
 export interface SkillPackage {
   remote?: boolean
   mcp?: boolean
@@ -612,9 +626,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return body as T
 }
 
-function post<T>(path: string, body?: unknown): Promise<T> {
+function post<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   return request<T>(path, {
     method: 'POST',
+    signal: signal ?? null,
     headers: { 'Content-Type': 'application/json' },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   })
@@ -637,6 +652,20 @@ function patch<T>(path: string, body?: unknown): Promise<T> {
 }
 
 const task = (id: string): string => `/agent/tasks/${encodeURIComponent(id)}`
+
+export type ArchiveFact = { part: string; name: string; value: string; unit: string; quote: string; locator: string }
+export type ArchiveFile = { path: string; kind: string; number: string; revision: string; duplicate: string; warnings: string[]; facts: ArchiveFact[] }
+export type ArchiveData = { root: string; archive: {
+  files: ArchiveFile[]; issues: string[]
+  links: { part: string; name: string; mismatch: boolean; members: [number, number][] }[]
+} }
+export const projectReview = <T,>(id: string, action: string, payload: Record<string, unknown> = {}) =>
+  post<T>(task(id) + '/project-review', { ...payload, action })
+
+export const projectArchive = (id: string, folder?: string) => {
+  const url = `${task(id)}/project-archive`
+  return folder === undefined ? request<ArchiveData>(url, { cache: 'no-store' }) : post<ArchiveData>(url, { folder })
+}
 
 /** One chat message as the history dialog lists it. */
 export interface HistoryMessage {
@@ -717,12 +746,31 @@ function historyQuery(params: Readonly<Record<string, string | number | undefine
   return search === '' ? '' : '?' + search
 }
 
+// One request per simultaneous group of readers. A rejected request is never reused.
+function shareRead<T>(read: () => Promise<T>) {
+  let pending: Promise<T> | undefined
+  return () => pending ??= read().finally(() => { pending = undefined })
+}
+const readCommands = shareRead(() =>
+  request<{ commands: readonly { name: string; description: string }[]; engineering?: EngineeringSkill[] }>('/agent/commands'))
+const readPackages = shareRead(() => request<{packages: SkillPackage[]}>('/agent/skill-packages', {
+  signal: AbortSignal.timeout(20000),
+}))
+// The health check runs just after the plugin manager has loaded this manifest.
+let manifest: { at: number; data: {packages: SkillPackage[]} } | undefined
+async function skillPackages() {
+  const data = await readPackages()
+  manifest = {at: Date.now(), data}
+  return data
+}
+
 export const api = {
   models: () => request<ModelCatalog>('/agent/models'),
   upload: (id:string,file:File,signal:AbortSignal,onProgress:(percent:number)=>void) => new Promise<{receiptId:string;file:AttachmentRef}>((resolve,reject)=>{
     const xhr=new XMLHttpRequest();xhr.open('POST',`/api/session/uploadFileBinary?sessionId=${encodeURIComponent(id)}&name=${encodeURIComponent(file.name)}`);xhr.setRequestHeader('Content-Type','application/octet-stream');
     const abort=()=>xhr.abort();signal.addEventListener('abort',abort,{once:true});
-    xhr.upload.onprogress=e=>{if(e.lengthComputable)onProgress(Math.round(e.loaded/e.total*100))};
+    xhr.upload.onprogress=e=>{if(e.lengthComputable && e.total>0)onProgress(Math.floor(e.loaded/e.total*100))}
+    xhr.upload.onload=()=>onProgress(100)
     xhr.onload=()=>{signal.removeEventListener('abort',abort);try{const r=JSON.parse(xhr.responseText);if(xhr.status>=400||!r.ok)throw Error(r.error?.message||'上传失败');resolve(r.value)}catch(e){reject(e)}};
     xhr.onerror=()=>{signal.removeEventListener('abort',abort);reject(Error('附件上传失败'))};xhr.onabort=()=>{signal.removeEventListener('abort',abort);reject(Error('上传已取消'))};
     if(signal.aborted){signal.removeEventListener('abort',abort);reject(Error('上传已取消'));return}xhr.send(file)
@@ -750,7 +798,9 @@ export const api = {
   notes: (workspace: string) => request<ProjectNotes>(`/agent/notes?workspace=${encodeURIComponent(workspace)}`),
   saveNotes: (workspace: string, content: string) => put<ProjectNotes>('/agent/notes', { workspace, content }),
   addNote: (workspace: string, note: string) => post<ProjectNotes>('/agent/notes', { workspace, note }),
-  skillPackages: () => request<{ packages: SkillPackage[] }>('/agent/skill-packages'),
+  skillPackages,
+  healthPackages: () => manifest && Date.now() - manifest.at < 2000
+    ? Promise.resolve(manifest.data) : skillPackages(),
   installPackage: (path: string) => post<{ packages: SkillPackage[] }>('/agent/skill-packages', { path }),
   connectRemotePackage: (url: string, token: string) => post<{ packages: SkillPackage[] }>('/agent/skill-packages/remote', { url, token }),
   pluginSession: <T>(id: string, payload: unknown) => post<T>(`/agent/skill-packages/${encodeURIComponent(id)}/session`, payload),
@@ -758,23 +808,55 @@ export const api = {
   reloadPackage: (id: string) => post<{ packages: SkillPackage[] }>(`/agent/skill-packages/${encodeURIComponent(id)}/reload`, {}),
   removePackage: (id: string) => request<{ packages: SkillPackage[] }>(`/agent/skill-packages/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   setPackageEnabled: (id: string, enabled: boolean) => post<{ packages: SkillPackage[] }>(`/agent/skill-packages/${encodeURIComponent(id)}/enabled`, { enabled }),
-  skillTool: <T>(id: string, name: string, payload: unknown) => post<T>(`/agent/skill-packages/${encodeURIComponent(id)}/tools/${encodeURIComponent(name)}`, payload),
+  skillTool: <T>(id: string, name: string, payload: unknown, signal?: AbortSignal) => post<T>(`/agent/skill-packages/${encodeURIComponent(id)}/tools/${encodeURIComponent(name)}`, payload, signal),
   info: () => request<AgentInfo>('/agent/info'),
+  sidebarTasks: (input: {mode: 'chat' | 'code' | 'directory'; dock?: string; plugins?: string; workspace?: string; offset?: number; archived?: boolean; q?: string; watch?: string; limit?: number}, signal?: AbortSignal) => {
+    const params = new URLSearchParams()
+    for (const [name,value] of Object.entries(input)) if (value !== '') params.set(name, String(value))
+    return request<{tasks: Task[]; extra: Task[]; more: boolean; matches: {task_id: string; snippet: string}[]}>(
+      '/agent/sessions/sidebar?' + params, { cache: 'no-store', signal: signal ?? null })
+  },
   listTasks: async (limit = 50) => (await request<{ tasks: Task[] }>(`/agent/tasks?limit=${limit}`)).tasks,
   projects: async () => (await request<{projects: Project[]}>('/agent/workspaces')).projects,
   addProject: (path: string, title?: string) => post<Project>('/agent/workspaces', {path, title}),
+  importProjectFile: (path: string, file: File, progress: (bytes: number) => void, signal: AbortSignal) =>
+    new Promise<void>((resolve,reject) => {
+      const relative = file.webkitRelativePath.split('/').slice(1).join('/')
+      const xhr = new XMLHttpRequest()
+      xhr.open('POST', '/agent/workspaces/import?' + new URLSearchParams({path,relative}))
+      xhr.responseType = 'json'
+      xhr.setRequestHeader('Content-Type','application/octet-stream')
+      const cancel = () => xhr.abort()
+      if (signal.aborted) { reject(Error('导入已暂停')); return }
+      signal.addEventListener('abort',cancel,{once:true})
+      xhr.onloadend = () => signal.removeEventListener('abort',cancel)
+      xhr.upload.onprogress = event => progress(event.loaded)
+      xhr.onload = () => {
+        if (xhr.status === 200 && xhr.response?.bytes === file.size) resolve()
+        else reject(Error(xhr.response?.error || (xhr.status === 413 ? '文件超过服务器限制' : '文件保存失败')))
+      }
+      xhr.onabort = () => reject(Error('导入已暂停'))
+      xhr.onerror = () => reject(Error('连接中断'))
+      xhr.send(file)
+    }),
   renameProject: (path: string, title: string) => patch('/agent/workspaces', {path, title}),
   removeProject: (path: string) => request('/agent/workspaces', {method: 'DELETE', headers: {'Content-Type':'application/json'}, body: JSON.stringify({path})}),
   updateSession: (id: string, payload: {title?: string; pinned?: boolean; archived?: boolean}) => patch(`/agent/sessions/${encodeURIComponent(id)}`, payload),
   deleteSession: (id: string) => request<{deleted: string[]}>(`/agent/sessions/${encodeURIComponent(id)}`, {method: 'DELETE'}),
-  getTask: (id: string) => request<Task>(task(id)),
+  getTask: (id: string, signal?: AbortSignal) => request<Task>(task(id), { cache: 'no-store', signal: signal ?? null }),
   updateTask: (id: string, payload: { model?: string | undefined; provider?: string | undefined; reasoning_effort?: string | null | undefined; fast_mode?: boolean | undefined; permission_mode?: PermissionMode | undefined }) =>
     patch<Task>(task(id), payload),
-  events: async (id: string) => (await request<{ events: AgentEvent[] }>(`${task(id)}/events`)).events,
-  eventsAfter: (id: string, afterSeq: number) =>
-    request<{ events: AgentEvent[]; reset?: boolean; high_water_seq?: number }>(
+  historyPage: (id: string, before: number | undefined, signal: AbortSignal) => {
+    const params = new URLSearchParams({ turn_limit: '6' })
+    if (before !== undefined) params.set('before_seq', String(before))
+    return request<{ events: AgentEvent[]; next_before_seq?: number | null; high_water?: number }>(
+      `${task(id)}/events?${params}`, { signal, cache: 'no-store' })
+  },
+  events: async (id: string, signal?: AbortSignal) => (await request<{ events: AgentEvent[] }>(`${task(id)}/events`, {signal: signal ?? null})).events,
+  eventsAfter: (id: string, afterSeq: number, signal?: AbortSignal) =>
+    request<{ events: AgentEvent[]; reset?: boolean; high_water?: number }>(
       `${task(id)}/events?after_seq=${encodeURIComponent(String(afterSeq))}`,
-      { cache: 'no-store' },
+      { cache: 'no-store', signal: signal ?? null },
     ),
   memoryDiagnostics: () => request<MemoryDiagnosticsSnapshot>('/api/diagnostics/memory', { cache: 'no-store' }),
   reclaimMemory: () => post<MemoryDiagnosticsSnapshot>('/api/diagnostics/memory/reclaim', {}),
@@ -818,7 +900,7 @@ export const api = {
       ...(watchedTaskId ? { watched_task_id: watchedTaskId } : {}),
     })
   ).task_id,
-  prompt: (id: string, prompt: string, options?: { permission_mode?: PermissionMode | undefined; model?: string | undefined; provider?: string | undefined; reasoning_effort?: string | undefined; fast_mode?: boolean | undefined; content?: readonly unknown[]; requestId?: string }) =>
+  prompt: (id: string, prompt: string, options?: { engineering?: EngineeringSelection | undefined; permission_mode?: PermissionMode | undefined; model?: string | undefined; provider?: string | undefined; reasoning_effort?: string | undefined; fast_mode?: boolean | undefined; content?: readonly unknown[]; requestId?: string }) =>
     post<{ task_id: string }>(`${task(id)}/messages`, { prompt, ...options }),
   cancel: (id: string) => request<unknown>(task(id), { method: 'DELETE' }),
   frames: (id: string) => request<{ frames: readonly FrameSummary[] }>(`${task(id)}/frames`, { cache: 'no-store' }),
@@ -826,10 +908,10 @@ export const api = {
   getSettings: () => request<SettingsData>('/agent/settings/data'),
   saveSettings: (payload: SaveSettingsInput) => put<SettingsData>('/agent/settings/data', payload),
   probeImage: (payload: { revision: string; provider: string; model: string }) => post<{ probe: Record<string, unknown>; settings: SettingsData }>('/agent/settings/probe-image', payload),
-  discoverModels: (input: { id: string; url: string; api_key?: string }) =>
-    post<{ models: string[] }>('/agent/settings/discover', input),
+  discoverModels: (input: { id: string; url: string; api_key?: string }, signal?: AbortSignal) =>
+    post<{ models: string[] }>('/agent/settings/discover', input, signal),
   getPlugins: () => request<PluginsSnapshot>('/agent/plugins'),
-  files: (query: string) => request<{ files: readonly { path: string; kind: 'file' | 'dir' }[] }>(`/agent/workspace/files?q=${encodeURIComponent(query)}`),
+  files: (query: string, taskId?: string, workspace?: string) => request<{ files: readonly { path: string; kind: 'file' | 'dir' }[] }>(`/agent/workspace/files?q=${encodeURIComponent(query)}&task_id=${encodeURIComponent(taskId ?? "")}&workspace=${encodeURIComponent(workspace ?? "")}`),
   revealOfficeFolder: (path: string) => post<{ ok: boolean; dir: string }>('/agent/office/reveal-folder', { path }),
   uploadAndPrepareOfficeFile: async (file: File): Promise<{
     fileUrl: string
@@ -854,7 +936,7 @@ export const api = {
       `/agent/office/recent-docs${workspace ? `?workspace=${encodeURIComponent(workspace)}` : ''}`,
       { cache: 'no-store' },
     ),
-  commands: () => request<{ commands: readonly { name: string; description: string }[] }>('/agent/commands'),
+  commands: readCommands,
   /** Subscribe to events after `since`; the server replays anything newer first. */
   follow(id: string, since: number, handlers: {
     onEvent: (event: AgentEvent) => void

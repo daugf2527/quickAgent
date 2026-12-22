@@ -1,0 +1,25 @@
+.panel { display:flex; flex:1; flex-direction:column; min-height:0; color:var(--codex-text-primary); font-size:13px; line-height:1.55; user-select:text; overflow-wrap:anywhere; }
+.head { padding:16px 16px 12px; border-bottom:1px solid var(--codex-border-subtle); }
+.head b { font-size:15px; }
+.root,.path,.label,.results p { color:var(--codex-text-secondary,#686d73); font-size:12px; }
+.root { margin:3px 0 12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; direction:rtl; text-align:left; }
+.panel input { background:var(--codex-panel-bg); width:100%; min-width:0; border:1px solid var(--codex-border-subtle,#ddd); color:inherit; font:inherit; padding:7px 10px; border-radius:6px; box-sizing:border-box; }
+.panel button { font:inherit; color:inherit; border:none; background:none; cursor:pointer; padding:6px 8px; border-radius:5px; }
+.panel button:disabled { opacity:.6; cursor:wait; }
+.scan { display:flex; gap:8px; }
+.scan button { flex:none; color:white; background:#116752; padding-inline:14px; }
+.scan button:hover { background:#0b5543; }
+.panel nav { display:flex; flex-wrap:wrap; gap:3px; margin:12px 0 9px; }
+.panel nav button { padding:5px 7px; font-size:12px; }
+.panel nav button:hover,.panel .file:hover { background:var(--codex-hover-bg,#8881); }
+.panel nav button[aria-pressed=true] { font-weight:600; color:#116752; background:#e3f3ed; }
+.results { min-height:0; overflow:auto; padding:0 16px 20px; }
+.results article { padding:12px 0; border-bottom:1px solid var(--codex-border-subtle,#ddd); }
+.group { display:flex; align-items:baseline; flex-wrap:wrap; justify-content:space-between; gap:5px; margin-bottom:6px; }
+.warn { color:#995011; font-size:12px; margin-top:5px; }
+:global(body[data-ds-dark-theme]) .warn { color:#f4bc81; }
+.panel .file { display:grid; width:100%; text-align:left; grid-template-columns:minmax(0,1fr) auto; gap:2px 8px; padding:8px 6px; }
+.file strong { font-variant-numeric:tabular-nums; }
+.path,.quote { grid-column:1/-1; }
+.quote { margin-top:2px; white-space:pre-wrap; }
+.results summary { font-size:12px; cursor:pointer; padding:3px 6px; }

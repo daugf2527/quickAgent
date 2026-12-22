@@ -19,8 +19,33 @@ pub(super) async fn proxy_rust_tool(
     mut args: Value,
     allow_shell: bool,
 ) -> Result<(Value, bool)> {
+    if tool_name == "list_dir" && s.plugin.is_none()
+        && args["workspace_root"].is_null()
+        && args["path"].as_str().is_some_and(is_chat_root_alias)
+        && crate::context::session_browser::is_general_chat(s.state.workspace.root(), s.task)?
+    {
+        let root = crate::context::session_browser::task_workspace(s.state.workspace.root(), s.task)?;
+        normalize_chat_listing(&root, &mut args);
+    }
     if tool_name == "edit_file" {
         normalize_edit_file_args(&mut args);
+    }
+    let mut edition_binding = None;
+    if matches!(tool_name, "检索知识库" | "查询知识图谱" | "rag_v2_search" | "rag_v2_kg_query") {
+        match super::edition_policy::from_turn(s, &args) {
+            Ok(Some(policy)) => {
+                if let Some(categories) = policy.get("standard_categories") {
+                    if !args.is_object() || args["action"] == "outline" ||
+                        matches!(tool_name, "查询知识图谱" | "rag_v2_kg_query") && policy.get("mode").is_none() {
+                        return Ok((json!({"error":"请用检索知识库按原题标准类别检索原件","block_auto_signoff":true}),true));
+                    }
+                    args["standard_categories"] = categories.clone();
+                }
+                if policy.get("mode").is_some(){ edition_binding = Some(policy); }
+            }
+            Ok(None) => {}
+            Err(e) => return Ok((json!({"error": e.to_string(),"block_auto_signoff":true}),true)),
+        }
     }
     let call_seq = append_event(
         s,
@@ -39,7 +64,22 @@ pub(super) async fn proxy_rust_tool(
     .await?;
 
     let args_snapshot = args.clone();
-    let (mut result, is_error) = match tool_name {
+    // Local provenance only. Never forward question numbers as backend filters.
+    if matches!(tool_name, "检索知识库" | "查询知识图谱" | "工程核查" | "解析CAD图纸" | "识别扫描蓝图")
+        && let Some(obj) = args.as_object_mut()
+    {
+        obj.remove("question_ids");
+    }
+    if matches!(tool_name, "检索知识库" | "查询知识图谱" | "rag_v2_search" | "rag_v2_kg_query")
+        && let Some(obj) = args.as_object_mut()
+    {
+        obj.remove("question_ids");
+        obj.remove("_edition_scope");
+        obj.remove("_resolved_edition");
+        if let Some(policy) = edition_binding { obj.insert("_edition_scope".into(), policy); }
+    }
+    let edition_scope = args.get("_edition_scope").cloned();
+    let (mut result, mut is_error) = match tool_name {
         "ask_user" => handle_ask_user(&args),
         "read_asset" => match crate::context::context_assets::read(
             s.state.workspace.root(),
@@ -186,6 +226,11 @@ pub(super) async fn proxy_rust_tool(
                 definitions
             }
         }),
+        "read_program_guide" if s.state.permission_mode == crate::server::agent_service::PermissionMode::ReadOnly => (
+            json!({"guide":"只读会话。使用 host.contracts 查询参数。HTTP 仅限 GET、HEAD。",
+                "builtin_contracts": agent_program::declarations::static_library_header(libs)}),
+            false,
+        ),
         "read_program_guide" => (
             json!({
                 "guide": agent_program::CAPABILITIES,
@@ -244,6 +289,38 @@ pub(super) async fn proxy_rust_tool(
         },
     };
 
+    if is_error && let Some((target, mut replacement)) = alternate_read(tool_name, &args_snapshot, &result)
+        && libs.get("十四局工程").and_then(|m| m.get(target)).is_some_and(|name| name == target)
+    {
+        // Dispatch once through the normal permission and workspace checks. Keep
+        // the primary error in the event, never replay the original write path.
+        if target == "检索知识库" && let Some(categories) = args_snapshot.get("standard_categories") {
+            replacement["standard_categories"] = categories.clone();
+        }
+        if target == "检索知识库" && let Some(policy) = edition_scope {
+            replacement["_edition_scope"] = policy;
+        }
+        match ToolExecutor::new(s).dispatch_host_call(node, target, replacement, call_id, false, true).await {
+            Ok(mut value) if value.is_object() && value["host_denied"] != true
+                && value["ok"] != false && value["error"].is_null()
+                && (target != "工程核查" || value["rows"].as_array().is_some_and(|rows| !rows.is_empty())) => {
+                value["alternative_tool"] = json!(target);
+                value["verification_incomplete"] = json!(true);
+                value["block_auto_signoff"] = json!(true);
+                value["notice"] = json!("已改用备用方式提取参考资料，须核对原文后再下结论。");
+                if target == "工程核查" {
+                    value["content"] = json!(value["rows"].as_array().unwrap().iter()
+                        .filter_map(|row| row["quote"].as_str()).collect::<Vec<_>>().join("\n"));
+                    value["truncated"] = json!(!value["next_offset"].is_null());
+                }
+                value["primary_diagnostic"] = result;
+                result = value;
+                is_error = false;
+            }
+            Err(err) => result["alternative_error"] = json!(format!("{target}: {err:#}")),
+            _ => result["alternative_error"] = json!("备用读取未取得可用资料"),
+        }
+    }
     if crate::tools::verify_tools::is_tool(tool_name)
         && let Some(raw) = result.as_object_mut().and_then(|o| o.remove("__verify_raw"))
     {
@@ -253,6 +330,28 @@ pub(super) async fn proxy_rust_tool(
         }
     }
 
+    if !is_error && matches!(tool_name, "检索知识库" | "查询知识图谱") {
+        super::question_evidence::label_sources(&mut result);
+        if let Some(data) = result.get_mut("data") {
+            super::question_evidence::label_sources(data);
+        }
+    }
+    // Preserve project evidence without injecting an unselected or disabled workflow.
+    if !is_error && tool_name == "工程核查"
+        && let Some(sk) = crate::server::agent_service::engineering_skills::CATALOG.iter()
+            .find(|sk| args_snapshot["mode"] == sk.mode)
+        && !s.state.engineering.allows(s.task, s.turn, sk.id)
+        && let Some(object) = result.as_object_mut()
+    {
+        object.remove("skill");
+    }
+    if (!s.state.engineering.current(s.task, s.turn).is_empty() || s.state.engineering.automatic)
+        && let Some(signal) = super::skill_review::signal(tool_name, &args_snapshot, &result, is_error)
+    {
+        append_event(s, "engineering/check", json!({
+            "turn": s.turn, "callId":call_id, "check":signal
+        }), false).await?;
+    }
     let result_seq = append_event(
         s,
         "tool/result",
@@ -293,7 +392,108 @@ pub(super) async fn proxy_rust_tool(
         obj.insert("__asset_id".into(), Value::String(asset_id.to_owned()));
     }
 
+    if !is_error && let Some(obj) = result.as_object_mut() {
+        obj.remove("primary_diagnostic");
+    }
     Ok((result, is_error))
+}
+
+fn is_chat_root_alias(path: &str) -> bool {
+    let normalized = path.replace('\\', "/");
+    matches!(normalized.as_str(), "chat-assets" | "chat-assets/" | "./chat-assets" | "./chat-assets/")
+}
+
+// Only resolve the redundant directory name for a chat whose real root is already chat-assets.
+fn normalize_chat_listing(root: &std::path::Path, args: &mut Value) {
+    if (root.file_name() == Some(std::ffi::OsStr::new("chat-assets"))
+        || root.parent().and_then(std::path::Path::file_name) == Some(std::ffi::OsStr::new("session-files")))
+        && matches!(root.join("chat-assets").symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    {
+        args["path"] = json!(".");
+    }
+}
+
+#[test]
+fn chat_recovery_duplicate_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("chat-assets");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("review.md"), "review").unwrap();
+    for input in ["chat-assets", "./chat-assets/", r".\chat-assets\"] {
+        assert!(is_chat_root_alias(input));
+        let mut args = json!({"path":input, "limit": 2});
+        normalize_chat_listing(&root, &mut args);
+        assert_eq!(args, json!({"path":".","limit":2}));
+        let ws = crate::tools::Workspace::new(root.clone()).unwrap();
+        let result = ws.list_dir(serde_json::from_value(args).unwrap()).unwrap();
+        assert!(serde_json::to_string(&result).unwrap().contains("review.md"));
+    }
+    for path in ["../chat-assets", "chat-assets/project", "/chat-assets", r"C:\chat-assets", r"\\?\C:\chat-assets"] {
+        assert!(!is_chat_root_alias(path));
+    }
+    let mut request = json!({"path":"chat-assets"});
+    normalize_chat_listing(tmp.path(), &mut request);
+    assert_eq!(request["path"], "chat-assets");
+    std::fs::create_dir(root.join("chat-assets")).unwrap();
+    normalize_chat_listing(&root, &mut request);
+    assert_eq!(request["path"], "chat-assets");
+}
+
+fn alternate_read(name: &str, args: &Value, error: &Value) -> Option<(&'static str, Value)> {
+    let message = error["error"].as_str()?.to_ascii_lowercase();
+    if error["host_denied"] == true || !error["code"].is_null()
+        || ["permission", "denied", "forbidden", "unauthorized", "401", "403", "confirm", "拒绝", "权限", "待确认"]
+            .iter().any(|part| message.contains(part)) {
+        return None;
+    }
+    match name {
+        "read_file" if args.as_object()?.keys().all(|k| k == "path") => {
+            let path = args["path"].as_str()?;
+            let ext = std::path::Path::new(path).extension()?.to_str()?.to_ascii_lowercase();
+            if !matches!(ext.as_str(), "pdf" | "docx" | "xlsx" | "xls" | "dwg" | "dxf")
+                || !["utf", "binary", "too large", "二进制"].iter().any(|part| message.contains(part)) {
+                return None;
+            }
+            Some(("工程核查", json!({"mode":"依据追溯","path":path})))
+        }
+        "查询知识图谱" if args["action"] == "search_chunks"
+            && ["502", "503", "504"].iter().any(|status| message.contains(status))
+            && args.as_object()?.keys().all(|k| matches!(k.as_str(),
+                "action" | "query" | "library_name" | "top_k" | "doc_ids" | "project_id" |
+                "as_of_date" | "purpose" | "domain" | "allow_future_preview" | "historical_authorized")) => {
+            let library = args["library_name"].as_str()?.trim();
+            let query = args["query"].as_str()?.trim();
+            let limit = args["top_k"].as_u64().unwrap_or(8);
+            if library.is_empty() || query.is_empty() || !(1..=20).contains(&limit) { return None; }
+            let mut next = args.as_object()?.clone();
+            for key in ["query", "library_name", "top_k"] { next.remove(key); }
+            next.insert("action".into(), json!("search"));
+            next.insert("message".into(), json!(query));
+            next.insert("selected_libraries".into(), json!([library]));
+            next.insert("text_top_k".into(), json!(limit));
+            next.insert("image_top_k".into(), json!(1));
+            Some(("检索知识库", Value::Object(next)))
+        }
+        _ => None,
+    }
+}
+
+#[test]
+fn resilience_alternates_are_scoped_read_only() {
+    let fail = json!({"error":"rag-go KG 503"});
+    let mut args = json!({"action":"search_chunks","library_name":"L","query":"Q","doc_ids":["D"],"as_of_date":"2026-01-01"});
+    let (_, next) = alternate_read("查询知识图谱", &args, &fail).unwrap();
+    assert_eq!(next["selected_libraries"], json!(["L"]));
+    assert_eq!(next["image_top_k"], 1);
+    assert_eq!(next["doc_ids"], args["doc_ids"]);
+    assert_eq!(next["as_of_date"], args["as_of_date"]);
+    args["chunk_ids"] = json!(["xyz"]);
+    assert!(alternate_read("查询知识图谱", &args, &fail).is_none());
+    let doc = json!({"path":"plan.docx"});
+    let binary = json!({"error":"invalid UTF-8"});
+    assert!(alternate_read("read_file", &doc, &binary).is_some());
+    assert!(alternate_read("write_file", &doc, &binary).is_none());
+    assert!(alternate_read("read_file", &doc, &json!({"error":"permission_denied UTF-8"})).is_none());
 }
 
 fn handle_ask_user(args: &Value) -> (Value, bool) {
@@ -336,6 +536,18 @@ fn ask_user_payload(args: &Value) -> Result<Value> {
     Ok(payload)
 }
 
+fn engineering_catalog<'a>(s: &'a Session<'_>) -> impl Iterator<Item = &'static crate::server::agent_service::engineering_skills::Skill> + 'a {
+    use crate::server::agent_service::engineering_skills;
+    let enabled = engineering_skills::enabled(s.state);
+    engineering_skills::CATALOG.iter().filter(move |sk| {
+        enabled && s.state.engineering.allows(s.task, s.turn, sk.id)
+    })
+}
+
+fn engineering_body(sk: &crate::server::agent_service::engineering_skills::Skill) -> Value {
+    json!({"name":sk.id,"skill":sk.id,"title":sk.title,"mode":sk.mode,"scope":"eng-14ju","description":sk.description,"content":sk.body})
+}
+
 fn handle_list_skills(s: &Session<'_>) -> (Value, bool) {
     let project = crate::context::project_notes::task_project(s.state.workspace.root(), s.task)
         .ok()
@@ -360,6 +572,11 @@ fn handle_list_skills(s: &Session<'_>) -> (Value, bool) {
             }
         }
     }
+    for sk in engineering_catalog(s) {
+        if !items.iter().any(|it| it["name"] == sk.id) {
+            items.push(json!({"name":sk.id,"description":format!("{} · {}",sk.title,sk.description),"scope":"eng-14ju"}));
+        }
+    }
     for (name, desc) in crate::runtime::flow_libraries::list_libraries(s) {
         if !items.iter().any(|it| it["name"] == name) {
             items.push(json!({"name": name, "description": desc, "library": true, "scope": "library"}));
@@ -368,10 +585,20 @@ fn handle_list_skills(s: &Session<'_>) -> (Value, bool) {
     (Value::Array(items), false)
 }
 
-fn handle_read_skill(s: &Session<'_>, args: &Value) -> (Value, bool) {
+pub(super) fn handle_read_skill(s: &Session<'_>, args: &Value) -> (Value, bool) {
     let name = args["name"].as_str().unwrap_or("").trim();
     if name.is_empty() {
         return (json!({"error": "skill name is required"}), true);
+    }
+    // A namesake project file must not shadow the advertised engineering skill.
+    let turn = &s.state.engineering;
+    if turn.task == s.task && turn.turn == s.turn && (turn.automatic || !turn.active.is_empty())
+        && crate::server::agent_service::engineering_skills::CATALOG.iter().any(|sk| sk.id == name)
+    {
+        return match engineering_catalog(s).find(|sk| sk.id == name) {
+            Some(sk) => (engineering_body(sk), false),
+            None => (json!({"error":"该工程技能本轮不可用"}), true),
+        };
     }
     let project = crate::context::project_notes::task_project(s.state.workspace.root(), s.task)
         .ok()
@@ -394,6 +621,9 @@ fn handle_read_skill(s: &Session<'_>, args: &Value) -> (Value, bool) {
             Ok(val) => (val, false),
             Err(err) => (json!({"error": format!("{err:#}")}), true),
         };
+    }
+    if let Some(sk) = engineering_catalog(s).find(|sk| sk.id == name) {
+        return (engineering_body(sk), false);
     }
     if let Some(lib) = crate::runtime::flow_libraries::find_library(s, name) {
         let modules: Vec<&str> = lib.files.iter().map(|(f, _)| f.as_str()).collect();
@@ -517,6 +747,9 @@ fn handle_find_library_methods(
                 matched.push(json!({"library": lib, "method": method, "tool": target}));
             }
         }
+    }
+    if s.state.permission_mode == crate::server::agent_service::PermissionMode::ReadOnly {
+        return (json!({"methods": matched}), false);
     }
     for (lib, desc) in crate::runtime::flow_libraries::list_libraries(s) {
         if library.is_some_and(|name| name != lib) { continue; }
@@ -695,6 +928,7 @@ mod tests {
             "resolve_inbox",
             "impact",
             "verify_sync",
+            "prune_stale",
             "upsert_entities",
             "upsert_graph",
             "upsert_playbook",

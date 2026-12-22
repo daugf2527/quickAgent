@@ -743,8 +743,12 @@ pub async fn office_recent_docs(
         .filter(|s| !s.is_empty())
         .map(PathBuf::from);
     let items = tokio::task::spawn_blocking(move || {
-        let chat_dir = crate::context::session_browser::chat_assets_dir(&store_root).ok();
-        collect_recent_office_docs(workspace_opt.as_deref(), chat_dir.as_deref())
+        let workspace = workspace_opt.filter(|dir| {
+            super::open_db(&store_root).ok().is_some_and(|db| db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM agent_projects WHERE path=?1)", [dir.to_string_lossy()], |r| r.get::<_,bool>(0),
+            ).unwrap_or(false))
+        });
+        collect_recent_office_docs(workspace.as_deref(), None)
     })
     .await
     .unwrap_or_default();

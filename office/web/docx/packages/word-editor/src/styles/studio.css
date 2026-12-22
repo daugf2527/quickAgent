@@ -27,3 +27,16 @@
 :root[data-theme="dark"] :is(body,.topbar,.ribbon,.sidebar,.statusbar) { background:#212328; color:#e5e7eb; }
 :root[data-theme="dark"] .canvas { background:#2a2d33; }
 :root[data-theme="dark"] .paper { color:#20252c; color-scheme:light; }
+:root[data-preview] .topbar { display:none }
+:root[data-preview] .ribbon { min-height:36px; padding:2px 10px }
+:root[data-preview] .paper-stage { --stage-pad:clamp(6px,1.8cqw,20px); padding-block:var(--stage-pad) 32px }
+:root[data-preview] .paper {
+  width:min(var(--page-w),calc((100cqw - 2 * var(--stage-pad)) / var(--zoom)));
+  padding-inline:min(var(--page-left),5cqw) min(var(--page-right),5cqw);
+  padding-block:min(var(--page-top),5cqw) min(var(--page-bottom),5cqw);
+}
+:root[data-preview] .wb-status { min-height:32px; padding-inline:10px; flex-wrap:wrap; gap:3px }
+@media(max-width:480px) {
+  :root[data-preview] .metrics { display:none }
+  :root[data-preview] .wb-status { justify-content:center }
+}

@@ -51,7 +51,7 @@ export type ChatItem =
   | { readonly kind: 'subagent'; readonly key: string; readonly agentId: string; readonly name: string; readonly status: string; readonly events: readonly AgentEvent[]; readonly report: string; readonly review: string; readonly time: number }
   | { readonly kind: 'turn'; readonly key: string; readonly turn: number }
   | { readonly kind: 'interjection'; readonly key: string; readonly text: string; readonly time: number; readonly delivered: boolean }
-  | { readonly kind: 'user'; readonly key: string; readonly text: string; readonly time: number; readonly attachments?:readonly {name:string;url:string;image:boolean}[] }
+  | { readonly kind: 'user'; readonly key: string; readonly text: string; readonly time: number; readonly engineeringSkills?: readonly string[]; readonly skillProgress?: Readonly<Record<string,{status:string;reason:string}>>; readonly attachments?:readonly {name:string;url:string;image:boolean}[] }
   | AssistantItem
   | { readonly kind: 'observer'; readonly key: string; readonly summary: string; readonly suggestions: readonly string[]; readonly time: number }
   | { readonly kind: 'retrospective'; readonly key: string; readonly text: string; readonly time: number }
@@ -102,6 +102,7 @@ export interface AssistantItem {
 }
 
 export interface ToolItem {
+  readonly attachmentName?: string | undefined
   readonly kind: 'tool'
   readonly key: string
   readonly callId: string
@@ -189,6 +190,7 @@ export function failedToolNames(items: readonly ChatItem[]): string[] {
 export interface ToolFailureDetail {
   readonly name: string
   readonly reason: string
+  readonly retryArgs?: string
 }
 
 export interface ToolFailureSummary {
@@ -199,16 +201,44 @@ export interface ToolFailureSummary {
 
 const GATE_BLOCK_PATTERN = /(?:veto_passed|hard_vetoes|confirm_card|needs?_?confirm|pending_fields|G[0-3]-[A-Z0-9-]+|待人工确认|待核实|确认卡|门禁|红线拦截|合规否决|否决项|未通过审查|请先确认|NEEDS_USER)/iu
 
+const missingSearchArgs = /requires (?:non-empty|explicit)|请先用 action=libraries/i
+
+function resolvedByRetry(error: ToolItem, next: ToolItem): boolean {
+  if (!next.result || next.result.isError || !error.result || GATE_BLOCK_PATTERN.test(error.result.text)) return false
+  const before = recordOf(parsed(error.arguments))
+  const after = recordOf(parsed(next.arguments))
+  if (error.name === 'read_attachment' && next.name === '解析CAD图纸' && error.attachmentName &&
+      /UNSUPPORTED_FORMAT/.test(error.result.text) && /\.(dwg|dxf)$/i.test(error.attachmentName)) {
+    return (stringOf(after.path) ?? '').replaceAll('\\','/').split('/').slice(-2).join('/') === 'uploads/' + error.attachmentName
+  }
+  if (error.name !== '检索知识库' || next.name !== error.name || !missingSearchArgs.test(error.result.text)
+      || (after.action ?? 'search') !== 'search' || (before.action ?? 'search') !== 'search'
+      || ![after.selected_libraries, after.doc_ids].some(v => Array.isArray(v) && v.some(s => typeof s === 'string' && s.trim()))) return false
+  for (const key of ['selected_libraries','doc_ids','as_of_date','image_path','image_base64']) {
+    if (before[key] != null && JSON.stringify(before[key]) !== JSON.stringify(after[key])) return false
+  }
+  const oldQuery = stringOf(before.message ?? before.query)?.trim()
+  const query = stringOf(after.message ?? after.query)?.trim()
+  if (!oldQuery || !query) return false
+  if (oldQuery === query) return true
+  const tokens = oldQuery.split(/\s+/)
+  return tokens.some(t => /^\d{3,6}-\d{4}$/.test(t)) && tokens.some(t => /^\d+(\.\d+){2,}$/.test(t)) &&
+    tokens.every(t => query.split(/\s+/).some(word => word === t || word === t + '施工规范'))
+}
+
 /** Classify tool errors into business gate blocks vs real execution faults, filtering out tools that later succeeded in the same turn. */
 export function classifyToolFailures(items: readonly ChatItem[]): ToolFailureSummary {
   const flat = flattenItems(items)
-  const latestByTool = new Map<string, { isError: boolean; text: string; everFailed: boolean }>()
-  for (const item of flat) {
+  const latestByTool = new Map<string, { name: string; args: string; isError: boolean; text: string; everFailed: boolean }>()
+  for (const [index,item] of flat.entries()) {
     if (item.kind !== 'tool' || !item.result) continue
     if (isAskUserPause(item.name, item.result)) continue
-    const prev = latestByTool.get(item.name)
-    latestByTool.set(item.name, {
-      isError: item.result.isError,
+    const key = JSON.stringify([item.name, item.arguments])
+    const prev = latestByTool.get(key)
+    latestByTool.set(key, {
+      name: item.name,
+      args: item.arguments,
+      isError: item.result.isError && !flat.slice(index+1).some(next => next.kind === 'tool' && resolvedByRetry(item,next)),
       text: item.result.text,
       everFailed: Boolean(prev?.everFailed || item.result.isError),
     })
@@ -216,7 +246,8 @@ export function classifyToolFailures(items: readonly ChatItem[]): ToolFailureSum
   const gateBlocked: ToolFailureDetail[] = []
   const hardFailed: ToolFailureDetail[] = []
   const recovered: string[] = []
-  for (const [name, state] of latestByTool) {
+  for (const state of latestByTool.values()) {
+    const { name } = state
     if (!state.everFailed) continue
     if (!state.isError) {
       recovered.push(name)
@@ -226,10 +257,36 @@ export function classifyToolFailures(items: readonly ChatItem[]): ToolFailureSum
     if (GATE_BLOCK_PATTERN.test(state.text)) {
       gateBlocked.push({ name, reason })
     } else {
-      hardFailed.push({ name, reason })
+      const retryArgs = pendingRetrieval(name, state.args, state.text)
+      hardFailed.push(retryArgs ? { name, reason, retryArgs } : { name, reason })
     }
   }
   return { gateBlocked, hardFailed, recovered }
+}
+
+export function pendingRetrieval(name: string, raw: string, reason: string): string | undefined {
+  if (name !== '检索知识库' || !/rag-go retriever/i.test(reason)
+    || !/connect|timed? ?out|timeout|502|503|504|408/i.test(reason)
+    || /permission|denied|forbidden|401|403|blocked|veto|确认|拒绝/i.test(reason)) return
+  try {
+    const query = JSON.parse(raw)
+    if (!query || (query.action ?? 'search') !== 'search' || typeof query.message !== 'string'
+      || !query.message.trim() || 'base_url' in query || Object.keys(query).some(k => k.startsWith('image_') && k !== 'image_top_k')) return
+    if (![query.selected_libraries, query.doc_ids].some(a => Array.isArray(a) && a.some(s => typeof s === 'string' && s.trim()))) return
+    return raw
+  } catch { return }
+}
+
+export function reviewImpact({ name, reason, retryArgs }: ToolFailureDetail): string {
+  if (retryArgs) return '引用依据待核实。'
+  if (name === '检索知识库' && missingSearchArgs.test(reason)) return '检索内容或资料范围不完整，请补充后复核。'
+  if (name === 'read_attachment') return '附件未能读取，请确认原文件是否可用。'
+  if (/permission_denied|forbidden|权限不足|只读/i.test(reason)) return '当前权限不允许这一步，请确认是否需要授权。'
+  if (/知识库|知识图谱|rag_v2/.test(name)) return '引用依据尚未核实，请在知识库恢复后复核相关条款。'
+  if (/CAD|蓝图|cad_|图纸/i.test(name)) return '图纸信息未能核实，请确认图纸版本和文件能否打开。'
+  if (/word|excel|pdf|read_file|工程核查/i.test(name)) return '部分资料未能读取，请确认原文件可用后重试。'
+  if (/write|edit|replace|更新|生成|复核/.test(name)) return '修改结果尚未确认，请先核对原件和版本记录。'
+  return '部分工作未完成，请核对本轮结果后再继续。'
 }
 
 export interface LiveTrailStep {
@@ -514,6 +571,44 @@ function nestCalls(items: readonly ChatItem[]): ChatItem[] {
   return top
 }
 
+function deltaParts(event: AgentEvent) {
+  const turn = numberOf(event.data.turn) ?? 0
+  const step = numberOf(event.data.step) ?? 0
+  const piece = stringOf(event.data.text) ?? ''
+  const reasoningPiece = stringOf(event.data.reasoning) ?? ''
+  const toolProgress = Array.isArray(event.data.tool_progress) ? event.data.tool_progress.map(value => {
+    const tool = recordOf(value)
+    return { name: stringOf(tool.name) ?? '', argumentBytes: numberOf(tool.argument_bytes) ?? 0 }
+  }) : undefined
+  return { turn, step, piece, reasoningPiece, toolProgress }
+}
+
+const pendingText = new WeakMap<AssistantItem, AssistantItem>()
+function displayReply(raw: AssistantItem): AssistantItem {
+  const shown = { ...raw, ...assistantDisplay(raw.text, summaryParagraphs(raw.reasoning)) }
+  if (raw.streaming) pendingText.set(shown, raw)
+  return shown
+}
+
+// Only a continuation of the same open reply is safe to append. Structural
+// events (including tool results and nested calls) still use the full model.
+export function continueReply(items: ChatItem[], batch: readonly AgentEvent[]): ChatItem[] | undefined {
+  const last = items.at(-1)
+  if (last?.kind !== 'assistant' || !last.streaming || !batch.length) return
+  let raw = pendingText.get(last)
+  if (!raw) return
+  for (const e of batch) {
+    if (e.type !== 'assistant/delta' || stringOf(e.data.task_node_id) !== raw.frame) return
+    const { turn, step, piece, reasoningPiece, toolProgress } = deltaParts(e)
+    if (turn !== raw.turn || step !== raw.step) return
+    const reset = e.data.reset === true
+    raw = { ...raw, time: e.time, text: reset ? piece : raw.text + piece,
+      reasoning: reset ? reasoningPiece : raw.reasoning + reasoningPiece,
+      toolProgress: toolProgress ?? (reset ? [] : raw.toolProgress) }
+  }
+  return [...items.slice(0, -1), displayReply(raw)]
+}
+
 /** Project an ordered event log into transcript rows; tool results attach to their call. */
 export function chatItems(events: readonly AgentEvent[], task?: Task): ChatItem[] {
   events = [...events].sort((a, b) => a.seq - b.seq)
@@ -598,6 +693,9 @@ export function chatItems(events: readonly AgentEvent[], task?: Task): ChatItem[
     return true
   }
   let turnStartTime: number | undefined
+  const skillReviews = new Map<number, Record<string,{status:string;reason:string}>>()
+  let selectedSkills: { turn: number; ids: string[] } | undefined
+  const attachmentNames = new Map<string,string>()
   /** The latest reply in a frame that holds a program the host has not answered yet. */
   const programReply = (frame: string | undefined): number => items.findLastIndex(item =>
     item.kind === 'assistant' && item.frame === frame && item.program === undefined && PROGRAM_FENCE.test(item.text))
@@ -638,7 +736,32 @@ export function chatItems(events: readonly AgentEvent[], task?: Task): ChatItem[
         finalizeStreaming(frame)
         turnStartTime = event.time
         const turn = numberOf(event.data.turn) ?? 1
+        const ids = event.data.engineeringSkills
+        selectedSkills = Array.isArray(ids)
+          ? { turn, ids: [...new Set(ids.filter((id): id is string => typeof id === 'string' && id.length > 0))] }
+          : undefined
+        if (event.data.engineeringReview === true && selectedSkills?.ids.length) {
+          skillReviews.set(turn, Object.fromEntries(selectedSkills.ids.map(id => [id, {status:'待核查', reason:''}])))
+        }
         if (turn > 1) items.push({ kind: 'turn', key, turn })
+        break
+      }
+      case 'engineering/check':
+      case 'engineering/recheck':
+      case 'engineering/review': {
+        const current = skillReviews.get(numberOf(event.data.turn) ?? -1)
+        if (!current) break
+        const entries = event.type === 'engineering/check' ? [event.data.check] : event.data.items
+        if (!Array.isArray(entries)) break
+        for (const value of entries) {
+          const item = recordOf(value)
+          const id = stringOf(item.id)
+          if (!id || !Object.hasOwn(current,id)) continue
+          const reason = stringOf(item.reason) ?? ''
+          const status = event.type === 'engineering/check' ? '核查中'
+            : event.type === 'engineering/recheck' && reason ? '补查中' : stringOf(item.status)
+          if (status) current[id] = {status,reason}
+        }
         break
       }
       case 'step/start': {
@@ -656,20 +779,20 @@ export function chatItems(events: readonly AgentEvent[], task?: Task): ChatItem[
         const content=messageOf(event).content
         const attachments=(Array.isArray(content)?content:[]).filter(p=>p&&typeof p==='object'&&('attachment' in p)).map(p=>{
           const part=p as {type:string;attachment:{attachmentId:string;name:string}}
+          attachmentNames.set(part.attachment.attachmentId,part.attachment.name)
           return {name:part.attachment.name,url:`/agent/tasks/${encodeURIComponent(String(event.data.task_id))}/attachments/${encodeURIComponent(part.attachment.attachmentId)}`,image:part.type==='image'}
         })
-        if (text !== ''||attachments.length) items.push({ kind: 'user', key, text, attachments, time: event.time })
+        const ids = selectedSkills?.turn === numberOf(event.data.turn) ? selectedSkills?.ids : undefined
+        selectedSkills = undefined
+        if (text !== '' || attachments.length) items.push({
+          kind: 'user', key, text, attachments, time: event.time,
+          ...(ids?.length ? { engineeringSkills: ids } : {}),
+          ...(ids?.length && skillReviews.has(numberOf(event.data.turn) ?? -1) ? {skillProgress:skillReviews.get(numberOf(event.data.turn) ?? -1)!} : {}),
+        })
         break
       }
       case 'assistant/delta': {
-        const turn = numberOf(event.data.turn) ?? 0
-        const step = numberOf(event.data.step) ?? 0
-        const piece = stringOf(event.data.text) ?? ''
-        const reasoningPiece = stringOf(event.data.reasoning) ?? ''
-        const toolProgress = Array.isArray(event.data.tool_progress) ? event.data.tool_progress.map(value => {
-          const tool = recordOf(value)
-          return { name: stringOf(tool.name) ?? '', argumentBytes: numberOf(tool.argument_bytes) ?? 0 }
-        }) : undefined
+        const { turn, step, piece, reasoningPiece, toolProgress } = deltaParts(event)
         const slot = `${frame ?? ''}:${turn}:${step}`
         const reset = event.data.reset === true
         const existingIndex = streaming.get(slot)
@@ -782,7 +905,8 @@ export function chatItems(events: readonly AgentEvent[], task?: Task): ChatItem[
           break
         }
         const location = recordOf(event.data.program_location)
-        items.push({ kind: 'tool', key, callId, name, arguments: raw, time: event.time, result, frame, step: numberOf(event.data.step), line: numberOf(location.line), review: reviews.get(callId) })
+        const attachmentName = name === 'read_attachment' ? attachmentNames.get(stringOf(recordOf(parsed(raw)).attachment_id) ?? '') : undefined
+        items.push({ kind: 'tool', key, callId, name, attachmentName, arguments: raw, time: event.time, result, frame, step: numberOf(event.data.step), line: numberOf(location.line), review: reviews.get(callId) })
         break
       }
       case 'program/probe_start':
@@ -883,8 +1007,18 @@ export function chatItems(events: readonly AgentEvent[], task?: Task): ChatItem[
     })
   }
 
+  let closed = !!task && ['completed','failed','interrupted','cancelled'].includes(task.status)
+  for (let i=items.length-1;i>=0;i--) {
+    const item=items[i]!
+    if (item.kind === 'turn-end') closed=true
+    if (closed && item.kind === 'user' && item.skillProgress) {
+      for (const progress of Object.values(item.skillProgress)) {
+        if (['待核查','核查中','补查中'].includes(progress.status)) progress.status='未完成'
+      }
+    }
+  }
   return nestCalls(items.map(item => item.kind === 'assistant'
-    ? { ...item, ...assistantDisplay(item.text, summaryParagraphs(item.reasoning)) }
+    ? displayReply(item)
     : item))
 }
 

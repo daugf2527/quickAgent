@@ -13,7 +13,7 @@ mod update_markdown;
 mod update_pdf;
 mod update_plugins_settings;
 mod update_ppt;
-mod update_preview;
+pub(crate) mod update_preview;
 pub(crate) mod sidebar_cache;
 mod update_shell;
 mod update_ssh;
@@ -356,6 +356,7 @@ impl QuickAgentApp {
                 | Message::ClosePreviewTab(..)
                 | Message::RefreshActivePreviewTab
                 | Message::WorkspaceDocLoaded(..)
+                | Message::PreviewOffice(_)
                 | Message::TogglePreviewMarkdown
                 | Message::ToggleEditorOverview
                 | Message::ToggleEditorChanges
@@ -364,6 +365,11 @@ impl QuickAgentApp {
                 | Message::ResizeInspectorChanges(..)
                 | Message::EditorPage(..)
                 | Message::PreviewEditorAction(..)
+                | Message::PreviewSelected { .. }
+                | Message::DismissPreviewSelection
+                | Message::AskPreviewSelection
+                | Message::PreviewReview(_)
+                | Message::RemovePreviewQuote(_)
                 | Message::PreviewSaveActiveFile
                 | Message::PreviewFileSaved(..)
                 | Message::LoadTaskFrames

@@ -57,7 +57,7 @@ test('new session carries the current model and provider before the global defau
     }
     await send('Use the inherited model')
     await page.waitForFunction(() => window.sent.length === 1 && location.hash === '#/tasks/new-1')
-    assert.deepEqual(await page.evaluate(() => window.sent), [{ id: 'new-1', model: 'gpt-6.2-sol', provider: 'primary', permission: 'ask' }])
+    assert.deepEqual(await page.evaluate(() => window.sent), [{ id: 'new-1', model: 'gpt-6.2-sol', provider: 'primary', permission: 'auto_review' }])
 
     await model('Primary').click()
     await page.getByRole('menuitem', { name: /^模型/ }).click()
@@ -70,7 +70,7 @@ test('new session carries the current model and provider before the global defau
     assert.equal(await page.evaluate(() => window.settingsSavePending), true)
     await send('Keep the newly chosen provider')
     await page.waitForFunction(() => window.sent.length === 2 && location.hash === '#/tasks/new-2')
-    assert.deepEqual(await page.evaluate(() => window.sent[1]), { id: 'new-2', model: 'gpt-6.2-sol', provider: 'secondary', permission: 'ask' })
+    assert.deepEqual(await page.evaluate(() => window.sent[1]), { id: 'new-2', model: 'gpt-6.2-sol', provider: 'secondary', permission: 'auto_review' })
     assert.deepEqual(errors, [])
   })
 })
@@ -122,7 +122,9 @@ test('chat headers jump to recent messages and a new chat restores its independe
     await page.reload()
     await expectDraft('Retry this draft')
     await input.press('Enter')
-    await page.getByText('Mock send failed', { exact: true }).waitFor()
+    const diagnostic = page.locator('main details').filter({hasText: 'Mock send failed'})
+    await diagnostic.locator('summary').click()
+    assert.match(await diagnostic.innerText(), /Mock send failed/)
     await expectDraft('Retry this draft')
     await input.press('Enter')
     await page.waitForFunction(() => location.hash === '#/tasks/new-1')

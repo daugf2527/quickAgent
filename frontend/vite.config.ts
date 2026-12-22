@@ -1,3 +1,6 @@
+import { readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { gzipSync } from 'node:zlib'
 import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
@@ -7,7 +10,37 @@ const backend = process.env.AGENT_BACKEND ?? 'http://127.0.0.1:41201'
 
 export default defineConfig({
   base: '/agent/',
-  plugins: [react()],
+  worker: {
+    format: 'es',
+    // Micromark's browser entity decoder needs a DOM. Use the same package's
+    // DOM-free entry in module workers only.
+    plugins: () => [{
+      name: 'worker-entities',
+      enforce: 'pre',
+      resolveId(id) {
+        if (id === 'decode-named-character-reference') {
+          return fileURLToPath(import.meta.resolve(id))
+        }
+      },
+    }],
+  },
+  plugins: [react(), {
+    name: 'precompress-web-assets',
+    apply: 'build',
+    // Vite rewrites dynamic import dependencies late in generateBundle.
+    // Compress the bytes that were actually written, including those rewrites.
+    writeBundle(options, bundle) {
+      if (!options.dir) return
+      for (const fileName of Object.keys(bundle)) {
+        if (!/^assets\/.+\.(js|css|svg)$/.test(fileName)) continue
+        const target = join(options.dir, fileName)
+        const source = readFileSync(target)
+        if (source.length < 1024) continue
+        const gzip = gzipSync(source, { level: 9 })
+        if (gzip.length < source.length) writeFileSync(target + '.gz', gzip)
+      }
+    },
+  }],
   resolve: {
     dedupe: ['react', 'react-dom', '@xyflow/react'],
     alias: {

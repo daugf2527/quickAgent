@@ -140,3 +140,15 @@
   padding: 3px 14px 4px;
 }
 
+.archive {
+  display: block;
+  margin: 10px auto 0;
+  font-size: 13px;
+  padding: 5px 10px;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+}
+.archive:hover { text-decoration: underline; }
+

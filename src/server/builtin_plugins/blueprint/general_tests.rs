@@ -61,7 +61,7 @@ fn chat_task_graph_uses_personal_assets_root_without_leaking_into_project_graph(
 
     let chat_workspace = crate::context::session_browser::task_workspace(&state_root, "chat-task").unwrap();
     let code_workspace = crate::context::session_browser::task_workspace(&state_root, "code-task").unwrap();
-    assert_eq!(chat_workspace, state_root.join("chat-assets"));
+    assert_eq!(chat_workspace, crate::context::session_browser::private_files(&state_root, "chat-task").unwrap());
     assert_eq!(code_workspace, state_root.join("project"));
 
     let chat_store = Store::open(&chat_workspace).unwrap();

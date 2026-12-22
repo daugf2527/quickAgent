@@ -839,3 +839,17 @@
   color: #ece9e2 !important;
   box-shadow: inset 0 0 0 1px rgba(255, 250, 240, 0.09), 0 4px 16px rgba(0, 0, 0, 0.28);
 }
+
+.loadMore {
+  display: block;
+  width: 100%;
+  padding: 9px;
+  border: 0;
+  border-radius: 8px;
+  color: var(--codex-text-muted, #71717a);
+  background: transparent;
+  font-size: 12px;
+  cursor: pointer;
+}
+.loadMore:hover { background: rgba(128,128,128,.10); }
+.loadMore:disabled { cursor: default; }

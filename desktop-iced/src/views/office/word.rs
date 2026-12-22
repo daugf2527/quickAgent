@@ -1,6 +1,7 @@
 //! Pure Paper embedded in-window Word Studio (`.docx`).
 
 mod paper_view;
+mod review;
 
 use crate::icons::{UiIcon, material_studio_icon, ui_icon};
 use crate::state::{
@@ -863,6 +864,7 @@ pub fn view_word_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mess
         .padding([2, 8])
         .style(move |_| flat_surface(p.bg_tint_solid, 999.0.into())),
         space::horizontal(),
+        chip_btn(format!("审阅 {}", wd.review.pending()), wd.review.open, p, Message::Word(Review(crate::state::ReviewAction::Toggle))),
         chip_btn("查找替换", wd.find_open, p, Message::Word(ToggleFindBar)),
         chip_btn("属性", wd.inspector_open, p, Message::Word(ToggleInspector)),
         button(
@@ -905,7 +907,7 @@ pub fn view_word_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mess
     ]
     .spacing(6)
     .align_y(Alignment::Center)
-    .width(Length::Fill);
+    .width(Length::Fill).wrap();
 
     let objects = wd.document.blocks.iter().enumerate().filter_map(|(i, block)| {
         render_object(app, i, block, p).map(|el| (i, el))
@@ -949,14 +951,22 @@ pub fn view_word_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mess
             .style(move |_| flat_surface(p.brand_soft, 8.0.into())),
         );
     }
-    center = center.push(canvas_area);
+    // Keep the paper's widget tree and pointer capture alive while dragging.
+    let mut layers = stack![canvas_area];
+    if !wd.loading && !wd.paper.collapsed() && wd.selected_cell.is_none() && wd.review.draft.is_none() {
+        layers = layers.push(container(review::selection_bar(p))
+            .padding(10).align_bottom(Length::Fill).center_x(Length::Fill));
+    }
+    center = center.push(layers);
 
     let mut shell = row![].width(Length::Fill).height(Length::Fill);
-    if wd.sidebar_open {
+    if wd.sidebar_open && !wd.review.open {
         shell = shell.push(view_sidebar(app, p));
     }
     shell = shell.push(center);
-    if wd.inspector_open {
+    if wd.review.open {
+        shell = shell.push(review::panel(wd,p));
+    } else if wd.inspector_open {
         shell = shell.push(view_inspector(app, p));
     }
     shell.into()

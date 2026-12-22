@@ -4,7 +4,7 @@ use super::{
     ActiveTask, AgentProviderRoute, AgentServiceState, ContinueTaskRequest,
     CreateTaskRequest, DraftSessionInput, FileQuery, GetEventsQuery, ListTasksQuery, PermissionMode,
     StreamEventsQuery, UpdateTaskRequest, db::cleanup_finished_task_data, emit, finish, now,
-    open_db, save_permission_mode, uuid_like,
+    engineering_skills, open_db, save_permission_mode, uuid_like,
 };
 use axum::{
     Json,
@@ -87,7 +87,7 @@ pub async fn create_draft_task(
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
     let archived = i32::from(matches!(kind, "observer" | "blueprint"));
-    let selected_workspace = match input.workspace {
+    let selected_workspace = match input.workspace.filter(|_| kind != "chat") {
         Some(path) => match std::fs::canonicalize(path) {
             Ok(path) if path.is_dir() => crate::tools::file_edit::strip_verbatim_prefix(&path),
             _ => {
@@ -98,7 +98,7 @@ pub async fn create_draft_task(
                     .into_response();
             }
         },
-        None if kind == "chat" => match crate::context::session_browser::chat_assets_dir(&root) {
+        None if kind == "chat" => match crate::context::session_browser::private_files(&root, &task_id) {
             Ok(dir) => dir,
             Err(_) => {
                 return (
@@ -110,6 +110,11 @@ pub async fn create_draft_task(
         },
         None => root.clone(),
     };
+    if kind != "chat" && selected_workspace != root && !open_db(&root).and_then(|db|
+        Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM agent_projects WHERE path=?1)", [selected_workspace.to_string_lossy().as_ref()], |r| r.get::<_,bool>(0))?)
+    ).unwrap_or(false) {
+        return (StatusCode::FORBIDDEN, Json(json!({"error":"请先添加项目"}))).into_response();
+    }
     let model = state.default_model.clone();
     let provider_name = state.provider_name.clone();
     let reasoning_effort = state.reasoning_effort.clone();
@@ -119,8 +124,9 @@ pub async fn create_draft_task(
         let mut conn = open_db(&root)?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         tx.execute(
-            "INSERT INTO agent_tasks(id,prompt,model,status,created_at,updated_at,provider_name,reasoning_effort,fast_mode) VALUES (?1,'',?2,'draft',?3,?3,?4,?5,?6)",
-            params![id, model, now(), provider_name, reasoning_effort, fast_mode],
+            "INSERT INTO agent_tasks(id,prompt,model,status,created_at,updated_at,provider_name,reasoning_effort,fast_mode,permission_mode) VALUES (?1,'',?2,'draft',?3,?3,?4,?5,?6,?7)",
+            params![id, model, now(), provider_name, reasoning_effort, fast_mode,
+                if archived == 0 { PermissionMode::AutoReview.as_str() } else { PermissionMode::Ask.as_str() }],
         )?;
         tx.execute(
             "INSERT INTO agent_session_meta(task_id,archived,workspace,kind,watched_task_id) VALUES (?1,?2,?3,?4,?5)",
@@ -255,13 +261,29 @@ pub async fn workspace_files(
     let root = state.workspace.root().to_path_buf();
     let q = query.q.unwrap_or_default();
     let files =
-        tokio::task::spawn_blocking(move || crate::server::composer_catalog::search_files(&root, &q))
+        tokio::task::spawn_blocking(move || {
+            let dir = if let Some(id) = query.task_id.filter(|s| !s.is_empty()) {
+                let Ok((dir, _, true)) = super::workspace_editor::resolve_task_roots(&root, &id, false) else { return Vec::new() };
+                dir
+            } else if let Some(ws) = query.workspace {
+                let Ok(db) = open_db(&root) else { return Vec::new() };
+                if !db.query_row("SELECT EXISTS(SELECT 1 FROM agent_projects WHERE path=?1)", [&ws], |row| row.get::<_,bool>(0)).unwrap_or(false) {
+                    return Vec::new();
+                }
+                std::path::PathBuf::from(ws)
+            } else { return Vec::new() };
+            let mut files = crate::server::composer_catalog::search_files(&dir, &q);
+            files.retain(|hit| !hit.path.split(['/', '\\']).any(|part| part == ".codex-workspace-mcp")
+                && (dir != root || !matches!(hit.path.split(['/', '\\']).next(), Some("uploads" | "chat-assets" | "tmp"))));
+            files
+        })
             .await
             .unwrap_or_default();
     Json(json!({"files": files})).into_response()
 }
 
 pub async fn slash_commands(State(state): State<AgentServiceState>) -> impl IntoResponse {
+    let engineering = if engineering_skills::enabled(&state) { engineering_skills::CATALOG } else { &[] };
     let root = state.workspace.root().to_path_buf();
     let mut commands = serde_json::to_value(
         tokio::task::spawn_blocking(move || crate::server::composer_catalog::slash_commands(&root))
@@ -281,7 +303,7 @@ pub async fn slash_commands(State(state): State<AgentServiceState>) -> impl Into
             }
         }
     }
-    Json(json!({"commands": commands})).into_response()
+    Json(json!({"commands": commands,"engineering":engineering})).into_response()
 }
 
 pub async fn continue_task(
@@ -346,6 +368,10 @@ pub(crate) async fn send_message(
         "附件消息".to_owned()
     } else {
         prompt.clone()
+    };
+    let active_skills = match engineering_skills::resolve(&prompt, request.engineering.as_ref(), engineering_skills::enabled(&state)) {
+        Ok(skills) => skills,
+        Err(error) => return (StatusCode::BAD_REQUEST, json!({"error":error})),
     };
     let attachment_content = request.content.clone();
     let attachment_prompt = prompt.clone();
@@ -501,6 +527,13 @@ pub(crate) async fn send_message(
     state.reasoning_effort = reasoning_effort;
     state.fast_mode = fast_mode;
     state.permission_mode = permission_mode;
+    state.engineering = engineering_skills::TurnSkills {
+        automatic: request.engineering.is_some() && active_skills.is_empty()
+            && !prompt.trim_start().starts_with('/') && !prompt.contains("reviewSuggestions")
+            && engineering_skills::enabled(&state),
+        task: task_id.clone(), turn, active: active_skills,
+        disabled: request.engineering.map(|s| s.disabled).unwrap_or_default(),
+    };
     let cancel = state.plugin_cancel.child_token();
     let run_id = uuid_like();
     state.cancellations.lock().await.insert(
@@ -555,8 +588,8 @@ impl TryFrom<StoredEvent> for HttpEvent {
     }
 }
 
-const RESULT_THRESHOLD: usize = 16 * 1024;
-const PREVIEW_BYTES: usize = 4 * 1024;
+const RESULT_THRESHOLD: usize = 1024;
+const PREVIEW_BYTES: usize = 384;
 
 fn truncate_text(text: &mut String, remaining: &mut usize) {
     text.truncate(text.floor_char_boundary(*remaining));
@@ -590,7 +623,8 @@ fn tool_preview(event: &mut StoredEvent) -> anyhow::Result<()> {
         if serde_json::to_vec(result)?.len() > PREVIEW_BYTES {
             let mut summary = serde_json::Map::new();
             for key in ["name", "status", "is_error", "child_task_id", "node_id", "asset_id",
-                "error", "message", "diff", "summary", "added", "deleted", "exit_code", "session_id"] {
+                "error", "message", "diff", "summary", "added", "deleted", "exit_code", "session_id",
+                "ok", "success", "path", "file_path", "image_id", "images", "artifacts", "review", "approval", "duration_ms"] {
                 if let Some(value) = result.get(key) {
                     let mut value = value.clone();
                     if let Value::String(text) = &mut value {
@@ -628,6 +662,16 @@ fn history_events(
     task_id: &str,
     include_debug: bool,
 ) -> anyhow::Result<(Vec<HttpEvent>, Option<i64>)> {
+    history_range(conn, task_id, include_debug, 0, i64::MAX)
+}
+
+fn history_range(
+    conn: &rusqlite::Connection,
+    task_id: &str,
+    include_debug: bool,
+    from: i64,
+    before: i64,
+) -> anyhow::Result<(Vec<HttpEvent>, Option<i64>)> {
     use std::collections::HashSet;
     let mut ended = HashSet::new();
     let mut delivered = HashSet::new();
@@ -638,9 +682,9 @@ fn history_events(
     // Work backwards: only a later event can supersede a delta or snapshot.
     let mut statement = conn.prepare(
         "SELECT seq, timestamp, kind, data, surface_op FROM agent_task_events \
-         WHERE task_id=?1 ORDER BY seq DESC",
+         WHERE task_id=?1 AND seq>=?2 AND seq<?3 ORDER BY seq DESC",
     )?;
-    let mut rows = statement.query([task_id])?;
+    let mut rows = statement.query(rusqlite::params![task_id, from, before])?;
     while let Some(row) = rows.next()? {
         let mut event = StoredEvent {
             seq: row.get(0)?,
@@ -702,7 +746,12 @@ fn incremental_events(
         )
         .optional()?
         .flatten();
-    if max_seq.map_or(after_seq >= 0, |m| m < after_seq) {
+    // A rewind followed by a new turn moves max_seq forward while removing
+    // the old cursor. Never append this new branch to an obsolete transcript.
+    let cursor_missing = after_seq >= 0 && max_seq.is_some_and(|max| max > after_seq)
+        && !tx.query_row("SELECT EXISTS(SELECT 1 FROM agent_task_events WHERE task_id=?1 AND seq=?2)",
+            rusqlite::params![task_id, after_seq], |row| row.get::<_, bool>(0))?;
+    if cursor_missing || max_seq.map_or(after_seq >= 0, |m| m < after_seq) {
         let (events, hw) = history_events(&tx, task_id, include_debug)?;
         return Ok((events, true, hw));
     }
@@ -734,11 +783,46 @@ fn incremental_events(
     Ok((output, false, max_seq))
 }
 
+// Exclusive sequence cursor. Fetch one extra start marker, keeping complete
+// turns and the first turn's preamble in the same consistent snapshot.
+fn history_page(
+    conn: &mut rusqlite::Connection,
+    task_id: &str,
+    before: i64,
+    limit: usize,
+    debug: bool,
+) -> anyhow::Result<serde_json::Value> {
+    let tx = conn.transaction()?;
+    let limit = limit.clamp(1, 32);
+    let mut starts = tx.prepare(
+        "SELECT seq FROM agent_task_events WHERE task_id=?1 AND seq<?2
+         AND kind='turn/start' ORDER BY seq DESC LIMIT ?3"
+    )?;
+    let ids = starts.query_map(rusqlite::params![task_id, before, limit+1], |r| r.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let cursor = (ids.len() > limit).then(|| ids[limit - 1]);
+    let (events, high_water) = history_range(&tx, task_id, debug, cursor.unwrap_or(0), before)?;
+    Ok(json!({"events":events,"high_water":high_water,"next_before_seq":cursor}))
+}
+
 pub async fn get_events(
     State(state): State<AgentServiceState>,
     Path(task_id): Path<String>,
     Query(query): Query<GetEventsQuery>,
 ) -> impl IntoResponse {
+    if query.turn_limit.is_some() || query.before_seq.is_some() {
+        if query.after_seq.is_some() || query.before_seq.is_some_and(|seq| seq < 0) {
+            return (StatusCode::BAD_REQUEST, Json(json!({"error":"invalid history cursor"}))).into_response();
+        }
+        let root = state.workspace.root().to_path_buf();
+        return match tokio::task::spawn_blocking(move || {
+            history_page(&mut open_db(&root)?, &task_id, query.before_seq.unwrap_or(i64::MAX),
+                query.turn_limit.unwrap_or(6), query.include_debug)
+        }).await {
+            Ok(Ok(page)) => Json(page).into_response(),
+            _ => event_read_error(),
+        };
+    }
     match read_task_events(&state, task_id, query.after_seq, query.include_debug).await {
         Ok(page) => Json(page).into_response(),
         Err(_) => event_read_error(),
@@ -977,7 +1061,9 @@ pub async fn save_workspace_file(
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(|| store.clone())
         };
-        let fallback_root = (is_chat && primary_root != store).then_some(store.as_path());
+        let primary_root = crate::context::session_browser::session_file_root(&store, &task_id, &primary_root, &request.path)
+            .map_err(|err| (StatusCode::NOT_FOUND, err.to_string()))?;
+        let fallback_root = None;
         let doc_req = super::workspace_editor::PatchWorkspaceDocRequest {
             path: request.path,
             base_version: request.base_version,
@@ -1058,11 +1144,8 @@ pub async fn workspace_file(
             let media = mime_guess::from_path(&path).first_or_octet_stream().to_string();
             Ok((file_stream::open_regular(root, &path)?, media))
         };
-        match open_under(&primary_root) {
-            Ok(found) => Ok(found),
-            Err(err) if is_chat && primary_root != store => open_under(&store).or(Err(err)),
-            Err(err) => Err(err),
-        }
+        let primary_root = crate::context::session_browser::session_file_root(&store, &task_id, &primary_root, &query.path)?;
+        open_under(&primary_root)
     }).await;
     if let Ok(Ok((file, media))) = found {
         let inline = media.starts_with("image/");

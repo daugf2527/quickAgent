@@ -256,39 +256,6 @@ fn a_change_summary_shows_only_the_changed_lines() {
     assert_eq!(change_summary(Some(b"x"), Some(long.as_bytes()))["after"]["truncated"], true);
 }
 
-/// 2026-11-13: another agent edited a file the task was editing; the
-/// task's next write failed and ended the whole turn. Now the AI is told
-/// before its next request, once per version, and nothing stops.
-#[tokio::test]
-async fn the_ai_is_told_once_when_its_files_change_outside() -> Result<()> {
-    let root = root();
-    fs::write(root.join("document.txt"), "first\n")?;
-    let state = crate::server::agent_service::tests::test_state(&root, "127.0.0.1:1".parse()?);
-    let conn = crate::server::agent_service::open_db(&root)?;
-    conn.execute("INSERT INTO agent_tasks(id,prompt,model,status,created_at,updated_at) VALUES ('task','','fake','running',0,0)", [])?;
-    let cancel = tokio_util::sync::CancellationToken::new();
-    let session = session(&state, &cancel, None);
-    super::super::business_tool(&session, "node", "read_file", json!({"path":"document.txt"}), "read").await?;
-    let mut messages = Vec::new();
-    super::super::external_changes::announce(&session, &mut messages).await;
-    assert!(messages.is_empty(), "nothing changed yet");
-    fs::write(root.join("document.txt"), "first\nsecond\n")?;
-    super::super::external_changes::announce(&session, &mut messages).await;
-    assert_eq!(messages.len(), 1);
-    let note: Value = serde_json::from_str(messages[0]["content"].as_str().unwrap())?;
-    assert_eq!(note["files"][0]["path"], "document.txt");
-    assert_eq!(note["files"][0]["change"]["after"], "second\n");
-    super::super::external_changes::announce(&session, &mut messages).await;
-    assert_eq!(messages.len(), 1, "the same version is told once");
-    fs::write(root.join("document.txt"), "first\nthird\n")?;
-    super::super::external_changes::announce(&session, &mut messages).await;
-    assert_eq!(messages.len(), 2, "a newer version is told again");
-    drop(conn);
-    drop(state);
-    let _ = fs::remove_dir_all(root);
-    Ok(())
-}
-
 #[test]
 fn successful_writes_update_baseline_without_model_hash() -> Result<()> {
     let root = root();

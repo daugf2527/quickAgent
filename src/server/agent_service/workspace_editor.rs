@@ -510,7 +510,7 @@ pub(crate) fn patch_workspace_doc_under(
     save_in(primary_root)
 }
 
-fn resolve_task_roots(
+pub(super) fn resolve_task_roots(
     store: &FsPath,
     task_id: &str,
     require_writable: bool,
@@ -544,7 +544,7 @@ fn resolve_task_roots(
             .map(PathBuf::from)
             .unwrap_or_else(|| store.to_path_buf())
     };
-    let fallback_root = (is_chat && primary_root != store).then(|| store.to_path_buf());
+    let fallback_root = None;
     Ok((primary_root, fallback_root, !is_plugin))
 }
 
@@ -556,6 +556,8 @@ pub async fn read_workspace_doc(
     let store = state.workspace.root().to_path_buf();
     let result = tokio::task::spawn_blocking(move || {
         let (primary, fallback, writable) = resolve_task_roots(&store, &task_id, false)?;
+        let primary = crate::context::session_browser::session_file_root(&store, &task_id, &primary, &query.path)
+            .map_err(|e| DocError::new(StatusCode::NOT_FOUND, e.to_string()))?;
         read_workspace_doc_under(&primary, fallback.as_deref(), &query.path, writable)
     })
     .await;
@@ -575,6 +577,8 @@ pub async fn patch_workspace_doc(
     let store = state.workspace.root().to_path_buf();
     let result = tokio::task::spawn_blocking(move || {
         let (primary, fallback, _) = resolve_task_roots(&store, &task_id, true)?;
+        let primary = crate::context::session_browser::session_file_root(&store, &task_id, &primary, &req.path)
+            .map_err(|e| DocError::new(StatusCode::NOT_FOUND, e.to_string()))?;
         patch_workspace_doc_under(&primary, fallback.as_deref(), &req)
     })
     .await;

@@ -588,7 +588,7 @@ pub fn parse_anchor_spec(anchor: &str) -> (String, usize, usize) {
     (path.replace('\\', "/"), start, end)
 }
 
-pub(super) fn compute_doc_version(bytes: &[u8]) -> String {
+pub(crate) fn compute_doc_version(bytes: &[u8]) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for &b in bytes {
         hash ^= b as u64;
@@ -597,7 +597,7 @@ pub(super) fn compute_doc_version(bytes: &[u8]) -> String {
     format!("v1:{}:{hash:016x}", bytes.len())
 }
 
-pub(super) fn resolve_workspace_file_within_root(workspace_root: &str, rel_path: &str) -> Result<PathBuf> {
+pub(crate) fn resolve_workspace_file_within_root(workspace_root: &str, rel_path: &str) -> Result<PathBuf> {
     let root_clean = strip_verbatim_prefix(workspace_root);
     let root_canon = std::fs::canonicalize(&root_clean)
         .map(|p| PathBuf::from(strip_verbatim_prefix(&p.to_string_lossy())))

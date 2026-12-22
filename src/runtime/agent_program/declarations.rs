@@ -395,6 +395,8 @@ pub fn static_library_header(libraries: &Libraries) -> String {
         out.push_str(&format!("declare namespace {library} {{\n"));
         for (method, target) in methods {
             let sig = match target.as_str() {
+                "http_request" if !libraries.contains_key("process") && !libraries.get("io").is_some_and(|m| m.contains_key("write")) =>
+                    "args: { url: string; method?: 'GET' | 'HEAD'; headers?: Record<string, string>; timeout_ms?: number; max_bytes?: number; follow_redirects?: boolean }): unknown",
                 "read_file" => "args: { path: string; max_chars?: number; max_bytes?: number }): ResourceHandle",
                 "read_file_lines" => "args: { path: string; start_line: number; end_line?: number; max_chars?: number; start_column?: number; force_read?: boolean }): ResourceHandle & { next_start_line: number | null; next_column?: number | null; partial_line?: boolean; returned_chars?: number; source_format?: { byte_exact: boolean; fragment: boolean; column_unit: string } }",
                 "read_file_chunk" => "args: { path: string; byte_offset?: number; start_line?: number; max_bytes?: number; max_lines?: number }): ResourceHandle & { eof: boolean; next_byte_offset: number | null }",
@@ -535,7 +537,7 @@ pub fn directory(libraries: &Libraries) -> String {
         ("Run and inspect applications", &[
             ("process", process_purpose),
             ("ssh", "Connect to saved remote servers, register new SSH profiles (`ssh.add_server`), run remote commands (`ssh.exec`), edit/transfer files via SFTP (`ssh.edit_file`, `ssh.read_file`, `ssh.write_file`, `ssh.upload`, `ssh.download`), and tail remote logs; discover full schemas on demand with `host.contracts({ libraries: [\"ssh\"] })`."),
-            ("db", "Connect to saved or new SQLite/MySQL/PostgreSQL databases (`db.list_connections`, `db.save_connection`), inspect schemas/DDL (`db.inspect_schema`), run parameterized read-only queries (`db.query`), explain plans (`db.explain`), execute confirmed writes (`db.execute`), import/export `.xlsx`, and highlight/select whole columns, rows, or cells in Database Studio (`db.focus_view`); discover full schemas on demand with `host.contracts({ libraries: [\"db\"] })`."),
+            ("db", "Connect to saved or new SQLite/MySQL/PostgreSQL databases (`db.list_connections`, `db.save_connection`), inspect schemas/DDL (`db.inspect_schema`), run parameterized read-only queries (`db.query`), explain plans (`db.explain`), execute confirmed writes (`db.execute`), import/export `.xlsx`, highlight/select whole columns, rows, or cells in Database Studio (`db.focus_view`), and render interactive Blueprint-style schema-drift / dirty-data causal diagnosis graphs with human-checked draft patches (`db.present_diagnosis`); discover full schemas on demand with `host.contracts({ libraries: [\"db\"] })`."),
             ("http", "Probe HTTP endpoints."),
             ("browser", "Open, inspect, and interact with browser pages."),
             ("headless_ui", "Drive any desktop UI app implementing the `--headless-repl` JSONL protocol offscreen without spawning GUI windows (`headless_ui.open`, `headless_ui.act`, `headless_ui.screenshot`, `headless_ui.dump_tree`, `headless_ui.find_text`, `headless_ui.presets`, `headless_ui.close`); discover full schemas on demand with `host.contracts({ libraries: [\"headless_ui\"] })`."),
@@ -546,6 +548,7 @@ pub fn directory(libraries: &Libraries) -> String {
             ("vision", "View and analyze images."),
         ]),
         ("Documents and office workflows", &[
+            ("十四局工程", "标准原文用检索知识库，跨文档查证用查询知识图谱。先 libraries，catalog 查台账，standard 查原文。explore 的 engine 可选 rag、graph、code_kg、lightrag、image，线索须回查。适用性核查用 search，按用户要求传项目、用途和审查日 as_of_date，历史复核须获授权，缺依据提示人工复核。工程资料、图纸变化、方案和现场核查优先调用 十四局工程.工程核查({mode:'变更复核'})，mode 可选资料盘点、图算核对、依据追溯、变更复核、方案编审、现场核查。返回对应 Skill 和本项目数据。用 path 读取图纸、Word、Excel、PDF 原文，勿直接读取 DXF 组码。仅使用当前目录中开放的方法。工程答复说明证据、影响和待办，接口地址、程序异常和调用记录留在诊断中。未核实的依据必须标明待核实，禁止据此自动签认。"),
             ("excel", "Inspect, read, edit, format, search, create `.xlsx` spreadsheets, and highlight/select whole columns, rows, cells, or ranges in Excel Studio (`excel.focus_view`); discover full schemas on demand with `host.contracts({ libraries: [\"excel\"] })`."),
             ("word", "Inspect outlines, read, edit, replace, and create plain `.docx` documents; discover full schemas on demand with `host.contracts({ libraries: [\"word\"] })`. NEVER use `word` (`word-server`) to export, edit, or annotate engineering construction plan `.docx` files — use `十四局工程.方案合规审稿` or external Python OOXML instead."),
             ("pdf", "Inspect, read, search, merge, split, annotate, and render PDF pages; discover full schemas on demand with `host.contracts({ libraries: [\"pdf\"] })`."),
@@ -555,7 +558,7 @@ pub fn directory(libraries: &Libraries) -> String {
             ("host", "Inspect library/tool contracts, search methods, read language guide, load skills, or ask the user."),
             ("attachments", "Read user attachments."),
             ("session", "Read conversation history, saved flows, and saved tool results."),
-            ("pricing", "Inspect configured provider models and persist verified per-1M-token API billing rates (`pricing.list`, `pricing.update`)."),
+            ("pricing", "Inspect configured provider models and billing rates using `pricing.list`."),
             ("previous", "Resume a previous program that was paused."),
         ]),
     ];
@@ -694,8 +697,15 @@ pub fn overview(libraries: &Libraries, definitions: &[Value]) -> String {
         result.push_str(&format!("\n{library}\n"));
         for (method, target) in methods {
             let description = descriptions.get(target.as_str()).copied().unwrap_or("");
-            let summary = description.split(['.', '。', '\n']).next().unwrap_or("");
-            let summary = text(&summary.chars().take(140).collect::<String>());
+            // File extensions, versions and qualified names all contain dots.
+            // Keep the first nonempty line and mark any length truncation.
+            let line = description.lines().map(str::trim).find(|s| !s.is_empty()).unwrap_or("");
+            let mut summary = text(line);
+            if let Some((cut, _)) = summary.char_indices().nth(140) {
+                summary.truncate(cut);
+                summary.pop();
+                summary.push('…');
+            }
             result.push_str(&format!("- {library}.{method}"));
             if !summary.is_empty() {
                 result.push_str(&format!(" — {summary}"));
@@ -932,6 +942,19 @@ mod tests {
         parse(&format!(
             "declare namespace sample {{ function run(args:{value}):unknown; }}"
         ));
+    }
+    #[test]
+    fn overview_keeps_dotted_capabilities_visible_and_marks_truncation() {
+        let libs = Libraries::from([("plugin".into(), BTreeMap::from([("draw".into(), "draw".into())]))]);
+        let describe = |description: &str| {
+            overview(&libs, &[json!({"function":{"name":"draw","description":description}})])
+        };
+        let page = describe("\n Create a .dxf or .dwg (create + out). Supports v1.2.\r\nDetails");
+        assert!(page.contains("plugin.draw — Create a .dxf or .dwg (create + out). Supports v1.2."));
+        assert!(!page.contains("Details"));
+        assert!(describe("导出 .xlsx。调用 io.write */").contains("导出 .xlsx。调用 io.write * /"));
+        assert!(describe(&"图".repeat(140)).ends_with(&format!("{}\n", "图".repeat(140))));
+        assert!(describe(&"图".repeat(141)).ends_with(&format!("{}…\n", "图".repeat(139))));
     }
     #[test]
     fn compact_index_and_selected_contracts_expose_only_available_tools() {

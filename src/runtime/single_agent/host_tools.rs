@@ -308,7 +308,30 @@ pub(super) async fn business_tool_inner(
     };
     let mut extra_roots =
         crate::tools::tool_approvals::approved_writable_roots(s.state.workspace.root(), s.task)?;
+    let session_dir = if s.plugin.is_none() && name != "view_image" && !s.task.is_empty() {
+        let dir = crate::context::session_browser::private_files(s.state.workspace.root(), s.task)?;
+        (dir != tool_workspace.root()).then_some(dir)
+    } else { None };
+    let mut args = args;
+    let mut tool_workspace = tool_workspace;
+    if s.plugin.is_none() && !s.task.is_empty() && name != "view_image" {
+        let target = if name == "copy_path" { "to" } else { "path" };
+        for field in ["path", "from", "to", "workspace_root", "workdir", "file_path"] {
+            let Some(raw) = args[field].as_str() else { continue };
+            let selected = crate::context::session_browser::session_file_root(
+                s.state.workspace.root(), s.task, tool_workspace.root(), raw)?;
+            if field == target && selected != tool_workspace.root() {
+                if name == "copy_path" && let Some(from) = args["from"].as_str() {
+                    args["from"] = json!(tool_workspace.root().join(from));
+                }
+                tool_workspace = std::sync::Arc::new(crate::tools::Workspace::new(selected)?);
+            }
+        }
+    }
     let mut outside = outside_read_paths(tool_workspace.root(), &extra_roots, name, &args);
+    if let Some(dir) = &session_dir {
+        outside.retain(|path| !resolve_existing_prefix(std::path::PathBuf::from(path)).starts_with(dir));
+    }
     if matches!(name, "db__query" | "db__inspect_schema" | "db__explain") {
         let host_state_db = resolve_existing_prefix(
             s.state
@@ -481,6 +504,9 @@ pub(super) async fn business_tool_inner(
     };
     let sandbox_boundary = crate::tools::process_sandbox::ExecutionBoundary::for_mode(s.state.permission_mode);
     if crate::tools::shell_process::is_tool(name) {
+        if let Some(dir) = session_dir {
+            extra_roots.push(dir);
+        }
         return Box::pin(execute_shell_with_context(
             sandbox_boundary,
             extra_roots,

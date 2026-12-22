@@ -27,6 +27,10 @@ impl QuickAgentApp {
                     self.state.expanded_process.clear();
                 }
                 self.state.switch_main_draft(mode, Some(task_id.clone()));
+                if self.state.right_open {
+                    let ws=self.state.active_workspace();
+                    self.state.preview_review.ensure(&ws);
+                }
                 // Instant clear + loading state (0ms UI blocking — prevents GPUI-style waterfall freeze!)
                 self.state.loading_task = true;
                 self.state.reset_chat_history();

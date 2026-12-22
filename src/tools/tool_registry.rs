@@ -201,7 +201,7 @@ const SPECS: &[ToolSpec] = tool_specs! {
         session.snapshot;
         session.diagnostics => session_diagnostics;
         pricing.list => pricing_list;
-        pricing.update => pricing_update;
+        pricing.update => pricing_update, workspace_write;
         // Control-plane methods resolve to the existing permission-checked handlers.
         host.contracts => read_tool_contracts;
         host.find_methods => find_library_methods;

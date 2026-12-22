@@ -359,10 +359,64 @@ function renderChildren(
   return nodes.map((node, index) => renderNode(node, index, context))
 }
 
+const CHUNK_ID_GLOBAL_RE = /\b(chunk-[a-f0-9]{32})\b/g
+
+function chunkEvidenceOpenUrl(chunkId: string): string {
+  const host = typeof window !== 'undefined' && window.location?.hostname
+    ? window.location.hostname
+    : '10.83.252.3'
+  const protocol = typeof window !== 'undefined' && window.location?.protocol === 'https:'
+    ? 'https:'
+    : 'http:'
+  return `${protocol}//${host}:8082/api/v1/chunks/${encodeURIComponent(chunkId)}/open`
+}
+
+function renderChunkAnchor(chunkId: string, key: Key): ReactNode {
+  const href = chunkEvidenceOpenUrl(chunkId)
+  const shortId = chunkId.slice(0, 14)
+  return (
+    <a
+      key={key}
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      className={css.chunkCiteLink}
+      title={`点击查看原件 PDF 定位与原文切片（${chunkId}）`}
+    >
+      <span>查看原文</span>
+      <span className={css.chunkCiteId}>{shortId}…</span>
+      <span aria-hidden="true">↗</span>
+    </a>
+  )
+}
+
+function renderTextWithChunkLinks(text: string, keyPrefix: Key, inLink: boolean): ReactNode {
+  if (inLink || !text.includes('chunk-')) return text
+  CHUNK_ID_GLOBAL_RE.lastIndex = 0
+  if (!CHUNK_ID_GLOBAL_RE.test(text)) return text
+  CHUNK_ID_GLOBAL_RE.lastIndex = 0
+  const parts: ReactNode[] = []
+  let lastIndex = 0
+  let match: RegExpExecArray | null
+  let idx = 0
+  while ((match = CHUNK_ID_GLOBAL_RE.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      parts.push(text.slice(lastIndex, match.index))
+    }
+    const id = match[1] ?? match[0]
+    parts.push(renderChunkAnchor(id, `${String(keyPrefix)}-chk-${idx++}`))
+    lastIndex = match.index + id.length
+  }
+  if (lastIndex < text.length) {
+    parts.push(text.slice(lastIndex))
+  }
+  return <Fragment key={keyPrefix}>{parts}</Fragment>
+}
+
 function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderContext): ReactNode {
   switch (node.type) {
     case 'text':
-      return node.value
+      return renderTextWithChunkLinks(node.value, key, context.inLink === true)
     case 'paragraph':
       return <p key={key}>{renderChildren(node.children, context)}</p>
     case 'heading':
@@ -397,6 +451,9 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
       // path, and query render unchanged.
       const href = inlineCodeHttpUrl(value)
       if (href !== undefined) return <code key={key}>{renderSafeLink(href, [value], 'link')}</code>
+      if (context.inLink !== true && /^chunk-[a-f0-9]{32}$/.test(value)) {
+        return renderChunkAnchor(value, key)
+      }
       // A token the owner's file-mention vocabulary recognizes opens that
       // file; the resolver, not this renderer, decides what names a file.
       // Inside an anchor the token stays inert — a button cannot nest there.

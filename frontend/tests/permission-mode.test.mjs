@@ -124,7 +124,7 @@ createRoot(document.getElementById('root')).render(
       window.resolvePermissionMode(undefined), window.resolvePermissionMode(null),
       window.resolvePermissionMode('full_access'), window.resolvePermissionMode('time_travel'),
       window.resolvePermissionMode('')]),
-    ['ask', 'ask', 'ask', 'full_access', 'ask', 'ask'], 'the default is asking first, never full access')
+    ['auto_review', 'ask', 'ask', 'full_access', 'ask', 'ask'], 'only new chats start in automatic review')
     await openChat('chat A')
     await shows('ask', '执行前询问')
 
@@ -158,12 +158,12 @@ createRoot(document.getElementById('root')).render(
 
     // A new chat starts from the default, even while another chat holds full access.
     await openChat('new chat')
-    await shows('ask', '执行前询问')
+    await shows('auto_review', '自动审批')
     // Choosing one for a chat that does not exist yet is kept for the chat its
     // first message creates, and is not written to any chat that already exists
     // (the reload above emptied the log of the saves made before it).
-    await pick('自动审批')
-    await shows('auto_review', '自动审批')
+    await pick('执行前询问')
+    await shows('ask', '执行前询问')
     assert.equal((await saves()).length, 0, 'a new chat choice must not overwrite another chat')
     await openChat('chat A')
     await shows('full_access', '完全权限')
@@ -268,7 +268,7 @@ createRoot(document.getElementById('root')).render(
 
     const pill = page.getByTitle('切换工作区操作权限')
     await pill.waitFor()
-    assert.equal(((await pill.textContent()) ?? '').trim(), '执行前询问')
+    assert.equal(((await pill.textContent()) ?? '').trim(), '自动审批')
 
     // 1. Open popover in right-docked panel and verify it stays inside the viewport.
     await pill.click()
@@ -278,7 +278,7 @@ createRoot(document.getElementById('root')).render(
     assert.ok(((await popover.textContent()) ?? "").includes("访问跨项目目录"))
     assert.ok(box && box.x >= 16 && box.x + box.width <= 1280 - 15, `popover must stay inside viewport, got ${JSON.stringify(box)}`)
 
-    // 2. Switch to 自动审批 BEFORE sending the first message, then send.
+    // 2. Send the first message without changing the default.
     await popover.getByText('自动审批', { exact: true }).click()
     assert.equal(((await pill.textContent()) ?? '').trim(), '自动审批')
 

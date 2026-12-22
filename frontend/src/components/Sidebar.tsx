@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { api } from '../api.ts'
+import { useMemo, useRef, useState } from 'react'
+import type { useSidebarTasks } from '../useSidebarTasks.ts'
 import clsx from 'clsx'
 import { Button, Menu, Modal, IconArchiveOutlineMedium, IconPlusOutlineMedium, IconUnarchiveOutlineMedium } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { Project, Task, TaskStatus } from '../api.ts'
@@ -49,13 +49,13 @@ function RowMenu({ label, items, onSelect }: {label: string; items: {id: string;
 }
 
 export function Sidebar({
-  tasks, allTasks: _allTasks, selectedId, activeTaskId, workspace, projects = [], activeWorkspace,
+  tasks, sidebar, selectedId, activeTaskId, workspace, projects = [], activeWorkspace,
   onSelectWorkspace, onAddWorkspace, onRemoveWorkspace, onRenameWorkspace,
   mode = 'code', onModeChange, onUpdateSession, onDeleteSession,
   collapsed = false, width = 260, onToggleCollapse, onNew, onSelect,
 }: {
   tasks: readonly Task[]
-  allTasks?: readonly Task[] | undefined
+  sidebar: ReturnType<typeof useSidebarTasks>['sidebar']
   selectedId: string | undefined
   activeTaskId?: string | undefined
   workspace: string
@@ -80,9 +80,8 @@ export function Sidebar({
   onOpenSettings?: (() => void) | undefined
 }) {
   const [searchOpen, setSearchOpen] = useState(false)
-  const [query, setQuery] = useState('')
+  const {query, setQuery, archived, setArchived, matches: snippets} = sidebar
   const [closed, setClosed] = useState<Record<string, boolean>>({})
-  const [archived, setArchived] = useState(false)
   const [dialog, setDialog] = useState<Dialog>()
   const [notesProject, setNotesProject] = useState<Project>()
   const [memoryProject, setMemoryProject] = useState<Project>()
@@ -91,20 +90,8 @@ export function Sidebar({
   const [error, setError] = useState('')
   const searchRef = useRef<HTMLInputElement>(null)
   const currentId = activeTaskId ?? selectedId
-  // Titles filter instantly; message content is searched on the server after a pause.
-  const [snippets, setSnippets] = useState<ReadonlyMap<string, string>>(new Map())
-  useEffect(() => {
-    const q = query.trim()
-    if ([...q].length < 2) { setSnippets(new Map()); return }
-    let live = true
-    const timer = window.setTimeout(() => {
-      api.searchSessions(q).then(result => { if (live) setSnippets(new Map(result.matches.map(match => [match.task_id, match.snippet]))) }, () => {})
-    }, 250)
-    return () => { live = false; window.clearTimeout(timer) }
-  }, [query])
-  const contentHits = useMemo(() => new Set(snippets.keys()), [snippets])
-  const filtered = visibleTasks(tasks, query, archived, contentHits)
-  const {groups, ungrouped} = projectGroups(projects, filtered, workspace)
+  const filtered = useMemo(() => visibleTasks(tasks, '', archived), [tasks, archived])
+  const {groups, ungrouped} = useMemo(() => projectGroups(projects, filtered, workspace), [projects, filtered, workspace])
   const chats = filtered.filter(isChat)
   const request = (next: Dialog) => {
     setError('')
@@ -179,7 +166,7 @@ export function Sidebar({
     <div className={css.header}>
       <span className={css.brandTitle}><BrandMark size={26} />QuickAgent</span>
       <div className={css.headerActions}>
-        <button type="button" className={css.iconBtn} title="搜索会话" aria-label="搜索会话" onClick={() => {setSearchOpen(value => !value); window.setTimeout(() => searchRef.current?.focus(),0)}}>
+        <button type="button" className={css.iconBtn} title="搜索会话" aria-label="搜索会话" onClick={() => {if (searchOpen) setQuery(''); setSearchOpen(value => !value); window.setTimeout(() => searchRef.current?.focus(),0)}}>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.75"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></svg>
         </button>
         <button type="button" className={css.iconBtn} title="折叠侧边栏" aria-label="折叠侧边栏" onClick={onToggleCollapse}>
@@ -212,7 +199,7 @@ export function Sidebar({
           {mode === 'code' && <button type="button" className={css.sectionActionBtn} title="添加项目" aria-label="添加项目" onClick={onAddWorkspace}><IconPlusOutlineMedium size={14}/></button>}
         </div>
       </div>
-      {mode === 'code' ? <>
+      {sidebar.loading && !tasks.length ? null : mode === 'code' ? <>
         {groups.filter(group => !query.trim() || group.tasks.length > 0 || group.title.toLocaleLowerCase().includes(query.toLocaleLowerCase().trim())).map(project => <div key={project.path} className={css.projectGroup}>
           <div className={clsx(css.itemRow, css.projectHeaderRow, project.path === activeWorkspace && css.projectHeaderRowActive)}>
             <button type="button" className={css.folderToggle} aria-label={`${closed[project.path] ? '展开' : '折叠'}项目：${project.title}`} aria-expanded={!closed[project.path]} onClick={() => setClosed(current => ({...current,[project.path]:!current[project.path]}))}>
@@ -230,8 +217,12 @@ export function Sidebar({
           {(!closed[project.path] || query.trim()) && <div className={css.projectSubList}>{project.tasks.map(task => sessionRow(task,true))}</div>}
         </div>)}
         {ungrouped.length > 0 && <><div className={css.sectionHeader}>未分组</div>{ungrouped.map(task => sessionRow(task))}</>}
-        {groups.length === 0 && ungrouped.length === 0 && <p className={css.emptyState}>{query.trim() ? '没有匹配的会话' : archived ? '暂无归档会话' : '添加项目，开始代码会话'}</p>}
-      </> : chats.length ? chats.map(task => sessionRow(task)) : <p className={css.emptyState}>{query.trim() ? '没有匹配的聊天' : archived ? '暂无归档聊天' : '暂无聊天'}</p>}
+        {!sidebar.loading && !sidebar.failed && groups.length === 0 && ungrouped.length === 0 && <p className={css.emptyState}>{query.trim() ? '没有匹配的会话' : archived ? '暂无归档会话' : '添加项目，开始代码会话'}</p>}
+      </> : chats.length ? chats.map(task => sessionRow(task)) : !sidebar.loading && !sidebar.failed && <p className={css.emptyState}>{query.trim() ? '没有匹配的聊天' : archived ? '暂无归档聊天' : '暂无聊天'}</p>}
+      {(sidebar.more || sidebar.loading || sidebar.failed) && <button type="button" className={css.loadMore}
+        disabled={sidebar.loading} onClick={sidebar.failed ? sidebar.refresh : sidebar.loadMore}>
+        {sidebar.loading ? '加载中…' : sidebar.failed ? '加载失败，点击重试' : '加载更多会话'}
+      </button>}
     </div>
     {error && !dialog && <div className={css.actionError} role="alert">{error}</div>}
     <ProjectNotesDialog project={notesProject} onClose={() => setNotesProject(undefined)} />

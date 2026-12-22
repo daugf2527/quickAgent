@@ -1,0 +1,1457 @@
+//! Provider/model configuration, capability metadata, YAML persistence, and pricing catalog.
+
+use anyhow::Context as _;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::io::Write;
+use std::path::Path;
+
+use crate::server::external_models;
+
+// ---------------------------------------------------------------------------
+// Config
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct ProviderConfig {
+    pub(super) url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(super) api_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) api_key_ref: Option<String>,
+    #[serde(default)]
+    pub(super) model_map: HashMap<String, String>,
+    /// "openai" (default) or "anthropic".  Anthropic-type providers receive
+    /// raw pass-through — no request/response format conversion.
+    #[serde(default = "default_api_type")]
+    pub(super) api_type: String,
+    /// Upstream model id -> declared `maxTokens` in the DSH model entry.
+    #[serde(skip)]
+    pub(super) max_output_tokens: HashMap<String, usize>,
+    #[serde(skip)]
+    pub(super) model_metadata: HashMap<String, Value>,
+    #[serde(flatten)]
+    pub(super) extra: HashMap<String, Value>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(super) struct ModelCapabilities {
+    #[serde(default)]
+    pub(super) tool_calling: Option<bool>,
+    #[serde(default)]
+    pub(super) reasoning_efforts: Vec<String>,
+    #[serde(default)]
+    pub(super) default_effort: Option<String>,
+    #[serde(default)]
+    pub(super) fast_mode: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) context_window: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) max_output_tokens: Option<usize>,
+    #[serde(default)]
+    pub(super) image_input: crate::media::visual_artifacts::ImageCapability,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) image_probe: Option<Value>,
+}
+
+pub(super) fn built_in_capabilities(model: &str) -> ModelCapabilities {
+    if let Some(preset) = crate::model::model_presets::lookup_preset(model) {
+        ModelCapabilities {
+            tool_calling: None,
+            reasoning_efforts: preset.reasoning_efforts.clone(),
+            default_effort: preset.default_effort.clone(),
+            fast_mode: preset.fast_mode,
+            context_window: Some(preset.context_window),
+            max_output_tokens: Some(preset.max_output_tokens),
+            image_input: preset.image_input.unwrap_or_default(),
+            image_probe: None,
+        }
+    } else {
+        ModelCapabilities::default()
+    }
+}
+
+pub(super) fn preset_native_image_input(provider: &ProviderConfig, id: &str) -> bool {
+    let upstream = provider.model_map.get(id).map(String::as_str).unwrap_or(id);
+    crate::model::model_presets::supports_native_image_input(upstream)
+        || crate::model::model_presets::supports_native_image_input(id)
+}
+
+fn provider_forced_api_type(model_map: &HashMap<String, String>) -> Option<&'static str> {
+    model_map.iter().find_map(|(id, upstream)| {
+        crate::model::model_presets::forced_api_type(upstream)
+            .or_else(|| crate::model::model_presets::forced_api_type(id))
+    })
+}
+
+pub(super) fn effective_context_window(
+    provider: &ProviderConfig,
+    capability: Option<&ModelCapabilities>,
+    id: &str,
+) -> Option<usize> {
+    let declared = provider
+        .model_metadata
+        .get(id)
+        .and_then(|m| m.get("contextWindow"))
+        .and_then(Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|n| *n > 0);
+    let from_cap = capability
+        .and_then(|cap| cap.context_window)
+        .filter(|n| *n > 0);
+    declared.or(from_cap).or_else(|| {
+        let upstream = provider
+            .model_map
+            .get(id)
+            .map(String::as_str)
+            .unwrap_or(id);
+        crate::model::model_presets::lookup_preset(upstream)
+            .or_else(|| crate::model::model_presets::lookup_preset(id))
+            .map(|preset| preset.context_window)
+    })
+}
+
+pub(super) fn effective_max_output_tokens(
+    provider: &ProviderConfig,
+    capability: Option<&ModelCapabilities>,
+    id: &str,
+) -> Option<usize> {
+    let declared = provider
+        .max_output_tokens
+        .get(id)
+        .copied()
+        .filter(|n| *n > 0);
+    let from_cap = capability
+        .and_then(|cap| cap.max_output_tokens)
+        .filter(|n| *n > 0);
+    let upstream = provider
+        .model_map
+        .get(id)
+        .map(String::as_str)
+        .unwrap_or(id);
+    let preset = crate::model::model_presets::lookup_preset(upstream)
+        .or_else(|| crate::model::model_presets::lookup_preset(id));
+    let raw = declared
+        .or(from_cap)
+        .or_else(|| preset.map(|p| p.max_output_tokens));
+    let min_floor = preset.and_then(|p| p.min_output_tokens);
+    match (raw, min_floor) {
+        (Some(n), Some(floor)) => Some(n.max(floor)),
+        (None, Some(floor)) => Some(floor),
+        (other, _) => other,
+    }
+}
+
+pub(crate) fn default_api_type() -> String {
+    "openai-completions".to_owned()
+}
+
+/// Reasoning levels a DSH model entry declares through `reasoningEfforts`.
+/// Keys are folded onto the levels the host accepts (`false`/`off` mean "no
+/// reasoning", `minimal` is the same wire level as `low`), unknown keys are
+/// dropped, and the canonical order keeps the picker stable whatever the file
+/// order. A declared level is therefore always one settings can save.
+pub(super) fn declared_reasoning_efforts(metadata: &Value) -> Vec<String> {
+    let Some(levels) = metadata.get("reasoningEfforts").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    crate::model::model_settings::canonical_efforts(&levels.keys().cloned().collect::<Vec<_>>())
+}
+/// The provider APIs the agent speaks: Chat Completions, Responses as Codex
+/// uses it, and the native Anthropic Messages protocol.
+pub(crate) fn agent_api(api_type: &str) -> bool {
+    matches!(
+        api_type,
+        "openai-completions" | "openai-responses" | "anthropic-messages"
+    )
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(crate) struct AiProxyConfig {
+    #[serde(default)]
+    pub(super) bash_path: Option<std::path::PathBuf>,
+    #[serde(default)]
+    pub(super) pwsh_path: Option<std::path::PathBuf>,
+    #[serde(default)]
+    pub(super) default_provider: Option<String>,
+    #[serde(default)]
+    pub(super) orchestrator_provider: Option<String>,
+    #[serde(default)]
+    pub(super) orchestrator_model: Option<String>,
+    #[serde(default)]
+    pub(super) reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub(super) fast_mode: bool,
+    #[serde(default)]
+    pub(super) model_capabilities: HashMap<String, HashMap<String, ModelCapabilities>>,
+    #[serde(default)]
+    pub(super) visual_tool: crate::model::model_settings::ModelSettings,
+    #[serde(default)]
+    pub(super) image_generation: crate::model::model_settings::ModelSettings,
+    /// Task delegates; empty fields inherit the conversation's model.
+    #[serde(default)]
+    pub(super) delegate_agent: crate::model::model_settings::ModelSettings,
+    #[serde(default)]
+    pub(super) plugin_models: HashMap<String, Vec<crate::model::model_catalog::ModelRef>>,
+    #[serde(default)]
+    pub(super) plugin_generation: HashMap<String, crate::model::model_settings::PluginGeneration>,
+    #[serde(skip)]
+    pub(super) external_provider: Option<String>,
+    #[serde(default)]
+    pub(super) providers: HashMap<String, ProviderConfig>,
+    #[serde(default)]
+    pub(super) web_search_provider: Option<String>,
+    #[serde(flatten)]
+    pub(super) extra: HashMap<String, Value>,
+}
+
+pub(crate) fn apply_agent_config(
+    state: &mut crate::server::agent_service::AgentServiceState,
+    config: &AiProxyConfig,
+) {
+    state.visual_tool_settings = config.visual_tool.clone();
+    state.image_generation_settings = config.image_generation.clone();
+    state.delegate_agent_settings = config.delegate_agent.clone();
+    let main_name = config
+        .orchestrator_provider
+        .as_deref()
+        .or(config.default_provider.as_deref())
+        .unwrap_or("");
+    let main = config
+        .providers
+        .get(main_name)
+        .filter(|provider| agent_api(&provider.api_type));
+    state.provider_name = main.map(|_| main_name.to_owned()).unwrap_or_default();
+    state.provider_routes = config
+        .providers
+        .iter()
+        .filter(|(_, provider)| agent_api(&provider.api_type))
+        .map(|(name, provider)| {
+            let forced_api = provider_forced_api_type(&provider.model_map);
+            let effective_api = forced_api.unwrap_or(provider.api_type.as_str());
+            (
+                name.clone(),
+                crate::server::agent_service::AgentProviderRoute {
+                    responses: effective_api == "openai-responses",
+                    messages: effective_api == "anthropic-messages",
+                    messages_capabilities: provider
+                        .model_metadata
+                        .iter()
+                        .filter_map(|(id, metadata)| {
+                            let capabilities =
+                                crate::model::anthropic_messages::Capabilities::from_metadata(metadata);
+                            capabilities.declared().then(|| (id.clone(), capabilities))
+                        })
+                        .collect(),
+                    url: provider.url.clone(),
+                    api_key: provider.api_key.clone(),
+                    models: provider.model_map.clone(),
+                    max_output_tokens: {
+                        let mut limits = provider.max_output_tokens.clone();
+                        for (id, upstream) in &provider.model_map {
+                            let cap = config
+                                .model_capabilities
+                                .get(name)
+                                .and_then(|models| models.get(id));
+                            if let Some(tokens) = effective_max_output_tokens(provider, cap, id) {
+                                limits.entry(upstream.clone()).or_insert(tokens);
+                            }
+                        }
+                        limits
+                    },
+                    context_windows: {
+                        let mut windows: HashMap<String, usize> = provider
+                            .model_metadata
+                            .iter()
+                            .filter_map(|(id, metadata)| {
+                                let tokens = metadata["contextWindow"]
+                                    .as_u64()
+                                    .and_then(|n| usize::try_from(n).ok())?;
+                                (tokens > 0).then(|| {
+                                    (
+                                        provider
+                                            .model_map
+                                            .get(id)
+                                            .cloned()
+                                            .unwrap_or_else(|| id.clone()),
+                                        tokens,
+                                    )
+                                })
+                            })
+                            .collect();
+                        for (id, upstream) in &provider.model_map {
+                            let cap = config
+                                .model_capabilities
+                                .get(name)
+                                .and_then(|models| models.get(id));
+                            if let Some(tokens) = effective_context_window(provider, cap, id) {
+                                windows.entry(upstream.clone()).or_insert(tokens);
+                            }
+                        }
+                        windows
+                    },
+                    model_costs: {
+                        let mut costs: HashMap<String, crate::model::model_settings::ModelCost> =
+                            provider
+                                .model_metadata
+                                .iter()
+                                .filter_map(|(id, metadata)| {
+                                    let cost =
+                                        serde_json::from_value(metadata.get("cost")?.clone())
+                                            .ok()?;
+                                    Some((id.clone(), cost))
+                                })
+                                .collect();
+                        for (id, upstream) in &provider.model_map {
+                            if !costs.contains_key(id) && !costs.contains_key(upstream) {
+                                if let Some(cost) =
+                                    crate::model::model_presets::lookup_preset(upstream)
+                                        .or_else(|| crate::model::model_presets::lookup_preset(id))
+                                        .and_then(|preset| preset.cost.clone())
+                                {
+                                    costs.insert(id.clone(), cost);
+                                }
+                            }
+                        }
+                        costs
+                    },
+                    long_context_thresholds: {
+                        let mut thresholds: HashMap<String, usize> = provider
+                            .model_metadata
+                            .iter()
+                            .filter_map(|(id, metadata)| {
+                                let threshold = metadata
+                                    .pointer("/cost/longContextThreshold")
+                                    .and_then(Value::as_u64)
+                                    .and_then(|n| usize::try_from(n).ok())?;
+                                (threshold > 0).then(|| {
+                                    (
+                                        provider
+                                            .model_map
+                                            .get(id)
+                                            .cloned()
+                                            .unwrap_or_else(|| id.clone()),
+                                        threshold,
+                                    )
+                                })
+                            })
+                            .collect();
+                        for (id, upstream) in &provider.model_map {
+                            if let Some(threshold) = crate::model::model_presets::lookup_preset(upstream)
+                                .or_else(|| crate::model::model_presets::lookup_preset(id))
+                                .and_then(|preset| preset.long_context_threshold)
+                            {
+                                thresholds.entry(upstream.clone()).or_insert(threshold);
+                            }
+                        }
+                        thresholds
+                    },
+                },
+            )
+        })
+        .collect();
+    state.provider_url = main.map(|p| p.url.clone()).unwrap_or_default();
+    state.api_key = main.map(|p| p.api_key.clone()).unwrap_or_default();
+    state.model_map = main.map(|p| p.model_map.clone()).unwrap_or_default();
+    state.reasoning_effort = config.reasoning_effort.clone();
+    state.fast_mode = config.fast_mode;
+    state.default_model = config
+        .orchestrator_model
+        .clone()
+        .or_else(|| main.and_then(|p| p.model_map.values().next().cloned()))
+        .unwrap_or_default();
+    state.visual.capabilities = config
+        .model_capabilities
+        .iter()
+        .map(|(provider, models)| {
+            (
+                provider.clone(),
+                models
+                    .iter()
+                    .flat_map(|(model, cap)| {
+                        let mapped = config
+                            .providers
+                            .get(provider)
+                            .and_then(|p| p.model_map.get(model))
+                            .cloned()
+                            .unwrap_or_else(|| model.clone());
+                        [(model.clone(), cap.image_input), (mapped, cap.image_input)]
+                    })
+                    .collect(),
+            )
+        })
+        .collect();
+}
+
+#[derive(Deserialize)]
+struct TokenPlanConfigFile {
+    base_url: String,
+    api_key: String,
+}
+
+/// Inject an Aliyun Bailian Token Plan config JSON (e.g. `~/.config/14ju-qianwen-token-plan.json`)
+/// purely in memory without writing or logging the credential.
+pub(crate) fn apply_token_plan_config(
+    state: &mut crate::server::agent_service::AgentServiceState,
+    token_plan_path: &Path,
+    requested_model: Option<&str>,
+    reasoning_effort: Option<&str>,
+) -> anyhow::Result<()> {
+    let raw = std::fs::read_to_string(token_plan_path)
+        .with_context(|| format!("reading token plan config {}", token_plan_path.display()))?;
+    let parsed: TokenPlanConfigFile =
+        serde_json::from_str(&raw).context("parsing token plan config JSON")?;
+    let base_url = parsed.base_url.trim().to_owned();
+    let api_key = parsed.api_key.trim().to_owned();
+    anyhow::ensure!(!base_url.is_empty(), "token plan base_url must not be empty");
+    anyhow::ensure!(!api_key.is_empty(), "token plan api_key must not be empty");
+
+    let provider_id = "aliyun-token-plan".to_owned();
+    let target_model = requested_model
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .unwrap_or("deepseek-v4.1-flash")
+        .to_owned();
+
+    let mut models = HashMap::new();
+    let mut max_output_tokens = HashMap::new();
+    let mut context_windows = HashMap::new();
+    let mut model_costs = HashMap::new();
+    let mut visual_caps = HashMap::new();
+
+    for id in ["deepseek-v4.1-flash", "deepseek-v4-pro", target_model.as_str()] {
+        models.insert(id.to_owned(), id.to_owned());
+        if let Some(preset) = crate::model::model_presets::lookup_preset(id) {
+            let max_out = preset
+                .min_output_tokens
+                .map_or(preset.max_output_tokens, |floor| {
+                    preset.max_output_tokens.max(floor)
+                });
+            max_output_tokens.insert(id.to_owned(), max_out);
+            context_windows.insert(id.to_owned(), preset.context_window);
+            if let Some(cost) = preset.cost.clone() {
+                model_costs.insert(id.to_owned(), cost);
+            }
+            if let Some(img) = preset.image_input {
+                visual_caps.insert(id.to_owned(), img);
+            }
+        }
+    }
+
+    let route = crate::server::agent_service::AgentProviderRoute {
+        responses: false,
+        messages: false,
+        messages_capabilities: HashMap::new(),
+        url: base_url.clone(),
+        api_key: api_key.clone(),
+        models: models.clone(),
+        max_output_tokens,
+        context_windows,
+        long_context_thresholds: HashMap::new(),
+        model_costs,
+    };
+    state.provider_routes.insert(provider_id.clone(), route);
+    state.provider_name = provider_id.clone();
+    state.provider_url = base_url;
+    state.api_key = api_key;
+    state.model_map = models;
+    state.default_model = target_model;
+    state.config = None;
+    state.visual.capabilities.insert(provider_id, visual_caps);
+    if let Some(effort) = reasoning_effort {
+        let canonical = crate::model::model_settings::canonical_effort(effort)
+            .ok_or_else(|| anyhow::anyhow!("unsupported reasoning_effort `{effort}`"))?;
+        state.reasoning_effort = Some(canonical.to_owned());
+    }
+    Ok(())
+}
+
+/// The app's own configuration directory: `GROW_CONFIG_DIR`, else `grow`
+/// under the platform's configuration directory (`%APPDATA%` on Windows,
+/// `$XDG_CONFIG_HOME` or `~/.config` elsewhere).
+pub(crate) fn config_dir() -> std::path::PathBuf {
+    config_dir_from(|name| std::env::var_os(name), cfg!(windows))
+}
+
+pub(super) fn config_dir_from(var: impl Fn(&str) -> Option<std::ffi::OsString>, windows: bool) -> std::path::PathBuf {
+    let set = |name: &str| var(name).filter(|value| !value.is_empty()).map(std::path::PathBuf::from);
+    if let Some(dir) = set("GROW_CONFIG_DIR") {
+        return dir;
+    }
+    let base = if windows {
+        set("APPDATA").or_else(|| set("USERPROFILE").map(|home| home.join("AppData").join("Roaming")))
+    } else {
+        set("XDG_CONFIG_HOME").or_else(|| set("HOME").map(|home| home.join(".config")))
+    };
+    base.unwrap_or_else(|| std::path::PathBuf::from(".config")).join("grow")
+}
+
+/// Model providers: `providers.yml` in the configuration directory. Its
+/// generation settings, skill packages and credentials sit beside it.
+pub(crate) fn config_path() -> std::path::PathBuf {
+    config_dir().join("providers.yml")
+}
+
+pub(super) fn credentials_path(config_path: &Path) -> std::path::PathBuf {
+    config_path.with_file_name("credentials.yaml")
+}
+
+/// Copy a configuration made by DSH (`~/.dsh`, or `DSH_HOME`) into the app's
+/// own directory, once, when the app has none yet. The DSH files are left
+/// untouched and are never read again afterwards.
+pub(crate) fn import_dsh_config(target: &Path) -> anyhow::Result<Option<std::path::PathBuf>> {
+    match dsh_home() {
+        Some(home) => import_dsh_config_from(target, &home),
+        None => Ok(None),
+    }
+}
+
+pub(super) fn dsh_home() -> Option<std::path::PathBuf> {
+    std::env::var_os("DSH_HOME")
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(|home| std::path::PathBuf::from(home).join(".dsh")))
+}
+
+/// Files that hold API keys and other secrets: the app's own and the DSH ones
+/// it imports from. Source-file tools never open them; the host reads them
+/// itself, so a model never needs their contents.
+pub(crate) fn secret_files() -> Vec<std::path::PathBuf> {
+    let config = config_dir();
+    let mut files = vec![
+        credentials_path(&config_path()),
+        config.join(".env"),
+        config.join("local_api_token"),
+    ];
+    if let Some(home) = dsh_home() {
+        files.extend([home.join(".credentials.yaml"), home.join(".env")]);
+    }
+    files
+}
+
+pub(super) fn import_dsh_config_from(target: &Path, home: &Path) -> anyhow::Result<Option<std::path::PathBuf>> {
+    let providers = target.join("providers.yml");
+    let profile = home.join("profiles").join("web");
+    let source = profile.join("cordis.patch.yml");
+    if providers.exists() || !source.is_file() {
+        return Ok(None);
+    }
+    std::fs::create_dir_all(target)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(target, std::fs::Permissions::from_mode(0o700))?;
+    }
+    let files = [
+        (profile.join("agent-generation.yml"), "agent-generation.yml"),
+        (profile.join("skill-packages.json"), "skill-packages.json"),
+        (home.join(".credentials.yaml"), "credentials.yaml"),
+        (home.join(".env"), ".env"),
+        // Copied last: its presence marks a complete import.
+        (source, "providers.yml"),
+    ];
+    for (from, name) in files {
+        let to = target.join(name);
+        if !from.is_file() || to.exists() {
+            continue;
+        }
+        let temporary = target.join(format!(".{name}.import.tmp"));
+        std::fs::copy(&from, &temporary)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o600))?;
+        }
+        std::fs::rename(&temporary, &to)?;
+    }
+    Ok(Some(home.to_path_buf()))
+}
+
+pub(super) fn generation_settings_path(config_path: &Path) -> std::path::PathBuf {
+    config_path.with_file_name("agent-generation.yml")
+}
+
+pub(super) fn read_yaml(path: &Path, fallback: Value) -> anyhow::Result<Value> {
+    match std::fs::read_to_string(path) {
+        Ok(raw) => Ok(serde_yaml::from_str(&raw)?),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(fallback),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub(super) fn write_yaml_atomic(path: &Path, value: &Value) -> anyhow::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("configuration path has no parent"))?;
+    std::fs::create_dir_all(parent)?;
+    let suffix = format!(
+        "{}.{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos()
+    );
+    let temporary = parent.join(format!(
+        ".{}.{}.tmp",
+        path.file_name().unwrap_or_default().to_string_lossy(),
+        suffix
+    ));
+    let result = (|| -> anyhow::Result<()> {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        file.write_all(serde_yaml::to_string(value)?.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temporary, path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
+}
+
+pub(super) fn plugin_config<'a>(patch: &'a Value, id: &str) -> Option<&'a Value> {
+    patch
+        .as_array()?
+        .iter()
+        .find(|entry| entry.get("id").and_then(Value::as_str) == Some(id))?
+        .get("config")
+}
+
+pub(super) fn set_plugin_config(patch: &mut Value, id: &str, config: Value) -> anyhow::Result<()> {
+    let entries = patch
+        .as_array_mut()
+        .ok_or_else(|| anyhow::anyhow!("DSH profile patch must be a YAML sequence"))?;
+    if let Some(entry) = entries
+        .iter_mut()
+        .find(|entry| entry.get("id").and_then(Value::as_str) == Some(id))
+    {
+        entry
+            .as_object_mut()
+            .ok_or_else(|| anyhow::anyhow!("DSH plugin entry is not a mapping"))?
+            .insert("config".into(), config);
+    } else {
+        entries.push(json!({"id":id,"config":config}));
+    }
+    Ok(())
+}
+
+pub(super) fn dotenv_value(path: &Path, reference: &str) -> Option<String> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    for line in raw.lines() {
+        let line = line.trim().strip_prefix("export ").unwrap_or(line.trim());
+        if line.starts_with('#') {
+            continue;
+        }
+        let Some((name, value)) = line.split_once('=') else {
+            continue;
+        };
+        if name.trim() != reference {
+            continue;
+        }
+        let value = value.trim();
+        let value = if value.len() >= 2
+            && ((value.starts_with('"') && value.ends_with('"'))
+                || (value.starts_with('\'') && value.ends_with('\'')))
+        {
+            &value[1..value.len() - 1]
+        } else {
+            value
+        };
+        if !value.is_empty() {
+            return Some(value.to_owned());
+        }
+    }
+    None
+}
+
+pub(super) fn credential_value(credentials: &Value, config_path: &Path, reference: &str) -> String {
+    std::env::var(reference)
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            credentials
+                .pointer(&format!("/refs/{reference}"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .or_else(|| {
+            std::env::current_dir()
+                .ok()
+                .and_then(|dir| dotenv_value(&dir.join(".env"), reference))
+        })
+        .or_else(|| {
+            dotenv_value(
+                &credentials_path(config_path).with_file_name(".env"),
+                reference,
+            )
+        })
+        .unwrap_or_default()
+}
+
+pub(crate) fn load_config(config_path: &Path) -> anyhow::Result<AiProxyConfig> {
+    let patch = read_yaml(config_path, json!([]))?;
+    anyhow::ensure!(
+        patch.is_array(),
+        "DSH profile patch must be a YAML sequence"
+    );
+    let credentials = read_yaml(
+        &credentials_path(config_path),
+        json!({"version":1,"refs":{},"records":{}}),
+    )?;
+    let mut config = AiProxyConfig::default();
+    if let Some(providers) = plugin_config(&patch, "llm-pi-ai")
+        .and_then(|v| v.get("providers"))
+        .and_then(Value::as_object)
+    {
+        for (id, entry) in providers {
+            let Some(url) = entry.get("baseURL").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(models) = entry.get("models").and_then(Value::as_array) else {
+                continue;
+            };
+            let model_map = models
+                .iter()
+                .filter_map(|v| {
+                    v.get("id")
+                        .and_then(Value::as_str)
+                        .map(|id| (id.to_owned(), id.to_owned()))
+                })
+                .collect();
+            let max_output_tokens = models
+                .iter()
+                .filter_map(|v| {
+                    Some((
+                        v.get("id")?.as_str()?.to_owned(),
+                        usize::try_from(v.get("maxTokens")?.as_u64()?).ok()?,
+                    ))
+                })
+                .filter(|(_, n)| *n > 0)
+                .collect();
+            let reference = entry
+                .get("apiKeyEnv")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let api_key = reference
+                .as_deref()
+                .map(|r| credential_value(&credentials, config_path, r))
+                .unwrap_or_default();
+            let declared_api_type = entry
+                .get("api")
+                .and_then(Value::as_str)
+                .unwrap_or("openai-completions");
+            let api_type = if let Some(forced) = provider_forced_api_type(&model_map) {
+                if declared_api_type != forced {
+                    tracing::warn!(
+                        provider = %id,
+                        declared_api_type,
+                        forced_api_type = forced,
+                        "enforcing preset protocol to preserve native multimodal image_input"
+                    );
+                }
+                forced.to_owned()
+            } else {
+                declared_api_type.to_owned()
+            };
+            config.providers.insert(
+                id.clone(),
+                ProviderConfig {
+                    url: url.to_owned(),
+                    api_key,
+                    api_key_ref: reference,
+                    model_map,
+                    api_type,
+                    max_output_tokens,
+                    model_metadata: models
+                        .iter()
+                        .filter_map(|m| Some((m["id"].as_str()?.to_owned(), m.clone())))
+                        .collect(),
+                    extra: [
+                        "displayName",
+                        "prefixSystemMessages",
+                        "contextRequestOptions",
+                    ]
+                    .into_iter()
+                    .filter_map(|key| Some((key.to_owned(), entry.get(key)?.clone())))
+                    .collect(),
+                },
+            );
+        }
+    }
+    if let Some(main) = plugin_config(&patch, "agent-default-model") {
+        config.orchestrator_provider = main
+            .get("provider")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        config.orchestrator_model = main.get("model").and_then(Value::as_str).map(str::to_owned);
+        config.default_provider = config.orchestrator_provider.clone();
+    }
+    let generation = read_yaml(&generation_settings_path(config_path), json!({}))?;
+    config.web_search_provider = generation["web_search_provider"].as_str()
+        .filter(|id| !id.trim().is_empty()).map(str::to_owned);
+    let shell = crate::tools::shell_environment::read_settings(config_path)?;
+    config.bash_path = shell.bash_path;
+    config.pwsh_path = shell.pwsh_path;
+    for (id, provider) in &mut config.providers {
+        if let Some(prefix) =
+            generation["provider_compatibility"][id]["prefix_system_messages"].as_bool()
+        {
+            provider
+                .extra
+                .insert("prefixSystemMessages".into(), json!(prefix));
+        }
+    }
+    config.reasoning_effort = generation
+        .get("reasoning_effort")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    config.fast_mode = generation
+        .get("fast_mode")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    config.visual_tool =
+        serde_json::from_value(generation.get("visual_tool").cloned().unwrap_or(json!({})))?;
+    config.image_generation = serde_json::from_value(
+        generation.get("image_generation").cloned().unwrap_or(json!({})),
+    )?;
+    config.delegate_agent = serde_json::from_value(
+        generation
+            .get("delegate_agent")
+            .cloned()
+            .unwrap_or(json!({})),
+    )?;
+    config.visual_tool.normalize()?;
+    config.image_generation.normalize()?;
+    config.delegate_agent.normalize()?;
+    config.plugin_models = serde_json::from_value(
+        generation
+            .get("plugin_models")
+            .cloned()
+            .unwrap_or(json!({})),
+    )?;
+    config.plugin_generation = serde_json::from_value(
+        generation
+            .get("plugin_generation")
+            .cloned()
+            .unwrap_or(json!({})),
+    )?;
+    for policy in config.plugin_generation.values_mut() {
+        policy.normalize()?;
+    }
+    config.model_capabilities = generation
+        .get("model_capabilities")
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()?
+        .unwrap_or_default();
+    for (provider_id, provider) in &config.providers {
+        let models = config
+            .model_capabilities
+            .entry(provider_id.clone())
+            .or_default();
+        for model_id in provider.model_map.keys() {
+            if !models.contains_key(model_id) {
+                let builtin = built_in_capabilities(model_id);
+                models.insert(
+                    model_id.clone(),
+                    ModelCapabilities {
+                        reasoning_efforts: Vec::new(),
+                        ..builtin
+                    },
+                );
+            }
+        }
+        for (model, capability) in models {
+            // Precedence: explicit generation settings > explicit model entry
+            // `reasoningEfforts` > built-in vendor presets.
+            if capability.reasoning_efforts.is_empty() {
+                if let Some(metadata) = provider.model_metadata.get(model) {
+                    capability.reasoning_efforts = declared_reasoning_efforts(metadata);
+                }
+                if capability.reasoning_efforts.is_empty() {
+                    let builtin = built_in_capabilities(model);
+                    if !builtin.reasoning_efforts.is_empty() {
+                        capability.reasoning_efforts = builtin.reasoning_efforts;
+                        if capability.default_effort.is_none() {
+                            capability.default_effort = builtin.default_effort;
+                        }
+                        if !capability.fast_mode {
+                            capability.fast_mode = builtin.fast_mode;
+                        }
+                    }
+                }
+            }
+            if capability.default_effort.is_none() {
+                if let Some(metadata) = provider.model_metadata.get(model) {
+                    capability.default_effort = metadata
+                        .get("defaultReasoningEffort")
+                        .and_then(Value::as_str)
+                        .and_then(crate::model::model_settings::canonical_effort)
+                        .filter(|level| capability.reasoning_efforts.iter().any(|own| own == level))
+                        .map(str::to_owned);
+                }
+            }
+            capability.context_window = effective_context_window(provider, Some(capability), model);
+            capability.max_output_tokens =
+                effective_max_output_tokens(provider, Some(capability), model);
+            // A level written by hand in the generation settings is folded onto
+            // one the host can save, so the settings screen never offers a level
+            // its own save would reject.
+            capability.reasoning_efforts =
+                crate::model::model_settings::canonical_efforts(&capability.reasoning_efforts);
+            // A default that folding removed falls back to "model default".
+            if capability.default_effort.as_deref().is_some_and(|default| {
+                !capability
+                    .reasoning_efforts
+                    .iter()
+                    .any(|own| own == default)
+            }) {
+                capability.default_effort = None;
+            }
+            if capability.image_probe.as_ref().is_some_and(|probe| {
+                provider.api_type != "openai-completions"
+                    || probe["route_fingerprint"]
+                        != crate::media::visual_probe::route_fingerprint(&provider.url, model)
+            }) {
+                capability.image_input = crate::media::visual_artifacts::ImageCapability::Unknown;
+            }
+            if capability.image_input == crate::media::visual_artifacts::ImageCapability::Unknown
+                && capability.image_probe.is_none()
+                && provider.api_type == "openai-completions"
+                && preset_native_image_input(provider, model)
+            {
+                capability.image_input = crate::media::visual_artifacts::ImageCapability::Supported;
+            }
+            if capability.image_input == crate::media::visual_artifacts::ImageCapability::Supported
+                && (provider.api_type != "openai-completions"
+                    || (!super::settings_api::verified_image_support(capability, &provider.url, model)
+                        && !preset_native_image_input(provider, model)))
+            {
+                capability.image_input = crate::media::visual_artifacts::ImageCapability::Unknown;
+            }
+        }
+    }
+    Ok(config)
+}
+
+pub(super) fn disk_revision(config_path: &Path) -> anyhow::Result<String> {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for path in [
+        config_path.to_path_buf(),
+        credentials_path(config_path),
+        generation_settings_path(config_path),
+    ] {
+        match std::fs::read(path) {
+            Ok(bytes) => bytes.hash(&mut hasher),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0u8.hash(&mut hasher),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(format!("{:016x}", hasher.finish()))
+}
+
+pub(super) fn web_provider_route(config: &AiProxyConfig) -> anyhow::Result<(&str, &ProviderConfig)> {
+    let id = config.web_search_provider.as_deref()
+        .context("WEB_NOT_CONFIGURED: choose a DeepSeek credential in Settings (设置) > 专用模型 > 联网搜索 > 搜索凭据")?;
+    let provider = config.providers.get(id)
+        .context("WEB_NOT_CONFIGURED: the selected web search provider no longer exists")?;
+    let url = reqwest::Url::parse(&provider.url)?;
+    anyhow::ensure!(url.scheme() == "https" && url.host_str() == Some("api.deepseek.com")
+        && url.port_or_known_default() == Some(443) && url.username().is_empty() && url.password().is_none(),
+        "WEB_PROVIDER_UNSUPPORTED: web search currently requires an official DeepSeek provider");
+    Ok((id, provider))
+}
+
+pub(super) fn web_provider(config: &AiProxyConfig) -> anyhow::Result<(&str, &ProviderConfig)> {
+    let (id, provider) = web_provider_route(config)?;
+    anyhow::ensure!(!provider.api_key.is_empty(), "WEB_NOT_CONFIGURED: add an API key to the selected DeepSeek provider");
+    Ok((id, provider))
+}
+
+/// Resolve credentials inside the host. No key is accepted in tool arguments or results.
+pub(crate) fn web_search_credentials(config_path: &Path) -> anyhow::Result<(String, String)> {
+    let config = load_config(config_path)
+        .map_err(|_| anyhow::anyhow!("WEB_CONFIGURATION_ERROR: cannot load the saved provider settings"))?;
+    let (id, provider) = web_provider(&config)?;
+    Ok((id.to_owned(), provider.api_key.clone()))
+}
+
+pub(super) fn settings_view(config: &AiProxyConfig, revision: String) -> Value {
+    let mut providers: Vec<_> = config
+        .providers
+        .iter()
+        .map(|(id, provider)| {
+            let model_costs: serde_json::Map<String, Value> = provider
+                .model_metadata
+                .iter()
+                .filter_map(|(model_id, metadata)| {
+                    let cost: crate::model::model_settings::ModelCost =
+                        serde_json::from_value(metadata.get("cost")?.clone()).ok()?;
+                    Some((model_id.clone(), serde_json::to_value(cost).ok()?))
+                })
+                .collect();
+            json!({
+                "id": id, "url": provider.url, "api_type": provider.api_type,
+                "prefix_system_messages":provider.extra.get("prefixSystemMessages").and_then(Value::as_bool).unwrap_or(false),
+                "display_name": provider.extra.get("displayName").and_then(Value::as_str),
+                "api_key_env": provider.api_key_ref,
+                "models": provider.model_map.keys().collect::<Vec<_>>(), "has_api_key": !provider.api_key.is_empty(),
+                "model_capabilities": config.model_capabilities.get(id).cloned().unwrap_or_default(),
+                "model_costs": Value::Object(model_costs),
+            })
+        })
+        .collect();
+    providers.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+    json!({
+        "revision": revision,
+        "bash_path": config.bash_path,
+        "pwsh_path": config.pwsh_path,
+        "shell_environment": crate::tools::shell_environment::cached_description(if cfg!(windows) { config.pwsh_path.as_deref() } else { config.bash_path.as_deref() }),
+        "providers": providers,
+        "orchestrator_provider": config.orchestrator_provider,
+        "orchestrator_model": config.orchestrator_model,
+        "reasoning_effort": config.reasoning_effort,
+        "fast_mode": config.fast_mode,
+                "visual_tool":config.visual_tool,"image_generation":config.image_generation,"delegate_agent":config.delegate_agent,
+        "plugin_models":config.plugin_models,"plugin_generation":config.plugin_generation,
+        "web_search_provider":config.web_search_provider,
+        "model_presets": crate::model::model_presets::presets_view(),
+    })
+}
+
+pub(super) fn pricing_write_lock() -> &'static std::sync::Mutex<()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+}
+
+/// Sanitized read-only inventory of configured providers, models, and saved pricing metadata
+/// (never exposes API keys or credential references).
+pub(crate) fn list_provider_pricing(
+    config_path: &Path,
+    provider_filter: Option<&str>,
+) -> anyhow::Result<Value> {
+    let config = load_config(config_path)?;
+    let filter = provider_filter.map(str::trim).filter(|s| !s.is_empty());
+    let mut providers = Vec::new();
+    for (id, provider) in &config.providers {
+        if let Some(f) = filter
+            && !id.eq_ignore_ascii_case(f)
+            && !provider
+                .extra
+                .get("displayName")
+                .and_then(Value::as_str)
+                .is_some_and(|dn| dn.eq_ignore_ascii_case(f))
+        {
+            continue;
+        }
+        let mut model_ids: Vec<&String> = provider.model_map.keys().collect();
+        model_ids.sort();
+        let mut configured_count = 0usize;
+        let models: Vec<Value> = model_ids
+            .into_iter()
+            .map(|mid| {
+                let cost = provider
+                    .model_metadata
+                    .get(mid)
+                    .and_then(|m| m.get("cost"))
+                    .and_then(|c| {
+                        serde_json::from_value::<crate::model::model_settings::ModelCost>(c.clone())
+                            .ok()
+                    })
+                    .and_then(|c| serde_json::to_value(c).ok());
+                if cost.is_some() {
+                    configured_count += 1;
+                }
+                json!({
+                    "id": mid,
+                    "configured": cost.is_some(),
+                    "cost": cost,
+                })
+            })
+            .collect();
+        providers.push(json!({
+            "id": id,
+            "display_name": provider.extra.get("displayName").and_then(Value::as_str).unwrap_or(id),
+            "url": provider.url,
+            "api_type": provider.api_type,
+            "configured_count": configured_count,
+            "total_models": models.len(),
+            "models": models,
+        }));
+    }
+    providers.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+    Ok(json!({
+        "orchestrator_provider": config.orchestrator_provider,
+        "orchestrator_model": config.orchestrator_model,
+        "providers": providers,
+    }))
+}
+
+/// Atomically persist validated per-model `cost` entries onto an existing provider in `config_path`,
+/// returning the reloaded `AiProxyConfig` (for immediate hot-reload) and a structured summary.
+pub(crate) fn update_provider_pricing(
+    config_path: &Path,
+    provider_id: &str,
+    updates: &[(String, Option<crate::model::model_settings::ModelCost>)],
+) -> anyhow::Result<(AiProxyConfig, Value)> {
+    let _guard = pricing_write_lock()
+        .lock()
+        .map_err(|_| anyhow::anyhow!("pricing write lock poisoned"))?;
+    let mut patch = read_yaml(config_path, json!([]))?;
+    anyhow::ensure!(
+        patch.is_array(),
+        "provider settings file must be a YAML sequence"
+    );
+    let mut llm_cfg = plugin_config(&patch, "llm-pi-ai")
+        .cloned()
+        .unwrap_or_else(|| json!({"providers": {}}));
+    let providers_map = llm_cfg
+        .get_mut("providers")
+        .and_then(Value::as_object_mut)
+        .ok_or_else(|| anyhow::anyhow!("no providers configured in settings yet"))?;
+
+    let matched_provider_id = if providers_map.contains_key(provider_id) {
+        provider_id.to_owned()
+    } else {
+        providers_map
+            .iter()
+            .find(|(k, v)| {
+                k.eq_ignore_ascii_case(provider_id)
+                    || v.get("displayName")
+                        .and_then(Value::as_str)
+                        .is_some_and(|dn| dn.eq_ignore_ascii_case(provider_id))
+            })
+            .map(|(k, _)| k.clone())
+            .ok_or_else(|| {
+                let mut valid: Vec<&str> = providers_map.keys().map(String::as_str).collect();
+                valid.sort();
+                anyhow::anyhow!(
+                    "provider '{}' not found; configured providers: [{}]",
+                    provider_id,
+                    valid.join(", ")
+                )
+            })?
+    };
+
+    let provider_entry = providers_map
+        .get_mut(&matched_provider_id)
+        .and_then(Value::as_object_mut)
+        .ok_or_else(|| anyhow::anyhow!("provider '{}' entry is not an object", matched_provider_id))?;
+    let models_arr = provider_entry
+        .get_mut("models")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "provider '{}' has no registered models; add models in Settings first",
+                matched_provider_id
+            )
+        })?;
+
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let mut updated_models = Vec::new();
+    let mut removed_models = Vec::new();
+
+    for (raw_model_id, cost_opt) in updates {
+        let model_id = raw_model_id.trim();
+        anyhow::ensure!(!model_id.is_empty(), "model_id must not be empty");
+        let target_idx = models_arr
+            .iter()
+            .position(|m| m.get("id").and_then(Value::as_str) == Some(model_id))
+            .or_else(|| {
+                models_arr.iter().position(|m| {
+                    m.get("id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| id.eq_ignore_ascii_case(model_id))
+                })
+            });
+        let Some(entry) = target_idx.and_then(|i| models_arr[i].as_object_mut()) else {
+            let valid: Vec<&str> = models_arr
+                .iter()
+                .filter_map(|m| m.get("id").and_then(Value::as_str))
+                .collect();
+            anyhow::bail!(
+                "model '{}' is not registered on provider '{}'; registered models: [{}]",
+                model_id,
+                matched_provider_id,
+                valid.join(", ")
+            );
+        };
+        let canonical_id = entry
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or(model_id)
+            .to_owned();
+        if let Some(mut cost) = cost_opt.clone() {
+            cost.validate()?;
+            if cost
+                .updated_at
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_none()
+            {
+                cost.updated_at = Some(today.clone());
+            }
+            if let Some(src) = cost.source.as_mut() {
+                *src = src.trim().to_owned();
+                if src.is_empty() {
+                    cost.source = None;
+                }
+            }
+            let cost_val = serde_json::to_value(&cost)?;
+            entry.insert("cost".into(), cost_val.clone());
+            updated_models.push(json!({
+                "model_id": canonical_id,
+                "cost": cost_val,
+            }));
+        } else {
+            entry.remove("cost");
+            removed_models.push(canonical_id);
+        }
+    }
+
+    set_plugin_config(&mut patch, "llm-pi-ai", llm_cfg)?;
+    if let Some(parent) = config_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    write_yaml_atomic(config_path, &patch)?;
+    let reloaded = load_config(config_path)?;
+    let summary = json!({
+        "ok": true,
+        "provider": matched_provider_id,
+        "updated": updated_models,
+        "removed": removed_models,
+        "applied_immediately": true,
+    });
+    Ok((reloaded, summary))
+}
+
+/// Explicit projection: never expose URLs, credentials or raw probe responses.
+pub(crate) fn catalog_view(config: &AiProxyConfig) -> Value {
+    catalog_with_external(config, external_models::registry().catalog_only())
+}
+
+pub(super) fn catalog_with_external(
+    config: &AiProxyConfig,
+    external: Option<&external_models::ExternalModelProvider>,
+) -> Value {
+    let Some(provider) = external else { return scoped_catalog_view(config) };
+    let id = provider.id("");
+    if config.providers.contains_key(&id) {
+        return scoped_catalog_view(config);
+    }
+    let mut catalog = config.clone();
+    catalog.insert_external(id.clone(), provider);
+    let mut view = scoped_catalog_view(&catalog);
+    // This entry is informational only; it is not a route for the host or plugins.
+    if let Some(models) = view["models"].as_array_mut() {
+        for model in models.iter_mut().filter(|model| model["provider"] == id) {
+            model["available_for_agent"] = json!(false);
+        }
+    }
+    view
+}
+
+pub(crate) fn scoped_catalog_view(config: &AiProxyConfig) -> Value {
+    let mut models = Vec::new();
+    for (provider, route) in &config.providers {
+        for id in route.model_map.keys() {
+            let cap = config
+                .model_capabilities
+                .get(provider)
+                .and_then(|m| m.get(id))
+                .cloned()
+                .unwrap_or_else(|| built_in_capabilities(id));
+            let metadata = route.model_metadata.get(id);
+            let probe = cap.image_probe.as_ref().filter(|p| {
+                route.api_type == "openai-completions"
+                    && p["route_fingerprint"]
+                        == crate::media::visual_probe::route_fingerprint(&route.url, id)
+            });
+            models.push(json!({
+                "provider":provider, "id":id,
+                "name":metadata.and_then(|m|m["name"].as_str()).unwrap_or(id),
+                "provider_name":route.extra.get("displayName").and_then(Value::as_str).unwrap_or(provider),
+                "enabled":true, "available_for_agent":agent_api(&route.api_type),
+                "api_type":route.api_type,
+                "context_window":effective_context_window(route, Some(&cap), id),
+                "max_output_tokens":effective_max_output_tokens(route, Some(&cap), id),
+                "capabilities":{
+                    "image_input":cap.image_input, "tool_calling":cap.tool_calling,
+                    "reasoning_efforts":cap.reasoning_efforts, "default_effort":cap.default_effort,
+                    "fast_mode":cap.fast_mode,
+                },
+                "verification":{
+                    "image_input":probe.and_then(|p|p["status"].as_str()).unwrap_or("unverified"),
+                    "checked_at":probe.and_then(|p|p["checked_at"].as_u64()),
+                },
+            }));
+        }
+    }
+    models.sort_by(|a, b| {
+        (a["provider"].as_str(), a["id"].as_str()).cmp(&(b["provider"].as_str(), b["id"].as_str()))
+    });
+    json!({"version":1,"models":models,"defaults":{
+        "agent":{"provider":config.orchestrator_provider,"model":config.orchestrator_model},
+        "visual_tool":config.visual_tool,"image_generation":config.image_generation,"delegate_agent":config.delegate_agent,"plugin_generation":config.plugin_generation,
+    }})
+}
+
+impl AiProxyConfig {
+    pub(crate) fn uses_external_provider(&self, id: &str) -> bool {
+        self.external_provider.as_deref() == Some(id)
+    }
+
+    fn insert_external(&mut self, id: String, provider: &external_models::ExternalModelProvider) {
+        // A host provider with the same ID is only shadowed in this clone.
+        self.model_capabilities.remove(&id);
+        self.providers.insert(id, ProviderConfig {
+            url: provider.url.clone(),
+            api_key: provider.api_key.clone(),
+            api_key_ref: None,
+            model_map: HashMap::from([(provider.model.clone(), provider.model.clone())]),
+            api_type: provider.protocol.clone(),
+            max_output_tokens: HashMap::new(),
+            model_metadata: HashMap::new(),
+            extra: HashMap::new(),
+        });
+    }
+}
+
+pub(crate) fn restricted_config(
+    config: &AiProxyConfig,
+    plugin: &str,
+) -> anyhow::Result<AiProxyConfig> {
+    restrict_with_external(config, plugin, external_models::registry())
+}
+
+pub(super) fn restrict_with_external(
+    config: &AiProxyConfig,
+    plugin: &str,
+    registry: &external_models::ExternalProviderRegistry,
+) -> anyhow::Result<AiProxyConfig> {
+    let mut config = config.clone();
+    if let Some(provider) = registry.for_plugin(plugin) {
+        let id = provider.id(plugin);
+        config.insert_external(id.clone(), &provider);
+        config.external_provider = Some(id.clone());
+        config.plugin_models.insert(plugin.to_owned(), vec![crate::model::model_catalog::ModelRef {
+            provider: id,
+            model: provider.model,
+        }]);
+    }
+    if let Some(policy) = config.plugin_generation.get(plugin) {
+        if let Some(effort) = &policy.reasoning_effort {
+            config.reasoning_effort = Some(effort.clone());
+        }
+        if let Some(effort) = &policy.visual_reasoning_effort {
+            config.visual_tool.reasoning_effort = Some(effort.clone());
+        }
+    }
+    let config = &config;
+    let Some(allowed) = config.plugin_models.get(plugin) else {
+        return Ok(config.clone());
+    };
+    let permits = |provider: &str, model: &str| {
+        allowed
+            .iter()
+            .any(|r| r.provider == provider && r.model == model)
+    };
+    let mut scoped = config.clone();
+    scoped.providers.retain(|id, p| {
+        p.model_map.retain(|model, _| permits(id, model));
+        !p.model_map.is_empty() && agent_api(&p.api_type)
+    });
+    let selected = config
+        .orchestrator_provider
+        .as_deref()
+        .zip(config.orchestrator_model.as_deref())
+        .filter(|(p, m)| {
+            scoped
+                .providers
+                .get(*p)
+                .is_some_and(|r| r.model_map.contains_key(*m))
+        })
+        .map(|(p, m)| crate::model::model_catalog::ModelRef {
+            provider: p.into(),
+            model: m.into(),
+        })
+        .or_else(|| {
+            allowed
+                .iter()
+                .find(|r| {
+                    scoped
+                        .providers
+                        .get(&r.provider)
+                        .is_some_and(|p| p.model_map.contains_key(&r.model))
+                })
+                .cloned()
+        })
+        .context("插件没有可用的授权模型，请在宿主设置中配置")?;
+    scoped.orchestrator_provider = Some(selected.provider.clone());
+    scoped.orchestrator_model = Some(selected.model.clone());
+    scoped.default_provider = Some(selected.provider.clone());
+    for role in [&mut scoped.visual_tool, &mut scoped.delegate_agent] {
+        if role.provider.is_some() || role.model.is_some() {
+            let p = role
+                .provider
+                .as_ref()
+                .or(config.orchestrator_provider.as_ref());
+            let m = role.model.as_ref().or(config.orchestrator_model.as_ref());
+            if p.zip(m).is_none_or(|(p, m)| {
+                !scoped
+                    .providers
+                    .get(p)
+                    .is_some_and(|r| r.model_map.contains_key(m))
+            }) {
+                *role = Default::default();
+            } else {
+                role.provider = p.cloned();
+                role.model = m.cloned();
+            }
+        }
+    }
+    let cap = scoped
+        .model_capabilities
+        .get(&selected.provider)
+        .and_then(|m| m.get(&selected.model));
+    scoped.reasoning_effort = config
+        .reasoning_effort
+        .clone()
+        .filter(|e| cap.is_some_and(|c| c.reasoning_efforts.contains(e)));
+    if let Some(effort) = config
+        .plugin_generation
+        .get(plugin)
+        .and_then(|p| p.visual_reasoning_effort.clone())
+    {
+        scoped.visual_tool.reasoning_effort = Some(effort);
+    }
+    scoped.fast_mode = config.fast_mode && cap.is_some_and(|c| c.fast_mode);
+    Ok(scoped)
+}
+
+pub(crate) fn plugin_catalog_view(config: &AiProxyConfig, plugin: &str) -> Value {
+    plugin_catalog_with_external(config, plugin, external_models::registry())
+}
+
+pub(super) fn plugin_catalog_with_external(
+    config: &AiProxyConfig,
+    plugin: &str,
+    registry: &external_models::ExternalProviderRegistry,
+) -> Value {
+    match restrict_with_external(config, plugin, registry) {
+        Ok(scoped) => scoped_catalog_view(&scoped),
+        Err(_) => json!({"version":1,"models":[],"defaults":{}}),
+    }
+}

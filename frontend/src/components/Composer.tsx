@@ -1,10 +1,11 @@
 import { randomId } from '../randomId.ts'
-import { clipboardHasFileUriList, extractClipboardFiles, isPasteShortcut, readFallbackClipboardFiles } from '../clipboardPaste.ts'
+import { useComposerPaste } from '../useComposerPaste.ts'
 import {AttachmentRail,useAttachmentDraft,type AttachmentSubmission} from './Attachments.tsx'
 import { PREFILL_EVENT, recentPrefill } from './RewindControl.tsx'
 import { draftFor, draftOf, keepDraft, type HeldDraft } from '../composerDraft.ts'
 import { composerHistory, historyDirection, isCompositionKey, stepHistoryDown, stepHistoryUp, type HistoryStep } from '../composerHistory.ts'
 import { ContextRing } from './ContextRing.tsx'
+import { SkillTags, SkillPicker, useEngineeringSkills } from './EngineeringSkills.tsx'
 import type { ContextUsage } from './contextUsage.ts'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
@@ -25,6 +26,7 @@ import { useAgentApi } from '../host/runtime.tsx'
 import { t } from '../i18n.ts'
 import type { SettingsTab } from '../useAgentWorkspace.ts'
 import { workspaceName } from './Sidebar.tsx'
+import { ReviewInbox, useReview } from './ReviewDesk.tsx'
 import local from './Composer.module.css'
 import codexCss from './CodexComposer.module.css'
 
@@ -167,6 +169,14 @@ export function Composer({
   const [browsing, setBrowsing] = useState<{ key: string; step: HistoryStep } | null>(null)
   const activeHistory = browsing?.key === draftKey ? browsing.step : undefined
   const draft = activeHistory?.text ?? savedDraft
+  const review = useReview()
+  useEffect(() => {
+    if (!review?.insert) return
+    setBrowsing(null)
+    setDraft([savedDraft, review.insert].filter(Boolean).join('\n\n'))
+    review.setInsert('')
+    inputRef.current?.focus()
+  }, [review?.insert])
   const historyCaret = useRef<{ key: string; position: number } | null>(null)
   useLayoutEffect(() => { setBrowsing(null) }, [draftKey])
   const recordSent = useCallback((text: string, from: string) => {
@@ -177,10 +187,11 @@ export function Composer({
   const fileInput=useRef<HTMLInputElement>(null)
   const uploadAbort=useRef<AbortController|null>(null)
   const requestId=useRef(randomId())
-  const [uploadLabel,setUploadLabel]=useState('')
+  const [upload,setUpload]=useState<import('./Attachments.tsx').UploadState>()
   const [dragActive, setDragActive] = useState(false)
-  const dragDepthRef = useRef(0)
-  useEffect(()=>{requestId.current=randomId()},[draft,attachments.items])
+  const skills = useEngineeringSkills(draftKey)
+  const skillKey = JSON.stringify([skills.selected, skills.disabled])
+  useEffect(()=>{requestId.current=randomId()},[draft,attachments.items,skillKey,draftKey])
   useEffect(()=>()=>uploadAbort.current?.abort(),[])
 
   const [submitting, setSubmitting] = useState(false)
@@ -200,6 +211,48 @@ export function Composer({
   const [menuIndex, setMenuIndex] = useState(0)
   const [dismissedKey, setDismissedKey] = useState('')
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  useEffect(() => {
+    const input = inputRef.current
+    const target = input?.closest('main[data-phase]') ?? input?.closest('[data-composer-card]')
+    if (!(target instanceof HTMLElement)) return
+    const enabled = !disabled && !running && !submitting
+    const reset = () => setDragActive(false)
+    const over = (event: DragEvent) => {
+      if (!event.dataTransfer?.types.includes('Files')) return
+      event.preventDefault()
+      event.dataTransfer.dropEffect = enabled ? 'copy' : 'none'
+      setDragActive(enabled)
+    }
+    const leave = (event: DragEvent) => {
+      if (!(event.relatedTarget instanceof Node && target.contains(event.relatedTarget))) reset()
+    }
+    const drop = (event: DragEvent) => {
+      reset()
+      if (!event.dataTransfer?.types.includes('Files')) return
+      event.preventDefault()
+      if (!enabled) return
+      const files = event.dataTransfer.files
+      if (files.length) {
+        attachments.add(files)
+        input?.focus({ preventScroll: true })
+      }
+    }
+    target.addEventListener('dragenter', over)
+    target.addEventListener('dragover', over)
+    target.addEventListener('dragleave', leave)
+    target.addEventListener('drop', drop)
+    window.addEventListener('dragend', reset)
+    window.addEventListener('blur', reset)
+    return () => {
+      target.removeEventListener('dragenter', over)
+      target.removeEventListener('dragover', over)
+      target.removeEventListener('dragleave', leave)
+      target.removeEventListener('drop', drop)
+      window.removeEventListener('dragend', reset)
+      window.removeEventListener('blur', reset)
+      reset()
+    }
+  }, [disabled, running, submitting, attachments.add])
 
   useEffect(() => {
     if (variant === 'hero' && !disabled) inputRef.current?.focus()
@@ -219,26 +272,39 @@ export function Composer({
     return () => window.removeEventListener(PREFILL_EVENT, prefill)
   }, [draftKey, variant])
   // While a turn runs, text can still go out: into the turn (interject) or after it (queue).
-  const [queued, setQueued] = useState<readonly string[]>([])
+  const [queue, setQueue] = useState<readonly { key: string; text: string; id: string; selected: readonly string[]; failed?: boolean }[]>([])
+  const queued = useMemo(() => queue.filter(item => item.key === draftKey), [queue, draftKey])
+  const queueText = (text: string) => {
+    setQueue(current => [...current, { key: draftKey, text, id: randomId(), selected: skills.selected }])
+    if (skills.selected.length) skills.choose([], draftKey)
+  }
   const midTurn = running && onInterject !== undefined
   const canSend = !disabled && !submitting && (midTurn
     ? draft.trim() !== '' && attachments.items.length === 0
     : !running && (draft.trim() !== '' || attachments.items.length>0))
   useEffect(() => {
-    if (running || disabled || submitting || queued.length === 0) return
-    const [next, ...rest] = queued
-    setQueued(rest)
-    void onSubmit(next!, permissionMode).then(sent => {
-      if (sent) recordSent(next!, draftKey)
-      else setQueued(current => [next!, ...current])
-    })
-  }, [running, disabled, submitting, queued, onSubmit, permissionMode, recordSent, draftKey])
+    if (running || disabled || submitting || queued.length === 0 || queued[0]?.failed) return
+    const next = queued[0]!
+    setSubmitting(true)
+    setQueue(current => current.filter(x => x !== next))
+    void onSubmit(next.text, permissionMode, {
+      files: [], signal: new AbortController().signal, requestId: next.id, onProgress: setUpload,
+      engineering: { selected: next.selected, disabled: skills.disabled },
+    }).then(sent => {
+      if (sent) recordSent(next.text, next.key)
+      else setQueue(current => [{ ...next, failed: true }, ...current])
+    }).finally(() => setSubmitting(false))
+  }, [running, disabled, submitting, queued, onSubmit, permissionMode, recordSent, skills.disabled])
   const token = useMemo(() => activeHistory === undefined ? activeToken(draft, caret) : null, [activeHistory, draft, caret])
   const tokenKey = token === null ? '' : `${token.kind}:${token.start}:${token.query}`
 
   useEffect(() => {
     api.commands().then(
-      (body) => { setCommands(body.commands) },
+      (body) => {
+        const catalog = body.engineering ?? []
+        skills.setCatalog(catalog)
+        setCommands([...body.commands, ...catalog.map(sk => ({name: sk.id, description: sk.title}))])
+      },
       () => {},
     )
   }, [api])
@@ -247,7 +313,8 @@ export function Composer({
     if (token?.kind !== '@') return
     const query = token.query
     const timer = window.setTimeout(() => {
-      api.files(query).then(
+      const pendingProject = draftKey.startsWith('new-chat:') ? draftKey.slice('new-chat:'.length) : undefined
+      api.files(query, pendingProject ? undefined : draftKey, pendingProject).then(
         (body) => { setFiles(body.files) },
         () => { setFiles([]) },
       )
@@ -267,7 +334,8 @@ export function Composer({
     if (token?.kind === '/') {
       const query = token.query.toLowerCase()
       return commands
-        .filter((command) => query === '' || command.name.toLowerCase().includes(query))
+        .filter(command => !skills.disabled.includes(command.name) &&
+          (query === '' || command.name.toLowerCase().includes(query) || command.description?.includes(query)))
         .slice(0, 20)
         .map((command) => ({
           id: command.name,
@@ -277,7 +345,7 @@ export function Composer({
         }))
     }
     return []
-  }, [token, files, commands])
+  }, [token, files, commands, skills.disabled])
   const menuOpen = token !== null && dismissedKey !== tokenKey && suggestions.length > 0
   const activeIndex = Math.min(menuIndex, Math.max(suggestions.length - 1, 0))
 
@@ -373,13 +441,13 @@ export function Composer({
     if (midTurn) {
       setBrowsing(null)
       setDraft('')
-      if (mode === 'queue') { setQueued(current => [...current, text]); return }
+      if (mode === 'queue' || skills.selected.length) { queueText(text); return }
       try {
         await onInterject!(text)
         recordSent(text, draftKey)
       } catch {
         // The turn ended (or the request failed) before delivery: send it next instead of losing it.
-        setQueued(current => [...current, text])
+        queueText(text)
       }
       return
     }
@@ -389,34 +457,25 @@ export function Composer({
     const sentFrom = draftKey
     try {
       const controller=new AbortController();uploadAbort.current=controller
-      if (await onSubmit(text, permissionMode, { files: attachments.items.map(x => x.file), signal: controller.signal, requestId: requestId.current, onProgress: setUploadLabel })) {
+      if (await onSubmit(text, permissionMode, {
+        files: attachments.items.map(x => x.file), signal: controller.signal,
+        requestId: requestId.current, onProgress: setUpload,
+        engineering: { selected: skills.selected, disabled: skills.disabled },
+      })) {
+        skills.choose([], sentFrom)
         recordSent(text, sentFrom)
         setDraft('', sentFrom)
         attachments.clear(sentFrom)
       }
     } finally {
-      setSubmitting(false);setUploadLabel('');uploadAbort.current=null
+      setSubmitting(false);setUpload(undefined);uploadAbort.current=null
     }
   }
 
-  const pasteEventSeen = useRef(false)
-  const fallbackPasteTimer = useRef<number | null>(null)
-  useEffect(() => () => {
-    if (fallbackPasteTimer.current !== null) window.clearTimeout(fallbackPasteTimer.current)
-  }, [])
+  const paste = useComposerPaste(draftKey, disabled || submitting, attachments.add, inputRef)
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (isPasteShortcut(event) && !disabled && !running && !submitting) {
-      pasteEventSeen.current = false
-      if (fallbackPasteTimer.current !== null) window.clearTimeout(fallbackPasteTimer.current)
-      fallbackPasteTimer.current = window.setTimeout(() => {
-        fallbackPasteTimer.current = null
-        if (pasteEventSeen.current) return
-        void readFallbackClipboardFiles().then(files => {
-          if (files.length) attachments.add(files)
-        })
-      }, 40)
-    }
+    paste.onShortcut(event)
     if (isCompositionKey(event.nativeEvent)) return
     if (menuOpen) {
       if (event.key === 'ArrowDown') {
@@ -475,11 +534,17 @@ export function Composer({
           style={{ cursor: onOpenSettings ? 'pointer' : undefined }}
           onClick={() => { onOpenSettings?.('models') }}
         >
-          {note}
+          {note === t('app.notReady') || note === '请先添加或选择项目' ? note : (
+            <details onClick={event => event.stopPropagation()}>
+              <summary>{note.startsWith('已用于当前对话') ? '当前对话可继续，默认设置未保存' : '操作未完成，请检查连接和设置'} · 诊断详情</summary>
+              {note}
+            </details>
+          )}
         </div>
       )}
 
       {/* Outer Composer Container */}
+      <ReviewInbox />
       <div className={codexCss.composerBox}>
         {/* DSH Workspace Row (Sits 12px above the card in hero mode) */}
         {variant === 'hero' && (
@@ -534,30 +599,7 @@ export function Composer({
         <div
           className={clsx(codexCss.card, dragActive && codexCss.cardDragActive)}
           data-composer-card
-          onDragEnter={event => {
-            if (!event.dataTransfer.types.includes('Files')) return
-            event.preventDefault()
-            dragDepthRef.current += 1
-            if (!disabled && !running && !submitting) setDragActive(true)
-          }}
-          onDragOver={event => {
-            if (!event.dataTransfer.types.includes('Files')) return
-            event.preventDefault()
-            event.dataTransfer.dropEffect = (!disabled && !running && !submitting) ? 'copy' : 'none'
-          }}
-          onDragLeave={event => {
-            if (!event.dataTransfer.types.includes('Files')) return
-            dragDepthRef.current = Math.max(0, dragDepthRef.current - 1)
-            if (dragDepthRef.current === 0) setDragActive(false)
-          }}
-          onDrop={event => {
-            event.preventDefault()
-            dragDepthRef.current = 0
-            setDragActive(false)
-            if (!disabled && !running && !submitting && event.dataTransfer.files?.length) {
-              attachments.add(event.dataTransfer.files)
-            }
-          }}
+          onClick={paste.onCardClick}
         >
           {dragActive && (
             <div className={codexCss.dropOverlay} aria-hidden="true">
@@ -567,21 +609,26 @@ export function Composer({
                   <polyline points="17 8 12 3 7 8" />
                   <line x1="12" y1="3" x2="12" y2="15" />
                 </svg>
-                <span>松开即可上传文件（支持图片、文档、表格、CAD图纸 .dwg/.dxf、代码等）</span>
+                <span>松开添加到当前对话，发送时上传</span>
               </div>
             </div>
           )}
-          <input ref={fileInput} type='file' multiple hidden aria-label='上传附件' onChange={event=>{if(event.target.files)attachments.add(event.target.files);event.target.value=''}}/>
+          <input ref={fileInput} type='file' multiple hidden aria-label='上传附件' onChange={paste.onPick}/>
           {queued.length > 0 && <div className={codexCss.queueList} aria-label="排队中的消息">
-            {queued.map((text, index) => <div key={index} className={codexCss.queueItem}>
-              <span className={codexCss.queueTag}>排队中</span>
-              <span className={codexCss.queueText} title={text}>{text}</span>
-              <button type="button" className={codexCss.queueRemove} aria-label="取消这条排队消息" onClick={() => setQueued(current => current.filter((_, i) => i !== index))}>✕</button>
+            {queued.map(item => <div key={item.id} className={codexCss.queueItem}>
+              {item.failed
+                ? <button type="button" className={codexCss.queueBtn} onClick={() => setQueue(current => current.map(x => x === item ? {...x, failed: false} : x))}>重试</button>
+                : <span className={codexCss.queueTag}>排队中</span>}
+              <span className={codexCss.queueText} title={item.text}>{item.text}</span>
+              <button type="button" className={codexCss.queueRemove} aria-label="取消这条排队消息" onClick={() => setQueue(current => current.filter(x => x !== item))}>✕</button>
             </div>)}
           </div>}
-          <AttachmentRail items={attachments.items} onRemove={attachments.remove} disabled={submitting}/>
+          <SkillTags skills={skills} busy={submitting || running}/>
+          <AttachmentRail items={attachments.items} onRemove={id => { attachments.remove(id); paste.focusInput() }} disabled={submitting} progress={upload}/>
+          {paste.notice && <div role="status">{paste.notice}</div>}
+          {running && attachments.items.length > 0 && <div role="status">附件已暂存，本轮结束后可发送。</div>}
           {attachments.error&&<div role='alert' style={{color:'#b42318',padding:'4px 12px'}}>{attachments.error}</div>}
-          {uploadLabel&&<div role='status' style={{padding:'4px 12px',fontSize:12}}>{uploadLabel}</div>}
+
           <div className={codexCss.inputWrap}>
             <textarea
               ref={inputRef}
@@ -589,25 +636,7 @@ export function Composer({
               rows={1}
               value={draft}
               disabled={disabled||submitting}
-              onPaste={event => {
-                pasteEventSeen.current = true
-                if (fallbackPasteTimer.current !== null) {
-                  window.clearTimeout(fallbackPasteTimer.current)
-                  fallbackPasteTimer.current = null
-                }
-                const files = extractClipboardFiles(event.clipboardData)
-                const plainText = event.clipboardData?.getData('text/plain') ?? ''
-                const hasUriFiles = clipboardHasFileUriList(event.clipboardData)
-                if (files.length && !running) {
-                  attachments.add(files)
-                  if (!plainText || hasUriFiles) event.preventDefault()
-                } else if (!files.length && (hasUriFiles || !plainText) && !running && !disabled && !submitting) {
-                  if (hasUriFiles) event.preventDefault()
-                  void readFallbackClipboardFiles().then(fallbackFiles => {
-                    if (fallbackFiles.length) attachments.add(fallbackFiles)
-                  })
-                }
-              }}
+              onPaste={paste.onPaste}
               placeholder={midTurn ? '补充或纠正方向，回车插话；也可以排队等这轮结束' : placeholder}
               aria-label={placeholder}
               onChange={(event) => {
@@ -631,7 +660,7 @@ export function Composer({
                   className={codexCss.uploadPlusBtn}
                   title="上传文件（支持图片、Word/PDF/Excel、CAD图纸 .dwg/.dxf 等，可拖拽或粘贴）"
                   aria-label="添加附件"
-                  disabled={disabled || running || submitting}
+                  disabled={disabled || submitting}
                   onClick={() => fileInput.current?.click()}
                 >
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinejoin="round" strokeWidth="2.2" strokeLinecap="round">
@@ -641,6 +670,7 @@ export function Composer({
                 </button>
               </Tooltip>
 
+              <SkillPicker key={draftKey} skills={skills} busy={submitting || running}/>
               {/* DSH Permission Badge with Codex styling (media_1791084397752.png & media_1791085181305.png) */}
               <button
                 ref={permTriggerRef}
@@ -727,7 +757,7 @@ export function Composer({
                   </button>
                 </Tooltip>
               </>}
-              {submitting ? <button type='button' aria-label='取消上传' className={codexCss.stopBtn} onClick={()=>uploadAbort.current?.abort()}>{STOP_ICON}</button> : running && onStop !== undefined ? (
+              {submitting ? <button type='button' disabled={upload?.phase === 'sending'} title={upload?.phase === 'sending' ? '发送中' : '取消上传'} aria-label={upload?.phase === 'sending' ? '发送中' : '取消上传'} className={codexCss.stopBtn} onClick={()=>uploadAbort.current?.abort()}>{STOP_ICON}</button> : running && onStop !== undefined ? (
                 <Tooltip label={t('input.stop')} side="top" delayMs={500}>
                   <button
                     type="button"

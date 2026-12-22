@@ -75,10 +75,10 @@ test('a file a chat cannot take is reported instead of vanishing', () => {
   assert.equal(alive.size, 0)
 })
 
-test('a full message drops its oldest picture and releases that preview', () => {
+test('a full message reports overflow and releases only the skipped previews', () => {
   forgetAttachments()
   const many = Array.from({ length: ATTACHMENT_LIMIT + 2 }, (_, index) => picture(String(index) + '.png'))
-  addAttachments('a', many)
+  assert.match(addAttachments('a', many), /超出的 2 个文件未添加/)
   assert.equal(attachmentsOf('a').length, ATTACHMENT_LIMIT)
   // The message keeps the twenty it took first; the two it could not take gave
   // their previews back instead of pinning them in memory.

@@ -38,6 +38,10 @@ function settled(result: unknown, stopped: boolean): boolean {
  * @returns the summary, or undefined when the row's generic argument summary fits.
  */
 export function summaryFor(name: string, args: Record<string, unknown>, result?: unknown, options?: { stopped?: boolean }): string | undefined {
+  if (name === 'read_skill') {
+    const output = result && typeof result === 'object' ? result as Record<string, unknown> : undefined
+    return text(output?.title) || text(args.name) || undefined
+  }
   switch (name) {
     case 'web__search': return text(args.query)
     case 'web__fetch': return `${args.cursor ? '续读 · ' : ''}${text(args.url)}`
