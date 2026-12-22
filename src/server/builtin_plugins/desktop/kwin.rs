@@ -59,6 +59,12 @@ pub(super) struct Snapshot {
     entries: Vec<Entry>,
     screen: Option<Rect>,
     hit: Option<String>,
+    #[serde(default, rename = "hitPid")]
+    hit_pid: Option<u32>,
+    #[serde(default, rename = "hitTitle")]
+    hit_title: Option<String>,
+    #[serde(default, rename = "hitClass")]
+    hit_class: Option<String>,
     cursor: Option<[i32; 2]>,
 }
 
@@ -140,14 +146,14 @@ const SCRIPT: &str = r#"
             }
         }
     }
-    var hit = null;
+    var hit = null, hitWin = null;
     var c = workspace.cursorPos;
     var stack = workspace.stackingOrder;
-    var atCursor = point && c && c.x === point[0] && c.y === point[1];
+    var atCursor = point && c && Math.abs(Math.round(c.x) - point[0]) <= 1 && Math.abs(Math.round(c.y) - point[1]) <= 1;
     if (atCursor && typeof workspace.windowAt === 'function') {
         try {
             var matches = workspace.windowAt(c, 1);
-            if (matches.length) hit = id(matches[0]);
+            if (matches.length) { hitWin = matches[0]; hit = id(hitWin); }
         } catch (e) {
             // No verified hit is safer than clicking through an overlay.
         }
@@ -156,8 +162,8 @@ const SCRIPT: &str = r#"
             var w = stack[i], g = rect(w.frameGeometry);
             // An unknown overlay must not be silently treated as the target.
             if (!g || w.minimized || point[0] < g.x || point[1] < g.y ||
-                point[0] >= g.x + g.width || point[1] >= g.y + g.height) continue;
-            if (visible(w) || !(w.normalWindow || w.dialog)) { hit = id(w); break; }
+                point[0] >= g.x + g.width || point[1] >= g.height + g.y) continue;
+            if (visible(w) || !(w.normalWindow || w.dialog)) { hitWin = w; hit = id(w); break; }
         }
     }
     var entries = [];
@@ -170,6 +176,9 @@ const SCRIPT: &str = r#"
     }
     callDBus(replyBus, replyPath, 'com.grow.agent.KWinReply', 'Report', JSON.stringify({
         entries:entries, screen:rect(workspace.virtualScreenGeometry), hit:hit,
+        hitPid: hitWin && hitWin.pid > 0 ? hitWin.pid : null,
+        hitTitle: hitWin ? String(hitWin.caption || '').slice(0, 240) : null,
+        hitClass: hitWin ? String(hitWin.resourceClass || hitWin.resourceName || '').slice(0, 240) : null,
         cursor:c ? [Math.round(c.x), Math.round(c.y)] : null
     }));
 })();
@@ -301,20 +310,54 @@ pub(super) async fn windows() -> Result<Vec<Window>> {
         .windows())
 }
 
+pub(super) async fn cursor_position() -> Result<Option<Point>> {
+    let snap = query(None, None, &CancellationToken::new()).await?;
+    Ok(snap.cursor.map(|[x, y]| Point { x, y }))
+}
+
 pub(super) async fn verify(
     window: &Window,
     point: Option<Point>,
     cursor: bool,
+    require_active: bool,
     cancel: &CancellationToken,
 ) -> Result<Snapshot> {
     let data = query(None, point, cancel).await?;
     unlocked(cancel).await?;
-    let live = guard::window(&data.windows(), Some(&window.window_id), true)?;
-    if live != *window
-        || point.is_some_and(|p| {
-            data.hit.as_deref() != window.window_id.strip_prefix("kwin-")
-                || (cursor && data.cursor != Some([p.x, p.y]))
-        })
+    let live = guard::window(&data.windows(), Some(&window.window_id), require_active)?;
+    let hit_matches = |p: Point| {
+        if cursor {
+            let Some([cx, cy]) = data.cursor else {
+                return false;
+            };
+            // Fractional HiDPI scaling (e.g. 1.25x) can round cursor coordinates by ±1 logical px.
+            if (cx - p.x).abs() > 1 || (cy - p.y).abs() > 1 {
+                return false;
+            }
+        }
+        if data.hit.as_deref() == window.window_id.strip_prefix("kwin-") {
+            return true;
+        }
+        // Allow same-PID non-sensitive popup menus/overlays belonging to the target app.
+        if let (Some(target_pid), Some(hit_pid)) = (window.pid, data.hit_pid)
+            && target_pid == hit_pid
+            && !guard::sensitive(
+                data.hit_title.as_deref().unwrap_or(""),
+                data.hit_class.as_deref().unwrap_or(""),
+            )
+        {
+            return true;
+        }
+        false
+    };
+    if live.pid != window.pid
+        || live.app_class != window.app_class
+        || live.x != window.x
+        || live.y != window.y
+        || live.width != window.width
+        || live.height != window.height
+        || (require_active && !live.active)
+        || point.is_some_and(|p| !hit_matches(p))
     {
         return Err(fault(
             "WINDOW_CHANGED",
@@ -370,10 +413,20 @@ pub(super) fn crop_png(bytes: &[u8], screen: Rect, window: Rect) -> Result<Vec<u
     reader.limits(limits);
     let image = reader.decode()?;
     let (x, y, width, height) = crop_rect(screen, window, image.width(), image.height())?;
+    let cropped = image.crop_imm(x, y, width, height);
+    // Normalize HiDPI physical captures back to logical window dimensions so ruler coordinates
+    // and pinned anchors match KWin / Portal logical coordinates 1:1 on 1.25x/1.5x/2x monitors.
+    let normalized = if width != window.width || height != window.height {
+        cropped.resize_exact(
+            window.width,
+            window.height,
+            image::imageops::FilterType::Triangle,
+        )
+    } else {
+        cropped
+    };
     let mut output = std::io::Cursor::new(Vec::new());
-    image
-        .crop_imm(x, y, width, height)
-        .write_to(&mut output, ImageFormat::Png)?;
+    normalized.write_to(&mut output, ImageFormat::Png)?;
     Ok(output.into_inner())
 }
 
@@ -486,7 +539,7 @@ mod tests {
                 x: w.x + (w.width / 2) as i32,
                 y: w.y + (w.height / 2) as i32,
             };
-            verify(w, None, false, &cancel).await?;
+            verify(w, None, false, true, &cancel).await?;
             let pointed = query(None, Some(p), &cancel)
                 .await
                 .context("KWin point query")?;
@@ -527,5 +580,15 @@ mod tests {
         );
         assert!(crop_rect(screen, Rect { x: -801, ..window }, 2400, 1200).is_err());
         assert!(crop_rect(screen, window, 2400, 1600).is_err());
+
+        // Verify crop_png normalizes 1.5x HiDPI physical capture back to logical window dimensions.
+        let img = image::RgbaImage::from_pixel(240, 120, image::Rgba([40, 120, 200, 255]));
+        let mut raw_png = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut raw_png, image::ImageFormat::Png).unwrap();
+        let logical_screen = Rect { x: 0, y: 0, width: 160, height: 80 };
+        let logical_win = Rect { x: 10, y: 10, width: 60, height: 30 };
+        let cropped = crop_png(raw_png.get_ref(), logical_screen, logical_win).unwrap();
+        let decoded = image::load_from_memory(&cropped).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (60, 30));
     }
 }

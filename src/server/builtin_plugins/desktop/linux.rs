@@ -38,10 +38,18 @@ fn display() -> Result<Display> {
         Err(unavailable())
     }
 }
+fn gnome_wayland() -> bool {
+    std::env::var_os("SWAYSOCK").is_none()
+        && std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|names| {
+            names
+                .split(':')
+                .any(|name| name.eq_ignore_ascii_case("GNOME") || name.eq_ignore_ascii_case("ubuntu"))
+        })
+}
 fn missing(tool: &str) -> anyhow::Error {
     fault(
         "DEPENDENCY_MISSING",
-        format!("Install {tool} and run Grow inside a supported local graphical session"),
+        format!("Install {tool} and run QuickAgent inside a supported local graphical session"),
     )
 }
 fn command(tool: &'static str) -> Command {
@@ -184,7 +192,13 @@ async fn x11_windows() -> Result<Vec<Window>> {
 }
 async fn sway_command(args: &[&str]) -> Result<String> {
     if std::env::var_os("SWAYSOCK").is_none() {
-        return Err(missing("Sway IPC (swaymsg) or an X11 session"));
+        if gnome_wayland() {
+            return Err(fault(
+                "DEPENDENCY_MISSING",
+                "GNOME Wayland restricts compositor window-list IPC; switch to Ubuntu on Xorg (X11) or KDE Plasma Wayland for full window control (fullscreen desktop.capture via gnome-screenshot is still supported)",
+            ));
+        }
+        return Err(missing("Sway IPC (swaymsg), KDE Plasma Wayland, or an X11 session"));
     }
     query("swaymsg", args).await
 }
@@ -441,6 +455,13 @@ impl DesktopBackend for Linux {
         self.portal.stop();
     }
 
+    async fn cursor_position(&self) -> Result<Option<Point>> {
+        if matches!(display()?, Display::Wayland) && kde_wayland() {
+            return kwin::cursor_position().await;
+        }
+        Ok(None)
+    }
+
     async fn windows(&self) -> Result<Vec<Window>> {
         match display()? {
             Display::X11 => {
@@ -471,11 +492,11 @@ impl DesktopBackend for Linux {
                 let Some(window) = window else {
                     return screenshot_to_file("spectacle", &["-b", "-n", "-f"], "-o").await;
                 };
-                // Screenshot is read-only: never focus a window as a side effect.
+                // Screenshot is read-only: verify visibility without requiring foreground focus.
                 let cancel = CancellationToken::new();
-                let before = kwin::verify(window, None, false, &cancel).await?;
+                let before = kwin::verify(window, None, false, false, &cancel).await?;
                 let pixels = screenshot_to_file("spectacle", &["-b", "-n", "-f"], "-o").await?;
-                let after = kwin::verify(window, None, false, &cancel).await?;
+                let after = kwin::verify(window, None, false, false, &cancel).await?;
                 let screen = kwin::same_screen(&before, &after)?;
                 let rect = kwin::Rect::from_window(window);
                 tokio::task::spawn_blocking(move || kwin::crop_png(&pixels, screen, rect)).await?
@@ -506,13 +527,21 @@ impl DesktopBackend for Linux {
     async fn clipboard_write(&self, text: &str, cancel: &CancellationToken) -> Result<()> {
         match display()? {
             Display::X11 => {
-                mutate(
-                    "xclip",
-                    &["-selection", "clipboard", "-in"],
-                    Some(text),
-                    cancel,
-                )
-                .await
+                // Prefer `xsel --clipboard --input` because `xclip` forks a selection owner
+                // process that can keep inherited pipes open and cause `wait()` to time out.
+                match mutate("xsel", &["--clipboard", "--input"], Some(text), cancel).await {
+                    Ok(()) => Ok(()),
+                    Err(err) if err.to_string().contains("DEPENDENCY_MISSING") => {
+                        mutate(
+                            "xclip",
+                            &["-selection", "clipboard", "-in"],
+                            Some(text),
+                            cancel,
+                        )
+                        .await
+                    }
+                    Err(err) => Err(err),
+                }
             }
             Display::Wayland => {
                 mutate(

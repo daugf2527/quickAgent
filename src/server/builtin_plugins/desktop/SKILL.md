@@ -1,6 +1,6 @@
 ---
 name: desktop
-description: Fast ruler-guided visual desktop capture, local anchor/landmark drift tracking, and procedural batch execution for local Windows or Linux applications.
+description: Fast ruler-guided visual desktop capture, local anchor/landmark drift tracking, and procedural batch execution for local Windows, Linux, or macOS applications.
 ---
 
 # Desktop Visual-Ruler & Procedural Control

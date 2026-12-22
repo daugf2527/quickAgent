@@ -419,7 +419,13 @@ fn desktop_blocks_sensitive_windows_dangerous_chords_and_untrusted_launch_target
         assert!(guard::keyboard(&json!({"keys":["Ctrl","Alt",format!("F{i}")]})).is_err());
     }
     assert!(guard::keyboard(&json!({"keys":["ctrl","s"]})).is_ok());
+    assert!(guard::keyboard(&json!({"keys":["ctrl","comma"]})).is_ok());
+    assert!(guard::keyboard(&json!({"keys":["ctrl","-"]})).is_ok());
+    assert!(guard::keyboard(&json!({"keys":["ctrl","="]})).is_ok());
     assert!(guard::keyboard(&json!({"text":"two\nlines"})).is_err());
+    assert!(guard::open_target("wechat").is_ok());
+    assert!(guard::open_target("code").is_ok());
+    assert!(guard::open_target("cloudmusic").is_ok());
     for target in [
         "javascript:alert(1)",
         "file:///tmp/app",

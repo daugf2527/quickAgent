@@ -29,6 +29,8 @@ mod kwin;
 mod linux;
 #[cfg(target_os = "linux")]
 mod portal;
+#[cfg(target_os = "macos")]
+mod macos;
 mod ruler;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -219,13 +221,13 @@ trait DesktopBackend: Send + Sync + 'static {
 fn unavailable() -> anyhow::Error {
     fault(
         "DEPENDENCY_MISSING",
-        "Requires a supported local Linux or Windows desktop session and its helper tools",
+        "Requires a supported local Linux, Windows, or macOS desktop session and its helper tools",
     )
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
 struct Unsupported;
-#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
 impl DesktopBackend for Unsupported {}
 
 #[derive(Clone)]
@@ -1000,14 +1002,17 @@ impl<B: DesktopBackend> Desktop<B> {
                             }
                             let prev_clip = self.backend.clipboard_read().await.ok();
                             self.backend.clipboard_write(text, cancel).await?;
-                            tokio::time::sleep(Duration::from_millis(20)).await;
+                            tokio::time::sleep(Duration::from_millis(30)).await;
                             let chord = Keyboard::Key {
-                                modifiers: vec!["ctrl"],
+                                modifiers: vec![if cfg!(target_os = "macos") { "meta" } else { "ctrl" }],
                                 key: "v".into(),
                             };
                             self.backend.keyboard(&live, &chord, cancel).await?;
                             if let Some(prev) = prev_clip {
-                                tokio::time::sleep(Duration::from_millis(45)).await;
+                                tokio::select! { biased;
+                                    _ = cancel.cancelled() => return Err(fault("CANCELLED", "desktop task cancelled")),
+                                    _ = tokio::time::sleep(Duration::from_millis(180)) => {}
+                                }
                                 let _ = self.backend.clipboard_write(&prev, cancel).await;
                             }
                             Ok(json!({"step": idx, "op": op, "ok": true, "paste": true, "chars": text.chars().count()}))
@@ -1269,6 +1274,8 @@ pub(super) fn package() -> Result<Package> {
     return with_backend(linux::Linux::default());
     #[cfg(target_os = "windows")]
     return with_backend(windows::Windows);
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    #[cfg(target_os = "macos")]
+    return with_backend(macos::MacOS);
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     return with_backend(Unsupported);
 }

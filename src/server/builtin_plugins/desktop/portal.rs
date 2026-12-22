@@ -697,6 +697,13 @@ fn key(name: &str) -> Result<i32> {
         "Page_Up" => 0xff55,
         "Page_Down" => 0xff56,
         "space" => 0x20,
+        "minus" => 0x2d,
+        "equal" => 0x3d,
+        "comma" => 0x2c,
+        "period" => 0x2e,
+        "slash" => 0x2f,
+        "bracketleft" => 0x5b,
+        "bracketright" => 0x5d,
         n if n.len() == 1 && n.as_bytes()[0].is_ascii_alphanumeric() => i32::from(n.as_bytes()[0]),
         n => n
             .strip_prefix('F')
@@ -734,7 +741,7 @@ impl Portal {
         let result = async {
             for keys in chords {
                 guard::cancelled(cancel)?;
-                kwin::verify(window, None, false, cancel).await?;
+                kwin::verify(window, None, false, true, cancel).await?;
                 for code in keys {
                     tx.send(Event::Key(code, true), cancel).await?;
                 }
@@ -765,7 +772,7 @@ impl Portal {
             if matches!(action, Pointer::Move) {
                 return Ok(());
             }
-            kwin::verify(window, Some(point), true, cancel).await?;
+            kwin::verify(window, Some(point), true, true, cancel).await?;
             match action {
                 Pointer::Move => {}
                 Pointer::Click(button) => {
@@ -774,7 +781,7 @@ impl Portal {
                 Pointer::DoubleClick => {
                     click(&mut tx, LEFT, cancel).await?;
                     tokio::time::sleep(Duration::from_millis(40)).await;
-                    kwin::verify(window, Some(point), true, cancel).await?;
+                    kwin::verify(window, Some(point), true, true, cancel).await?;
                     click(&mut tx, LEFT, cancel).await?;
                 }
                 Pointer::Scroll(delta) => {
@@ -782,8 +789,8 @@ impl Portal {
                     tx.send(Event::Scroll(steps), cancel).await?;
                 }
                 Pointer::Drag(end) => {
-                    kwin::verify(window, Some(end), false, cancel).await?;
-                    kwin::verify(window, Some(point), true, cancel).await?;
+                    kwin::verify(window, Some(end), false, true, cancel).await?;
+                    kwin::verify(window, Some(point), true, true, cancel).await?;
                     tx.send(Event::Button(LEFT, true), cancel).await?;
                     for i in 1..=4 {
                         let blend = |a: i32, b: i32| {
@@ -800,7 +807,7 @@ impl Portal {
                         )
                         .await?;
                     }
-                    kwin::verify(window, Some(end), true, cancel).await?;
+                    kwin::verify(window, Some(end), true, true, cancel).await?;
                     tx.release_one(Event::Button(LEFT, false)).await?;
                 }
             }
@@ -836,7 +843,7 @@ async fn move_pointer(
     cancel: &CancellationToken,
 ) -> Result<()> {
     let (x, y) = tx.session.stream.region.local(point)?;
-    kwin::verify(window, Some(point), false, cancel).await?;
+    kwin::verify(window, Some(point), false, true, cancel).await?;
     tx.send(Event::Move(x, y), cancel).await
 }
 

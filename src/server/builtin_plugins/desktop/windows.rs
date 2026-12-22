@@ -27,7 +27,10 @@ use windows_sys::Win32::{
             OpenClipboard, SetClipboardData,
         },
         Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
-        Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW},
+        Threading::{
+            AttachThreadInput, GetCurrentThreadId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+            QueryFullProcessImageNameW,
+        },
     },
     UI::{
         HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
@@ -37,17 +40,18 @@ use windows_sys::Win32::{
             MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
             MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK,
             MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DELETE,
-            VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_PRIOR,
+            VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_OEM_2,
+            VK_OEM_4, VK_OEM_6, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS, VK_PRIOR,
             VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
         },
         Shell::ShellExecuteW,
         WindowsAndMessaging::{
-            BringWindowToTop, EnumWindows, GA_ROOT, GWL_EXSTYLE, GetAncestor, GetClassNameW,
-            GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowLongW, GetWindowRect,
-            GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
-            IsWindowVisible, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-            SM_YVIRTUALSCREEN, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow,
-            WS_EX_TOOLWINDOW, WindowFromPoint,
+            ASFW_ANY, AllowSetForegroundWindow, BringWindowToTop, EnumWindows, GA_ROOT,
+            GWL_EXSTYLE, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow,
+            GetSystemMetrics, GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+            GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SM_CXVIRTUALSCREEN,
+            SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, SW_SHOWNORMAL,
+            SetForegroundWindow, ShowWindow, WS_EX_TOOLWINDOW, WindowFromPoint,
         },
     },
 };
@@ -277,7 +281,7 @@ fn verify_live_window(window: &Window, require_active: bool) -> Result<(HWND, Wi
     Ok((hwnd, live))
 }
 
-fn verify_point_hits_window(hwnd: HWND, point: Point) -> Result<()> {
+fn verify_point_hits_window(hwnd: HWND, expected_pid: Option<u32>, point: Point) -> Result<()> {
     // SAFETY: Read-only Win32 hit-test at screen coordinates.
     let hit = unsafe { WindowFromPoint(POINT { x: point.x, y: point.y }) };
     if hit.is_null() {
@@ -288,13 +292,33 @@ fn verify_point_hits_window(hwnd: HWND, point: Point) -> Result<()> {
     }
     // SAFETY: `GetAncestor` resolves child controls to their top-level owner window.
     let root = unsafe { GetAncestor(hit, GA_ROOT) };
-    if hit != hwnd && root != hwnd {
-        return Err(fault(
-            "WINDOW_CHANGED",
-            "pointer is obscured by another window or overlay",
-        ));
+    if hit == hwnd || root == hwnd {
+        return Ok(());
     }
-    Ok(())
+    // Allow top-level popups/menus/dropdowns owned by the SAME non-sensitive process
+    // (e.g., WeChat emoji picker, Electron context menus, browser dropdowns).
+    if let Some(pid) = expected_pid {
+        let mut root_pid: u32 = 0;
+        // SAFETY: Read-only PID query on `root`.
+        unsafe {
+            GetWindowThreadProcessId(root, &mut root_pid);
+        }
+        if root_pid == pid {
+            let title = window_title(root);
+            let class = window_app_class(root, Some(root_pid));
+            if guard::sensitive(&title, &class) {
+                return Err(fault(
+                    "SENSITIVE_WINDOW",
+                    "desktop operation refused for a protected window",
+                ));
+            }
+            return Ok(());
+        }
+    }
+    Err(fault(
+        "WINDOW_CHANGED",
+        "pointer is obscured by another window or overlay",
+    ))
 }
 
 struct ScreenDc(HDC);
@@ -507,6 +531,20 @@ fn capture_window_png(window: &Window) -> Result<Vec<u8>> {
     if let Some(png) = printed {
         return Ok(png);
     }
+    // PrintWindow failed or returned all-black (common on GPU/DirectComposition windows).
+    // Only fall back to screen BitBlt if the target window is actually visible on screen
+    // (not obscured by QuickAgent or another app), otherwise report clearly instead of
+    // returning pixels from the wrong window.
+    let center = Point {
+        x: live.x + (live.width / 2) as i32,
+        y: live.y + (live.height / 2) as i32,
+    };
+    if verify_point_hits_window(hwnd, live.pid, center).is_err() {
+        return Err(fault(
+            "WINDOW_UNAVAILABLE",
+            "hardware-accelerated window could not be captured offscreen while obscured by another window; focus it first",
+        ));
+    }
     capture_screen_rect_png(live.x, live.y, live.width, live.height)
 }
 
@@ -706,6 +744,13 @@ pub(super) fn map_virtual_key(key: &str) -> Option<(VIRTUAL_KEY, bool)> {
         "End" => Some((VK_END, true)),
         "Page_Up" => Some((VK_PRIOR, true)),
         "Page_Down" => Some((VK_NEXT, true)),
+        "minus" => Some((VK_OEM_MINUS, false)),
+        "equal" => Some((VK_OEM_PLUS, false)),
+        "comma" => Some((VK_OEM_COMMA, false)),
+        "period" => Some((VK_OEM_PERIOD, false)),
+        "slash" => Some((VK_OEM_2, false)),
+        "bracketleft" => Some((VK_OEM_4, false)),
+        "bracketright" => Some((VK_OEM_6, false)),
         "F1" => Some((VK_F1, false)),
         "F2" => Some((VK_F1 + 1, false)),
         "F3" => Some((VK_F1 + 2, false)),
@@ -874,8 +919,17 @@ fn map_windows_app(app: &str) -> Option<&'static str> {
         "msedge" => Some("msedge.exe"),
         "chrome" | "chromium.desktop" => Some("chrome.exe"),
         "firefox" | "firefox.desktop" => Some("firefox.exe"),
-        "explorer" => Some("explorer.exe"),
-        "wt" => Some("wt.exe"),
+        "explorer" | "finder" => Some("explorer.exe"),
+        "wt" | "terminal" => Some("wt.exe"),
+        "code" | "code.desktop" => Some("code"),
+        "wechat" | "weixin" | "wechat.desktop" | "com.tencent.wechat.desktop" => Some("WeChat.exe"),
+        "wps" | "wps-office-wps.desktop" => Some("wps.exe"),
+        "obsidian" | "obsidian.desktop" => Some("Obsidian.exe"),
+        "slack" => Some("slack.exe"),
+        "feishu" => Some("Feishu.exe"),
+        "dingtalk" => Some("DingTalkLauncher.exe"),
+        "cloudmusic" | "netease-cloud-music.desktop" => Some("cloudmusic.exe"),
+        "qqmusic" => Some("QQMusic.exe"),
         _ => None,
     }
 }
@@ -905,16 +959,31 @@ fn shell_execute_open(target: &str) -> Result<()> {
 
 const NOTIFY_SCRIPT: &str = r#"
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
-$icon = New-Object System.Windows.Forms.NotifyIcon
-$icon.Icon = [System.Drawing.SystemIcons]::Information
-$icon.BalloonTipTitle = $env:QA_DESKTOP_TITLE
-$icon.BalloonTipText = $env:QA_DESKTOP_BODY
-$icon.Visible = $true
-$icon.ShowBalloonTip(3000)
-Start-Sleep -Milliseconds 300
-$icon.Dispose()
+$title = $env:QA_DESKTOP_TITLE
+$body  = $env:QA_DESKTOP_BODY
+try {
+  [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+  [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
+  $escTitle = [System.Security.SecurityElement]::Escape($title)
+  $escBody  = [System.Security.SecurityElement]::Escape($body)
+  $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
+  $xml.LoadXml("<toast><visual><binding template='ToastGeneric'><text>$escTitle</text><text>$escBody</text></binding></visual></toast>")
+  $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
+  [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('QuickAgent').Show($toast)
+  exit 0
+} catch {
+  Add-Type -AssemblyName System.Windows.Forms
+  Add-Type -AssemblyName System.Drawing
+  $icon = New-Object System.Windows.Forms.NotifyIcon
+  $icon.Icon = [System.Drawing.SystemIcons]::Information
+  $icon.BalloonTipTitle = $title
+  $icon.BalloonTipText = $body
+  $icon.Visible = $true
+  $icon.ShowBalloonTip(3000)
+  Start-Sleep -Milliseconds 3500
+  $icon.Visible = $false
+  $icon.Dispose()
+}
 "#;
 
 impl DesktopBackend for Windows {
@@ -976,16 +1045,48 @@ impl DesktopBackend for Windows {
                 return Err(fault("WINDOW_CHANGED", "window identity changed"));
             }
             // SAFETY: Standard Win32 focus sequence for a verified top-level window.
+            // Uses `AttachThreadInput` fallback when Windows foreground lock blocks direct `SetForegroundWindow`.
             unsafe {
                 if IsIconic(hwnd) != 0 {
                     ShowWindow(hwnd, SW_RESTORE);
                 }
+                let _ = AllowSetForegroundWindow(ASFW_ANY);
                 BringWindowToTop(hwnd);
-                if SetForegroundWindow(hwnd) == 0 && GetForegroundWindow() != hwnd {
-                    return Err(fault(
-                        "DESKTOP_BACKEND_FAILED",
-                        "Windows refused SetForegroundWindow (target may be elevated or foreground-locked)",
-                    ));
+                let _ = SetForegroundWindow(hwnd);
+                if GetForegroundWindow() != hwnd {
+                    let fg = GetForegroundWindow();
+                    let cur_tid = GetCurrentThreadId();
+                    let fg_tid = if !fg.is_null() {
+                        GetWindowThreadProcessId(fg, std::ptr::null_mut())
+                    } else {
+                        0
+                    };
+                    let target_tid = GetWindowThreadProcessId(hwnd, std::ptr::null_mut());
+                    let attached_fg = fg_tid != 0 && fg_tid != cur_tid
+                        && AttachThreadInput(cur_tid, fg_tid, 1) != 0;
+                    let attached_target = target_tid != 0
+                        && target_tid != cur_tid
+                        && target_tid != fg_tid
+                        && AttachThreadInput(cur_tid, target_tid, 1) != 0;
+                    // A synthetic Alt key-up releases Windows foreground lock cleanly without side effects.
+                    let _ = send_inputs(&[vk_input(VK_MENU, false, true)]);
+                    BringWindowToTop(hwnd);
+                    let _ = SetForegroundWindow(hwnd);
+                    if attached_target {
+                        AttachThreadInput(cur_tid, target_tid, 0);
+                    }
+                    if attached_fg {
+                        AttachThreadInput(cur_tid, fg_tid, 0);
+                    }
+                    if GetForegroundWindow() != hwnd {
+                        std::thread::sleep(Duration::from_millis(30));
+                    }
+                    if GetForegroundWindow() != hwnd {
+                        return Err(fault(
+                            "DESKTOP_BACKEND_FAILED",
+                            "Windows refused SetForegroundWindow (target may be elevated or foreground-locked)",
+                        ));
+                    }
                 }
             }
             Ok(())
@@ -1001,7 +1102,7 @@ impl DesktopBackend for Windows {
                 ("QA_DESKTOP_TITLE", title.to_owned()),
                 ("QA_DESKTOP_BODY", body.to_owned()),
             ],
-            Duration::from_secs(6),
+            Duration::from_secs(10),
             4096,
         )
         .await?;
@@ -1049,9 +1150,9 @@ impl DesktopBackend for Windows {
                 Pointer::Drag(end) => Some(translate(end)?),
                 _ => None,
             };
-            verify_point_hits_window(hwnd, start)?;
+            verify_point_hits_window(hwnd, live.pid, start)?;
             if let Some(end) = drag_end {
-                verify_point_hits_window(hwnd, end)?;
+                verify_point_hits_window(hwnd, live.pid, end)?;
             }
             guard::cancelled(&cancel_clone)?;
             match action {
@@ -1077,7 +1178,7 @@ impl DesktopBackend for Windows {
                     ])?;
                     std::thread::sleep(Duration::from_millis(55));
                     guard::cancelled(&cancel_clone)?;
-                    verify_point_hits_window(hwnd, start)?;
+                    verify_point_hits_window(hwnd, live.pid, start)?;
                     send_inputs(&[
                         virtual_mouse_move(start),
                         mouse_flag_input(MOUSEEVENTF_LEFTDOWN, 0),
