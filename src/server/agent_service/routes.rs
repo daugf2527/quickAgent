@@ -116,9 +116,9 @@ pub(crate) async fn create_draft_session(
         None => root.clone(),
     };
     if kind != "chat" && selected_workspace != root && !open_db(&root).and_then(|db|
-        Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM agent_projects WHERE path=?1)", [selected_workspace.to_string_lossy().as_ref()], |r| r.get::<_,bool>(0))?)
+        Ok::<_, anyhow::Error>(db.query_row("SELECT EXISTS(SELECT 1 FROM agent_projects WHERE path=?1)", [selected_workspace.to_string_lossy().as_ref()], |r| r.get::<_,bool>(0))?)
     ).unwrap_or(false) {
-        return (StatusCode::FORBIDDEN, Json(json!({"error":"请先添加项目"}))).into_response();
+        return (StatusCode::FORBIDDEN, json!({"error":"请先添加项目"}));
     }
     let model = state.default_model.clone();
     let provider_name = state.provider_name.clone();

@@ -178,6 +178,10 @@ pub(super) struct ProviderEdit {
     #[serde(default)]
     model_capabilities: Option<HashMap<String, ModelCapabilities>>,
     #[serde(default)]
+    preset_vendor: Option<String>,
+    #[serde(default)]
+    cost_multiplier: Option<f64>,
+    #[serde(default)]
     api_key: Option<String>,
     #[serde(default)]
     clear_api_key: bool,
@@ -426,6 +430,28 @@ pub(super) fn save_settings(
                 == draft.models.len(),
             "provider {id} has duplicate model IDs"
         );
+        let normalized_preset_vendor = match nonempty(draft.preset_vendor) {
+            None => None,
+            Some(v) if v.eq_ignore_ascii_case("custom") || v.eq_ignore_ascii_case("none") => {
+                Some("custom".to_owned())
+            }
+            Some(v) => {
+                let canonical = crate::model::model_presets::canonical_vendor_id(&v)
+                    .with_context(|| format!("provider {id} has unknown official vendor preset: {v}"))?;
+                Some(canonical.to_owned())
+            }
+        };
+        if let Some(mult) = draft.cost_multiplier {
+            anyhow::ensure!(
+                mult.is_finite() && mult > 0.0 && mult <= 100.0,
+                "provider {id} cost_multiplier must be between 0 and 100"
+            );
+        }
+        let effective_vendor_hint: Option<&'static str> = match normalized_preset_vendor.as_deref() {
+            Some("custom") => None,
+            Some(v) => crate::model::model_presets::canonical_vendor_id(v),
+            None => crate::model::model_presets::infer_vendor_id(&id, url.as_str(), &draft.models),
+        };
         let configured = draft.model_capabilities.unwrap_or_else(|| {
             config
                 .model_capabilities
@@ -607,6 +633,22 @@ pub(super) fn save_settings(
             }
             None => {
                 provider.extra.remove("displayName");
+            }
+        }
+        match normalized_preset_vendor {
+            Some(v) => {
+                provider.extra.insert("presetVendor".into(), json!(v));
+            }
+            None => {
+                provider.extra.remove("presetVendor");
+            }
+        }
+        match draft.cost_multiplier {
+            Some(mult) => {
+                provider.extra.insert("costMultiplier".into(), json!(mult));
+            }
+            None => {
+                provider.extra.remove("costMultiplier");
             }
         }
         providers.insert(id, provider);

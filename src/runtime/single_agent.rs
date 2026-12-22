@@ -283,7 +283,7 @@ impl AgentTurnRunner<'_> {
                                 "turn":s.turn, "step":step, "items":report.items, "questions":report.questions
                             }), false).await?;
                             w.context_doc.record_interjection(note, Some(markdown));
-                            context.save_window(&w).await?;
+                            context.save_window(&mut w).await?;
                             continue;
                         }
                         if !report.items.is_empty() || !report.questions.is_empty() {

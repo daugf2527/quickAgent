@@ -1614,7 +1614,7 @@ fn named_buffers_mount_read_slice_set_delete_persist_across_steps_and_serde() {
 #[test]
 fn vm_buffer_limit_and_live_memory_telemetry_are_enforced_and_reclaimed_on_drop() {
     let libs = libraries::Libraries::new();
-    let baseline = crate::total_live_vm_bytes();
+    let baseline = crate::runtime::agent_program::total_live_vm_bytes();
     {
         let mut run = Runtime::new_repl_with_scope(libs.clone(), BTreeMap::new()).unwrap();
         run.install_static_libraries(&libs).unwrap();
@@ -1623,11 +1623,11 @@ fn vm_buffer_limit_and_live_memory_telemetry_are_enforced_and_reclaimed_on_drop(
         run.mount_buffers(BTreeMap::from([("chunk".to_owned(), payload)]))
             .unwrap();
         assert!(
-            crate::total_live_vm_bytes() >= baseline + 2 * 1024 * 1024,
+            crate::runtime::agent_program::total_live_vm_bytes() >= baseline + 2 * 1024 * 1024,
             "live VM bytes should reflect mounted buffer"
         );
 
-        let too_large = "x".repeat(crate::runtime::MAX_NAMED_BUFFERS_BYTES + 1024);
+        let too_large = "x".repeat(crate::runtime::agent_program::runtime::MAX_NAMED_BUFFERS_BYTES + 1024);
         let err = run
             .mount_buffers(BTreeMap::from([("huge".to_owned(), too_large)]))
             .unwrap_err()
@@ -1640,7 +1640,7 @@ fn vm_buffer_limit_and_live_memory_telemetry_are_enforced_and_reclaimed_on_drop(
         run.compact_for_snapshot();
     }
     assert!(
-        crate::total_live_vm_bytes() <= baseline,
+        crate::runtime::agent_program::total_live_vm_bytes() <= baseline,
         "dropping Runtime must release its live VM memory lease"
     );
 }

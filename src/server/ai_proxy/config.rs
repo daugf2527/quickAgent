@@ -56,8 +56,91 @@ pub(super) struct ModelCapabilities {
     pub(super) image_probe: Option<Value>,
 }
 
-pub(super) fn built_in_capabilities(model: &str) -> ModelCapabilities {
-    if let Some(preset) = crate::model::model_presets::lookup_preset(model) {
+impl ProviderConfig {
+    pub(super) fn explicit_preset_vendor(&self) -> Option<&str> {
+        self.extra
+            .get("presetVendor")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    pub(super) fn preset_vendor(&self, provider_id: &str) -> Option<&'static str> {
+        match self.explicit_preset_vendor() {
+            Some(v) if v.eq_ignore_ascii_case("custom") || v.eq_ignore_ascii_case("none") => None,
+            Some(v) => crate::model::model_presets::canonical_vendor_id(v),
+            None => {
+                let models: Vec<String> = self.model_map.keys().cloned().collect();
+                crate::model::model_presets::infer_vendor_id(provider_id, &self.url, &models)
+            }
+        }
+    }
+
+    pub(super) fn cost_multiplier(&self) -> f64 {
+        self.extra
+            .get("costMultiplier")
+            .and_then(Value::as_f64)
+            .filter(|m| m.is_finite() && *m > 0.0 && *m <= 100.0)
+            .unwrap_or(1.0)
+    }
+
+    pub(super) fn resolve_official_preset(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+    ) -> Option<crate::model::model_presets::ResolvedPreset> {
+        let vendor_hint = self.preset_vendor(provider_id);
+        let upstream = self
+            .model_map
+            .get(model_id)
+            .map(String::as_str)
+            .unwrap_or(model_id);
+        crate::model::model_presets::lookup_preset_resolved(vendor_hint, upstream)
+            .or_else(|| crate::model::model_presets::lookup_preset_resolved(vendor_hint, model_id))
+    }
+
+    /// Resolve effective model cost: explicit per-model override in `providers.yml`
+    /// takes precedence; otherwise falls back to official vendor preset pricing
+    /// scaled by `cost_multiplier`.
+    pub(super) fn effective_model_cost(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+    ) -> Option<(crate::model::model_settings::ModelCost, &'static str)> {
+        if let Some(cost) = self
+            .model_metadata
+            .get(model_id)
+            .and_then(|m| m.get("cost"))
+            .and_then(|c| serde_json::from_value::<crate::model::model_settings::ModelCost>(c.clone()).ok())
+        {
+            return Some((cost, "custom"));
+        }
+        let resolved = self.resolve_official_preset(provider_id, model_id)?;
+        let mut cost = resolved.preset.cost.clone()?.scaled(self.cost_multiplier());
+        if cost.source.is_none() {
+            let vendor_name = crate::model::model_presets::vendor_preset(resolved.vendor_id)
+                .map(|v| v.name.as_str())
+                .unwrap_or(resolved.vendor_id);
+            let label = match resolved.match_kind {
+                crate::model::model_presets::PresetMatchKind::Exact => {
+                    format!("{vendor_name} 官方规格")
+                }
+                crate::model::model_presets::PresetMatchKind::FamilyInherited => {
+                    format!("{vendor_name} 官方同系列 ({})", resolved.matched_model_id)
+                }
+            };
+            cost.source = Some(label);
+        }
+        Some((cost, resolved.match_kind.as_source_tag()))
+    }
+}
+
+pub(super) fn built_in_capabilities_for_vendor(
+    vendor_hint: Option<&str>,
+    model: &str,
+) -> ModelCapabilities {
+    if let Some(resolved) = crate::model::model_presets::lookup_preset_resolved(vendor_hint, model) {
+        let preset = resolved.preset;
         ModelCapabilities {
             tool_calling: None,
             reasoning_efforts: preset.reasoning_efforts.clone(),
@@ -71,6 +154,10 @@ pub(super) fn built_in_capabilities(model: &str) -> ModelCapabilities {
     } else {
         ModelCapabilities::default()
     }
+}
+
+pub(super) fn built_in_capabilities(model: &str) -> ModelCapabilities {
+    built_in_capabilities_for_vendor(None, model)
 }
 
 pub(super) fn preset_native_image_input(provider: &ProviderConfig, id: &str) -> bool {
@@ -636,6 +723,7 @@ pub(crate) fn apply_token_plan_config(
     let route = crate::server::agent_service::AgentProviderRoute {
         responses: false,
         messages: false,
+        gemini: false,
         messages_capabilities: HashMap::new(),
         url: base_url.clone(),
         api_key: api_key.clone(),
@@ -1227,6 +1315,11 @@ pub(super) fn settings_view(config: &AiProxyConfig, revision: String) -> Value {
                 "models": provider.model_map.keys().collect::<Vec<_>>(), "has_api_key": !provider.api_key.is_empty(),
                 "model_capabilities": config.model_capabilities.get(id).cloned().unwrap_or_default(),
                 "model_costs": Value::Object(model_costs),
+                "model_spec_sources": Value::Object(model_spec_sources),
+                "preset_vendor": preset_vendor,
+                "official_base_url": official_base_url,
+                "is_relay": is_relay,
+                "cost_multiplier": cost_multiplier,
             })
         })
         .collect();
