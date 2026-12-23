@@ -1,6 +1,7 @@
 use super::{kg_auth_header, rag_auth_header, read_rag};
 use regex::Regex;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 static CLAUSE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[0-9]+(?:\.[0-9]+){2,}").unwrap());
@@ -25,6 +26,18 @@ pub async fn supplement(
     request: &serde_json::Map<String, Value>,
     output: &mut Value,
     exact_term: Option<&str>,
+) {
+    let mut skip_libs = BTreeSet::new();
+    supplement_with_skip(client, base, request, output, exact_term, &mut skip_libs).await;
+}
+
+pub async fn supplement_with_skip(
+    client: &reqwest::Client,
+    base: &str,
+    request: &serde_json::Map<String, Value>,
+    output: &mut Value,
+    exact_term: Option<&str>,
+    skip_libs: &mut BTreeSet<String>,
 ) {
     let Some(message) = request.get("message").and_then(Value::as_str) else {
         return;
@@ -145,6 +158,10 @@ pub async fn supplement(
     let mut edges = vec![];
     let mut ids = vec![];
     for lib in &libs {
+        let lib_name = lib.as_str().unwrap_or("");
+        if !lib_name.is_empty() && skip_libs.contains(lib_name) {
+            continue;
+        }
         let mut payload = json!({"library_name":lib,"purpose":"reference_lookup","direct_terms":[code],"max_chunks":request.get("max_chunks").cloned().unwrap_or(json!(8))});
         if by_title {
             payload["direct_terms"] = json!([]);
@@ -194,6 +211,15 @@ pub async fn supplement(
                 || &data["library_name"] != lib
             {
                 continue;
+            }
+            if matches!(
+                data["reason_code"].as_str(),
+                Some("EDITION_NOT_IN_LIBRARY" | "EDITION_UPCOMING_ONLY")
+            ) {
+                if !lib_name.is_empty() {
+                    skip_libs.insert(lib_name.to_owned());
+                }
+                break;
             }
             if let Some(id) = data["request_id"].as_str() {
                 ids.push(id.to_owned())
@@ -302,5 +328,69 @@ mod tests {
         );
         assert_eq!(query("GB50007-2011 封面").unwrap().1, "封面");
         assert!(query("GB 50007").is_none());
+    }
+
+    #[tokio::test]
+    async fn skip_libs_prunes_not_in_library_without_marking_error() {
+        use axum::{Json, Router, routing::post};
+        use std::sync::{Arc, Mutex};
+        let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = calls.clone();
+        let app = Router::new().route(
+            "/api/v1/kg/tools/query-graph",
+            post(move |Json(body): Json<Value>| {
+                let seen = seen.clone();
+                async move {
+                    let lib = body["library_name"].as_str().unwrap_or("").to_owned();
+                    seen.lock().unwrap().push(lib.clone());
+                    if lib == "B" || lib == "C" {
+                        return Json(json!({
+                            "purpose": "reference_lookup",
+                            "library_name": lib,
+                            "reason_code": "EDITION_NOT_IN_LIBRARY",
+                            "evidence_status": "not_in_library",
+                            "reference_edges": [],
+                            "block_auto_signoff": true
+                        }));
+                    }
+                    Json(json!({
+                        "purpose": "reference_lookup",
+                        "library_name": lib,
+                        "resolved_edition": "GB 123-2010",
+                        "reference_edges": [{
+                            "standard_code": "GB 123-2010",
+                            "relation": "source",
+                            "library_name": lib,
+                            "doc_id": "d1",
+                            "chunk_id": "c1",
+                            "text": "6.1.1 正文",
+                            "reference_only": true,
+                            "document_status": "active"
+                        }],
+                        "block_auto_signoff": true
+                    }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let req = json!({
+            "message": "GB 123-2010 测试",
+            "selected_libraries": ["B", "C", "A"]
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let mut skip = BTreeSet::new();
+        let mut out1 = json!({});
+        supplement_with_skip(&reqwest::Client::new(), &base, &req, &mut out1, Some("测试"), &mut skip).await;
+        assert!(out1["reference_error"].is_null());
+        assert_eq!(skip, BTreeSet::from(["B".to_owned(), "C".to_owned()]));
+        assert_eq!(out1["reference_edges"].as_array().unwrap().len(), 1);
+        let mut out2 = json!({});
+        supplement_with_skip(&reqwest::Client::new(), &base, &req, &mut out2, Some("测试2"), &mut skip).await;
+        server.abort();
+        assert_eq!(*calls.lock().unwrap(), vec!["B", "C", "A", "A"]);
     }
 }

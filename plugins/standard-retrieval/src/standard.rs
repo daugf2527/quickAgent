@@ -44,11 +44,12 @@ async fn read(
     term: &str,
     deadline: Instant,
     trace: &mut Vec<Value>,
+    skip_libs: &mut BTreeSet<String>,
 ) -> Result<Vec<Value>> {
     let mut data = json!({});
     let expired = timeout_at(
         deadline,
-        reference::supplement(client, base, scope, &mut data, Some(term)),
+        reference::supplement_with_skip(client, base, scope, &mut data, Some(term), skip_libs),
     )
     .await
     .is_err();
@@ -237,13 +238,14 @@ pub(super) async fn lookup(client: &reqwest::Client, base: &str, args: &Value) -
             )),
         );
     }
-    let mut rows = read(client, base, &scope, "", deadline, &mut trace).await?;
-    if rows.is_empty() {
+    let mut skip_libs = BTreeSet::new();
+    let mut rows = read(client, base, &scope, "", deadline, &mut trace, &mut skip_libs).await?;
+    if rows.is_empty() && skip_libs.len() < libs.len() {
         for term in terms.iter().chain(&aliases) {
-            if Instant::now() >= deadline {
+            if Instant::now() >= deadline || skip_libs.len() >= libs.len() {
                 break;
             }
-            rows = read(client, base, &scope, term, deadline, &mut trace).await?;
+            rows = read(client, base, &scope, term, deadline, &mut trace, &mut skip_libs).await?;
             if !rows.is_empty() {
                 break;
             }
@@ -413,7 +415,7 @@ pub(super) async fn lookup(client: &reqwest::Client, base: &str, args: &Value) -
                     continue;
                 }
                 scope.insert("message".into(), json!(format!("{edition} {term}")));
-                let extra = read(client, base, &scope, term, deadline, &mut trace).await?;
+                let extra = read(client, base, &scope, term, deadline, &mut trace, &mut skip_libs).await?;
                 targeted.extend(extra.into_iter().filter(&approved).take(depth));
             }
         }
