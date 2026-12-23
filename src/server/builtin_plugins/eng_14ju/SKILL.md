@@ -20,7 +20,23 @@ description: 整理工程资料和缺件、图纸与计算书核对、规范出�
    - 查阅标准原文及同库引用关系时，用 query_graph 和 purpose=reference_lookup，direct_terms 只传一个带年份的完整标准编号，aspect_keywords 可传一个原文关键词。读取 reference_edges，按 source 原文与 mentions 提及分列，附版本状态、库名、文件名、文档和片段编号。该入口不可用于现行签审。
    - 默认查询 `"红线安全库"`，支持 `"现行规范库"` / `"企业工法库"` / `"红线安全库"`。
    - 直接对接 `RAG_V2_BASE_URL` 的 KG 图谱接口（`/api/v1/kg/tools/{query-graph,search-subjects,subject-entries,search-chunks,find-classes}` 及 `/api/v1/kg/code/{search,class}`），支持单轮多跳图谱检索、红线主体台账查询与源码证据块核验。
-3. **解析 CAD 图纸（`十四局工程.解析CAD图纸` / 原生 `maiyulao-cad` MCP）**：
+
+### 检索与图谱通道选型与参数规范（基于 202 道真题全量实测校准）
+
+严禁死磕单一路径；按任务场景选首选通道，遇 `0` 命中、拦截或版次漂移立刻切换回退通道，严禁原样重复空查。**黄金并查原则**：凡问题含标准号或涉及现行效力/合规审查，默认并行调用台账检查（`check-batch` ~6~15ms，202 题实测与 `hybrid+rerank` 并查可将废止/换版题 `exp_any` 从 16.7% 拉到 88.9%）：
+
+| 任务场景 | 首选通道与关键参数 | 提示词 / 传参写法 | 回退通道（首选 `0` 命中或不足时） | 避坑红线 |
+|---|---|---|---|---|
+| **废止/替代/即将实施/旧书名/台账核验** | `读取Word文档` 内置 `standard_ledger`（`POST /api/v1/standards/check-batch`，中位 ~6~15ms） | 原样传全文或标准清单，勿手工删去书名号/年份 | `action="catalog"` 查库内新旧版次（~65~77ms），再补 `查公开资料` | `search` 遇**已废止版**默认返回 `0` 拦截，遇**即将实施版**返回 **`HTTP 422`（“当前未开放查阅”）**；**禁止**把空结果/422 当报错或“无此规范”，须改查台账并说明生效日期（未获准勿开 `allow_future_preview`） |
+| **已知完整版号 / 专家术语 / 定量计算查原文** | `检索知识库` `action="standard"` 或 `search`（快查用 `keyword` ~127ms 或 `hybrid` `enable_rerank=false` ~206ms，实测准确率与精排持平且快 10×~17×；排序存疑再开 `enable_rerank=true`） | 传带年份完整标准号；`standard` 用 `terms` 拆条号/短词、`aliases` 放同义术语 | `查询知识图谱` `action="query_graph"` + `purpose="reference_lookup"`（~72ms） | **禁止**把完整版号只丢给无 `purpose=reference_lookup` 的 `query_graph` 或 `search_chunks`（易漂移到同主题其他规范） |
+| **同库引用关系 / 出处溯源** | `查询知识图谱` `action="query_graph"`, `purpose="reference_lookup"`（~72ms） | `direct_terms` 只放 1 个带年份完整标准号，`aspect_keywords` 放 0~1 个短词，逐库查询 | `检索知识库` `action="search"`（`hybrid`, `enable_rerank=true`）—部分新入库或未被引用的文件在 `reference_edges` 中可能为 `0` | 必须按 `source`（原文）与 `mentions`（提及）分列；不得单独用于现行签审 |
+| **不确定简称/是否存在/有哪些版次/反幻觉核验** | `检索知识库` `action="catalog"`（~65~77ms）+ 台账检查（`check-batch`） | 只传 **2~4 字短词或纯数字/代号片段**，`year` 限版年 | `action="search"`（`hybrid`, `enable_rerank=true`） | `catalog` 仅做元数据子串匹配：**禁止**传拼接长句、**禁止**对无标准号的企业工法/正文条款用 `catalog`；**虚构标准号严禁用 `KG.search_chunks` 判存在**（实测会对假标准硬返回无关切片） |
+| **无编号的纯自然语言 / 危大缺陷 / 上位法覆盖** | `检索知识库` `action="search"`（`search_mode="hybrid"`, `enable_rerank=true`，中位 ~3.2s） | 保留“部位/工序 + 约束指标 + 场景”核心短语，显式传多库 `selected_libraries` | `vector` 无重排快召（~275~475ms）或单库 `KG.search_chunks`（召回强但耗时 ~3s 且需核实标准号） | **禁止**把主题长句塞进 `action="standard"`；此类题开精排显著优于无精排/纯关键词 |
+| **红线安全 / 企业管理制度自然语言查询** | `检索知识库` `action="search"`（`selected_libraries: ["红线安全库", "现行规范库"]`，`search_mode="hybrid"`, `enable_rerank=true`） | 用规范业务短语，优先同时包含红线库与现行规范库，避免单库漏检 | `查询知识图谱` `action="search_subjects"` → `subject_entries`（~350~550ms，适合查制度主体清单） | 安全/制度类**禁止仅用 `keyword` 或 `hybrid(enable_rerank=false)`**（实测易漏检）；**禁止**只查 `"红线安全库"` 去找现行规范库的标准号 |
+| **跨文档主体台账 / 设备与工法关联** | `查询知识图谱` `action="query_graph"`（不带 `reference_lookup`）或 `search_subjects` → `subject_entries` | `anchors` **必须是 1~3 个凝练短实体词**（设备/构件/制度名，勿塞长句片段！），`relation_mode="both"`，`aspect_keywords` 传 1~2 个短维度词，一次一库 | `action="search_chunks"`（仅限单库补漏召回，不用于判存在）或 `检索知识库` `action="search"` | 实测把整句乱切进 `anchors` 会致 `~21%` 的 `verified_chunks=0` 且耗时飙至 5~7s；**`施工图纸库` 无 KG 索引，勿调 `query_graph`**；非代码多步探索勿默认调 `find_classes`（~3.6~4.4s） |
+| **刚入库的新标准 / 增量同步窗口** | `检索知识库` `action="search"`（`hybrid`, `enable_rerank=true`）+ `action="catalog"` | 同“已知完整版号”规则，先确认 `standard_code` 与 `doc_id` | `查询知识图谱` `action="search_subjects"`（SQLite 精确/别名匹配兜底） | 新文档入库后若主题向量尚未增量刷新，语义图谱召回可能滞后，务必以 `检索知识库` 原文为准 |
+
+**批量查询与时延预算（202 题实测中位/P90）**：低时延精确通道优先（`check-batch` 6ms/15ms、`catalog` 77ms/81ms、`reference_lookup` 72ms/84ms、`keyword` 192ms/487ms、`vector`/`hybrid` 无重排 275~294ms/533~586ms）；涉及无编号自然语言、危大缺陷、上位法覆盖、红线安全或排序敏感的依据核查时再开 `enable_rerank=true`（3,193ms/3,793ms，避免同轮高并发堆满单卡重排队列）。3. **解析 CAD 图纸（`十四局工程.解析CAD图纸` / 原生 `maiyulao-cad` MCP）**：
    - 严禁直接把原始 DXF 组码当文本塞入上下文；统一按**三步标准读图范式**零套娃直连调用（底层直连纯 Rust 常驻 `maiyulao-cad mcp`）：
      1. **第一步（摸全局空间目录）**：调 `十四局工程.解析CAD图纸`（或 `cad_inspect`），获取轻量空间导航目录：`{"ok": true, "mode": "file"|"directory", "count": N, "drawings": [...]}`，内含 `bbox`、`frames`（图框坐标）、`sub_views`（子图簇与局部比例尺）、`title_block`、`design_notes`、`callout_clusters`、`tables`（超 80 行巨表默认预览前 40 行并附 `rows_total` 与 `table_bbox`）以及 `dims` 样本与 `dims_total`/`dims_truncated`、`texts_total`/`texts_truncated`（不含冗余 `full_text_preview` / `text_rows` / `entity_rows`）。
      2. **第二步（按需精确下钻）**：若看到 `dims_truncated: true` / `texts_truncated: true` 或巨表 `rows_truncated: true`，或者需要查某断面全部尺寸与绑定图层，直接针对目标 `sub_views[i].bbox` 或 `table_bbox` 调 `cad_query(file, bbox=..., types=["DIMENSION"|"TEXT"], offset=0, limit=200)` 游标翻页无损读取。

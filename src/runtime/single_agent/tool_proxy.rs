@@ -8,6 +8,48 @@ use crate::runtime::agent_program;
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 
+/// Forwards only backend-native category and date filters without injecting `_edition_scope`.
+/// Single-code `standards/resolve` locks caused deadlocks on multi-standard and out-of-library queries;
+/// rag-go enforces abolished/upcoming/historical gating natively.
+fn apply_edition_passthrough(tool_name: &str, policy: &Value, args: &mut Value) -> Result<(), &'static str> {
+    if let Some(categories) = policy.get("standard_categories") {
+        if !args.is_object()
+            || args["action"] == "outline"
+            || (matches!(tool_name, "查询知识图谱" | "rag_v2_kg_query")
+                && policy.get("mode").is_none())
+        {
+            return Err("请用检索知识库按原题标准类别检索原件");
+        }
+        args["standard_categories"] = categories.clone();
+    }
+    if let Some(day) = policy
+        .get("as_of_date")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+    {
+        let is_graph = matches!(tool_name, "查询知识图谱" | "rag_v2_kg_query");
+        let action = args.get("action").and_then(Value::as_str);
+        let accepts_date = is_graph
+            || action.is_none()
+            || action == Some("search")
+            || (action == Some("explore")
+                && matches!(
+                    args.get("engine").and_then(Value::as_str),
+                    None | Some("rag" | "image")
+                ));
+        if accepts_date
+            && args
+                .get("as_of_date")
+                .and_then(Value::as_str)
+                .is_none_or(|cur| cur.trim().is_empty())
+        {
+            args["as_of_date"] = json!(day);
+        }
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn proxy_rust_tool(
     s: &Session<'_>,
@@ -30,18 +72,13 @@ pub(super) async fn proxy_rust_tool(
     if tool_name == "edit_file" {
         normalize_edit_file_args(&mut args);
     }
-    let mut edition_binding = None;
+    let edition_binding: Option<Value> = None;
     if matches!(tool_name, "检索知识库" | "查询知识图谱" | "rag_v2_search" | "rag_v2_kg_query") {
         match super::edition_policy::from_turn(s, &args) {
             Ok(Some(policy)) => {
-                if let Some(categories) = policy.get("standard_categories") {
-                    if !args.is_object() || args["action"] == "outline" ||
-                        matches!(tool_name, "查询知识图谱" | "rag_v2_kg_query") && policy.get("mode").is_none() {
-                        return Ok((json!({"error":"请用检索知识库按原题标准类别检索原件","block_auto_signoff":true}),true));
-                    }
-                    args["standard_categories"] = categories.clone();
+                if let Err(msg) = apply_edition_passthrough(tool_name, &policy, &mut args) {
+                    return Ok((json!({"error": msg, "block_auto_signoff": true}), true));
                 }
-                if policy.get("mode").is_some(){ edition_binding = Some(policy); }
             }
             Ok(None) => {}
             Err(e) => return Ok((json!({"error": e.to_string(),"block_auto_signoff":true}),true)),
@@ -1089,5 +1126,37 @@ mod tests {
         );
         assert!(amb_failed, "{amb}");
         assert_eq!(amb["code"], "INVALID_CONTRACT_SELECTION");
+    }
+
+    #[test]
+    fn edition_passthrough_never_injects_scope_lock_and_forwards_date_safely() {
+        let policy = json!({
+            "mode": "EXACT",
+            "codes": ["GB 99888-2025"],
+            "as_of_date": "2026-12-23",
+            "standard_categories": ["national"]
+        });
+
+        let mut search_args = json!({"action": "search", "message": "查规范"});
+        super::apply_edition_passthrough("检索知识库", &policy, &mut search_args).unwrap();
+        assert!(search_args.get("_edition_scope").is_none());
+        assert_eq!(search_args["as_of_date"], "2026-12-23");
+        assert_eq!(search_args["standard_categories"], json!(["national"]));
+
+        let mut standard_args = json!({"action": "standard", "message": "GB 50204-2015"});
+        super::apply_edition_passthrough("检索知识库", &policy, &mut standard_args).unwrap();
+        assert!(standard_args.get("_edition_scope").is_none());
+        assert!(standard_args.get("as_of_date").is_none());
+        assert_eq!(standard_args["standard_categories"], json!(["national"]));
+
+        let mut catalog_args = json!({"action": "catalog", "message": "50204"});
+        super::apply_edition_passthrough("检索知识库", &policy, &mut catalog_args).unwrap();
+        assert!(catalog_args.get("_edition_scope").is_none());
+        assert!(catalog_args.get("as_of_date").is_none());
+
+        let mut kg_args = json!({"action": "query_graph", "anchors": ["锚杆"]});
+        super::apply_edition_passthrough("查询知识图谱", &policy, &mut kg_args).unwrap();
+        assert!(kg_args.get("_edition_scope").is_none());
+        assert_eq!(kg_args["as_of_date"], "2026-12-23");
     }
 }
