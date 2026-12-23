@@ -372,6 +372,9 @@ pub(super) async fn proxy_rust_tool(
         if let Some(data) = result.get_mut("data") {
             super::question_evidence::label_sources(data);
         }
+        if let Some(leads) = result.get_mut("leads") {
+            super::question_evidence::label_sources(leads);
+        }
     }
     // Preserve project evidence without injecting an unselected or disabled workflow.
     if !is_error && tool_name == "工程核查"

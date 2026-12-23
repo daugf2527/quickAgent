@@ -354,6 +354,23 @@ pub(super) fn assess(
             }
         }
     }
+    let intercepted = question_evidence::sanitize_unverified_citations(text, &checks);
+    if !intercepted.is_empty() {
+        tracing::warn!(
+            task = %s.task,
+            turn = s.turn,
+            count = intercepted.len(),
+            bad_ids = ?intercepted,
+            "Intercepted unverified chunk citations in final answer"
+        );
+        for item in &mut report.items {
+            if matches!(item.id, "construction-evidence" | "scheme-quality")
+                && item.status == "已完成"
+            {
+                item.status = "待核实";
+            }
+        }
+    }
     Ok(report)
 }
 

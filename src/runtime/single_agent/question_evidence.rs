@@ -194,15 +194,29 @@ fn token(chunk: &str) -> Option<&str> {
 }
 
 pub(super) fn label_sources(result: &mut Value) {
-    for key in ["reference_edges", "text_matches"] {
+    for key in [
+        "reference_edges",
+        "text_matches",
+        "verified_chunks",
+        "chunks",
+        "items",
+    ] {
         for row in result
             .get_mut(key)
             .and_then(Value::as_array_mut)
             .into_iter()
             .flatten()
         {
-            if let Some(short) = token(field(row, &["chunk_id"])) {
+            if let Some(short) = token(field(row, &["chunk_id", "chunkId"])) {
                 row["citation"] = json!(format!("【证据:{short}】"));
+            }
+            for (id_key, cit_key) in [
+                ("previous_chunk_id", "previous_citation"),
+                ("next_chunk_id", "next_citation"),
+            ] {
+                if let Some(short) = token(field(row, &[id_key])) {
+                    row[cit_key] = json!(format!("【证据:{short}】"));
+                }
             }
         }
     }
@@ -316,7 +330,7 @@ pub(super) fn expand_citations(answer: &mut String, checks: &[Value]) {
         })
         .into_owned();
     static DUP_CHUNK: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"〔(chunk-[a-f0-9]{32})〕[，,、\s]+(chunk-[a-f0-9]{32})").unwrap()
+        Regex::new(r"〔(chunk-[a-f0-9]{32})〕[，,、\s]*(chunk-[a-f0-9]{32})").unwrap()
     });
     if answer.contains("chunk-") {
         *answer = DUP_CHUNK
@@ -329,6 +343,47 @@ pub(super) fn expand_citations(answer: &mut String, checks: &[Value]) {
             })
             .into_owned();
     }
+}
+
+/// Strictly whitelist full hex `chunk-*` citations against receipts observed in this turn.
+/// Never fuzzy-match or guess replacements (avoids cross-citing the wrong clause).
+pub(super) fn sanitize_unverified_citations(answer: &mut String, checks: &[Value]) -> Vec<String> {
+    if !answer.contains("chunk-") {
+        return Vec::new();
+    }
+    static STRICT_CHUNK_HEX: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)chunk-[0-9a-f]{16,}").unwrap());
+    let mut allowed = BTreeSet::<String>::new();
+    for check in checks
+        .iter()
+        .filter(|c| c["success"] == true && c["lookup"] == true)
+    {
+        for e in check["evidence"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|e| e["kind"] == "source")
+        {
+            let id = field(e, &["chunk"]);
+            if !id.is_empty() {
+                allowed.insert(id.to_ascii_lowercase());
+            }
+        }
+    }
+    let mut intercepted = Vec::new();
+    let replaced = STRICT_CHUNK_HEX.replace_all(answer.as_str(), |c: &regex::Captures<'_>| {
+        let raw = &c[0];
+        if allowed.contains(&raw.to_ascii_lowercase()) {
+            raw.to_owned()
+        } else {
+            intercepted.push(raw.to_owned());
+            "[未核实引用已拦截]".to_owned()
+        }
+    });
+    if !intercepted.is_empty() {
+        *answer = replaced.into_owned();
+    }
+    intercepted
 }
 
 pub(super) fn capture(name: &str, args: &Value, result: &Value, check: &mut Value) {
@@ -1960,8 +2015,46 @@ mod tests {
     fn expand_citations_dedupes_adjacent_identical_chunk() {
         let id = "chunk-c73c8d3c80ec329462e8092444f6182a";
         let other = "chunk-0123456789abcdef0123456789abcdef";
-        let mut s = format!("（〔{id}〕，{id}）与（〔{id}〕，{other}）");
+        let mut s = format!("（〔{id}〕，{id}）与（〔{id}〕{id}）与（〔{id}〕，{other}）");
         expand_citations(&mut s, &[]);
-        assert_eq!(s, format!("（〔{id}〕）与（〔{id}〕，{other}）"));
+        assert_eq!(s, format!("（〔{id}〕）与（〔{id}〕）与（〔{id}〕，{other}）"));
+    }
+
+    #[test]
+    fn label_sources_covers_all_chunk_containers_and_neighbors() {
+        let c1 = "chunk-11111111222222223333333344444444";
+        let c2 = "chunk-aaaabbbbccccddddeeeeffff00001111";
+        let c3 = "chunk-99998888777766665555444433332222";
+        let mut res = json!({
+            "verified_chunks": [{"chunk_id": c1, "previous_chunk_id": c2, "next_chunk_id": c3}],
+            "chunks": [{"chunkId": c2}],
+            "items": [{"chunk_id": c3}]
+        });
+        label_sources(&mut res);
+        assert_eq!(res["verified_chunks"][0]["citation"], "【证据:11111111】");
+        assert_eq!(res["verified_chunks"][0]["previous_citation"], "【证据:aaaabbbb】");
+        assert_eq!(res["verified_chunks"][0]["next_citation"], "【证据:99998888】");
+        assert_eq!(res["chunks"][0]["citation"], "【证据:aaaabbbb】");
+        assert_eq!(res["items"][0]["citation"], "【证据:99998888】");
+    }
+
+    #[test]
+    fn sanitize_unverified_citations_whitelists_exact_ids_and_preserves_prose() {
+        let valid = "chunk-1c662f3e77427faeac6bafaa0ecc3dbd";
+        let typo = "chunk-1c662f3fe77427faeac6bafaa0ecc3db";
+        let fake = "chunk-deadbeef000011112222333344445555";
+        let checks = vec![json!({
+            "success": true,
+            "lookup": true,
+            "evidence": [{"kind": "source", "chunk": valid}]
+        })];
+        let mut ans = format!("字段 chunk-order 有效；真引用〔{valid}〕；抄歪〔{typo}〕；伪造 {fake}");
+        let bad = sanitize_unverified_citations(&mut ans, &checks);
+        assert_eq!(bad, vec![typo.to_owned(), fake.to_owned()]);
+        assert!(ans.contains("字段 chunk-order 有效"));
+        assert!(ans.contains(valid));
+        assert!(!ans.contains(typo));
+        assert!(!ans.contains(fake));
+        assert_eq!(ans.matches("[未核实引用已拦截]").count(), 2);
     }
 }
