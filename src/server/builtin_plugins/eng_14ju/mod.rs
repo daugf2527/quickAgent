@@ -2622,6 +2622,13 @@ async fn execute_rag_v2_kg_query(
             if let Some(sb) = subject_b {
                 payload.insert("subject_b".into(), json!(sb));
             }
+            if let Some(role) = args["role"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                payload.insert("role".into(), json!(role));
+            }
             if let Some(limit) = args["limit"].as_u64() {
                 payload.insert("limit".into(), json!(limit.clamp(1, 200)));
             }

@@ -133,8 +133,11 @@ pub(super) async fn lookup(client: &reqwest::Client, base: &str, args: &Value) -
     let message = args["message"].as_str().unwrap_or("").trim();
     let mut code = first(message);
     ensure!(
-        !message.is_empty()
-            && message.len() <= 1200
+        !message.is_empty(),
+        "action=standard 缺少必填的 message（请填写条款关键词或单个标准号，勿留空）"
+    );
+    ensure!(
+        message.len() <= 1200
             && EDITION.find_iter(message).count() <= 1
             && message.matches('《').count() <= 1,
         "每次仅查一个标准，请分开查各版"

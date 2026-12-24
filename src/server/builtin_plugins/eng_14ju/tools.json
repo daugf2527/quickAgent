@@ -15,7 +15,7 @@
   },
   {
     "name": "检索知识库",
-    "description": "面向中水十四局工程知识库（rag-go v2）执行检索、生命周期台账核验（check_ledger → POST /api/v1/standards/check-batch，6~15ms，含标准号/废止/换版/即将实施必并查）、图文检索与大纲查询。202 题实测选型：①含标准号/术语/计算题优先 search_mode=keyword 或 hybrid+enable_rerank=false（快 10~17×）；②无编号自然语言/危大缺陷/红线安全/上位法覆盖必须 hybrid+enable_rerank=true；③search 遇 HTTP 422 不是故障，是即将实施暂未开放查阅，改调 check_ledger/catalog 报生效日期；④catalog 只传 2~4 字短词或数字编号。action=standard/catalog/explore 省略 selected_libraries 时默认展开全部授权库；action=search 须显式指定 selected_libraries 或 doc_ids。",
+    "description": "面向中水十四局工程知识库（rag-go v2）执行检索、生命周期台账核验（check_ledger → POST /api/v1/standards/check-batch，6~15ms，含标准号/废止/换版/即将实施必并查）、图文检索与大纲查询。202 题实测选型：①含标准号/术语/计算题优先 search_mode=keyword 或 hybrid+enable_rerank=false（快 10~17×）；②无编号自然语言/危大缺陷/红线安全/上位法覆盖必须 hybrid+enable_rerank=true；③search 遇 HTTP 422 不是故障，是即将实施暂未开放查阅，改调 check_ledger/catalog 报生效日期；④catalog 只传 2~4 字短词或数字编号；⑤硬止损：check_ledger 返回 unmatched_codes 且 catalog 为 0 时，最多再补 1 次快搜即直接回答“未收录”，严禁连翻多库空查；⑥action=standard 必填非空 message（单个标准号或条款关键词）。action=standard/catalog/explore 省略 selected_libraries 时默认展开全部授权库；action=search 须显式指定 selected_libraries 或 doc_ids。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -158,7 +158,7 @@
   },
   {
     "name": "查询知识图谱",
-    "description": "查询 rag-go 知识图谱接口（/api/v1/kg/tools/{query-graph,search-subjects,subject-entries,search-chunks,find-classes,set-algebra} 与 /api/v1/kg/code/{search,class}）。202 题实测规范：①query_graph 的 anchors 只传 1~3 个干净短实体词（禁塞整句长句）；②跨主体/跨规范精确交集/差集/邻居排行用 action=set_algebra（SQLite localGraph 全量精确计算）；③判某标准是否存在仍首选 检索知识库(check_ledger/catalog)，search_chunks 遇不存在标准号会返回 explicit_codes_unmatched:true 且 0 片段；④施工图纸库无 KG 索引，勿调 query_graph；⑤find_classes(3.5~6s) 仅在需要编译 ES6 类/多库骨架时用，日常查关系优先 query_graph(~65ms)。默认“红线安全库”，支持“现行规范库”/“企业工法库”/“红线安全库”。",
+    "description": "查询 rag-go 知识图谱接口（/api/v1/kg/tools/{query-graph,search-subjects,subject-entries,search-chunks,find-classes,set-algebra} 与 /api/v1/kg/code/{search,class}）。202 题实测规范：①query_graph 的 anchors 只传 1~3 个干净短实体词（禁塞整句长句）；②跨主体/跨规范精确交集/差集/邻居排行用 action=set_algebra（每行带 roles 与 source_files；需排除其他规范提及的关联边时传 role='primary'；同一对主体勿重复调用）；③判某标准是否存在仍首选 检索知识库(check_ledger/catalog)，search_chunks 遇不存在标准号会返回 explicit_codes_unmatched:true 且 0 片段，确认双空即停勿反复换词；④施工图纸库无 KG 索引，勿调 query_graph；⑤find_classes(3.5~6s) 仅在需要编译 ES6 类/多库骨架时用，日常查关系优先 query_graph(~65ms)。默认“红线安全库”，支持“现行规范库”/“企业工法库”/“红线安全库”。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -230,7 +230,7 @@
         "role": {
           "type": "string",
           "enum": ["all", "primary", "related"],
-          "description": "action=subject_entries 的主体角色过滤。"
+          "description": "action=subject_entries 或 set_algebra 的主体角色过滤（set_algebra 传 primary 可仅统计本规范自身条款，避免混入其他规范提及的关联边）。"
         },
         "subjects": {
           "type": "array",
