@@ -178,7 +178,7 @@ fn cells(bytes: &[u8], with_formulas: bool) -> Result<eng::archive::Text> {
 pub(crate) fn inspect(root: &FsPath, a: Value) -> Result<Value> {
     let mode = string(&a, "mode")?;
     let skill = super::engineering_skills::CATALOG.iter()
-        .find(|skill| skill.mode == mode).context("未知工程核查任务")?.body;
+        .find(|skill| !skill.mode.is_empty() && skill.mode == mode).context("未知工程核查任务")?.body;
     let query = a["query"].as_str().unwrap_or("").trim();
     let mut result = if let Some(path) = a.get("path") {
         let path = path.as_str().context("需要相对路径")?;

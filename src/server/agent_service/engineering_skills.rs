@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 pub(crate) struct Skill {
     pub id: &'static str,
     pub mode: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub team: Option<&'static str>,
     pub title: &'static str,
     pub group: &'static str,
     pub description: &'static str,
@@ -18,6 +20,22 @@ macro_rules! skill {
         Skill {
             id: $id,
             mode: $mode,
+            team: None,
+            title: $title,
+            group: $group,
+            description: $desc,
+            triggers: $triggers,
+            body: include_str!(concat!("../builtin_plugins/eng_14ju/", $id, "/SKILL.md")),
+        }
+    };
+}
+
+macro_rules! team_skill {
+    ($id:literal,$team:literal,$title:literal,$group:literal,$desc:literal,$triggers:literal) => {
+        Skill {
+            id: $id,
+            mode: "",
+            team: Some($team),
             title: $title,
             group: $group,
             description: $desc,
@@ -131,6 +149,22 @@ pub(crate) static CATALOG: &[Skill] = &[
         "审查与报审",
         "核对报审目录、附件版次、签章与缺项，生成送审清单。",
         "报审资料 报审整理 报审清单 送审资料 报审材料 组卷报审"
+    ),
+    team_skill!(
+        "multi-expert-review",
+        "plan_review_panel",
+        "五席原装专家会审",
+        "审查与报审",
+        "召集五席原装专家并行盲审施工方案，过实时规范台账并默认交付意见书、带批注 Excel 与带批注 Word。",
+        "五席会审 五席原装专家会审 多专家会审 专家组会审 专家并审 会审团 协同审查"
+    ),
+    team_skill!(
+        "multi-agent-authoring",
+        "plan_authoring_team",
+        "施工方案协同编制",
+        "方案编制",
+        "多角色并行起草施工方案章节，同步执行红线预警与引用规范台账核验。",
+        "协同编制 并行编制 多角色编制 施工方案协同编制 团队写方案"
     ),
 ];
 
@@ -250,10 +284,17 @@ pub(crate) fn append_catalog(text: &mut String, turn_skills: &TurnSkills, task: 
 可选技能（ID、名称和用途）：
 "#);
     for sk in options {
-        text.push_str(&format!(
-            "- {} | {} | {}\n",
-            sk.id, sk.title, sk.description
-        ));
+        if let Some(team) = sk.team {
+            text.push_str(&format!(
+                "- {} | {} | {}（多 Agent 团队：{}）\n",
+                sk.id, sk.title, sk.description, team
+            ));
+        } else {
+            text.push_str(&format!(
+                "- {} | {} | {}\n",
+                sk.id, sk.title, sk.description
+            ));
+        }
     }
 }
 
@@ -277,14 +318,28 @@ pub(crate) fn append_instructions(text: &mut String, skills: &[&Skill], read_onl
     text.push_str(r#"
 工程计算先按原表标记分项单位和已折算项，核对公式与代入数值。kW 和 kVA 不可直接比较，混合口径不得整体再次除以功率因数。根据问题自行决定查询顺序和范围。先 libraries 获取可用库。书名、简称、企业或版本不明确时，用 catalog 在授权库按短书名、标准编号或企业代号查询，year 限版年，offset 翻页。唯一候选可加 cover:true 查封面，缺发布单位时不猜。按台账完整标准号用 standard 查单版，按子问自拟 terms、aliases。根据缺失条件、表注、相邻条款调整查询，已有证据够用即停止，未解决时换词或换引擎，禁止重复相同空查。explore 配合 engine 自选 rag 语义或关键词、graph 关联、code_kg 实体、lightrag 综合线索、image 文搜图或传 image_base64 图搜图。图谱路线一次一库，结果 leads 只作线索，必须回查原文。指定日期、项目、状态等筛选时使用 search 保留限制。reference_edges 仅供查阅，不得作为现行签审依据。按用户原题号分题，每题单独起行。工程核查、检索知识库、查询知识图谱和图纸工具传 question_ids 数组标明原题号，多题共用时列全，无编号单题的全部子问都传 [1]，不能把自拟序号当原题号。用户指定单版时仅按该版作答，台账标注已废止或被替代时简述状态，除非明确要求对比，不查、不引用替代版。正文条号和直接支持它的 citation 放在同一行，条文说明单列。已引用的片段不再另列尾注。保留“至少”等数量边界，区分下限与固定数量。逐题保留已读原件的页码、图号或表行，引用规范时在本题原样复制 citation 或完整 chunk_id。仅供查阅的原文须在对应题注明限制。后续查询为空不得覆盖已查到的证据，冲突时列依据并标待核。
 手选的每一项都是本轮任务。即使用户只说“解释一下”，也要先解释，再逐项交付。不得用其他技能替换。用户明确要求只查看选择、暂停、排除某项时尊重用户，不执行被排除的工作。
-纯标准查阅和按题设核对条文直接查库，无需项目盘点。涉及项目的任务先对各项分别调用 十四局工程.工程核查({mode:"对应模式"}) 查项目索引，可在同一次 run_js 内用不同变量。索引为空时用 io.list 核对授权项目目录，找不到须说清检索范围。不得仅凭附件推断项目缺件。图算核对要读取图纸和计算书原件。规范适用性审查要先确认授权库，再按标准号和条款检索知识库原文；仅列库、看目录或读方案引文不能算查证。
-最终答复按用户格式给出各项结果和证据位置。状态仅用“已完成”“待补资料”“待核实”“已跳过”。缺原件或条件时写明缺哪份、影响什么、下一步；无权限、查无依据或失败标待核实。仅在用户排除、暂停或仅询问选择时用已跳过并说明原因。读取技能说明不算完成。遵守用户另行指定的输出格式和权限。
 "#);
+    let has_single = skills.iter().any(|sk| sk.team.is_none());
+    let has_team = skills.iter().any(|sk| sk.team.is_some());
+    if has_single {
+        text.push_str("纯标准查阅和按题设核对条文直接查库，无需项目盘点。涉及项目的任务先对各项分别调用 十四局工程.工程核查({mode:\"对应模式\"}) 查项目索引，可在同一次 run_js 内用不同变量。索引为空时用 io.list 核对授权项目目录，找不到须说清检索范围。不得仅凭附件推断项目缺件。图算核对要读取图纸和计算书原件。规范适用性审查要先确认授权库，再按标准号和条款检索知识库原文；仅列库、看目录或读方案引文不能算查证。\n");
+    }
+    if has_team {
+        text.push_str("对多 Agent 团队技能，直接按下方说明调用 agents.spawn({ team: \"预设ID\", ... }) 执行，无需先调用 工程核查。严禁自行拼接或改写上游第三方技能文件。\n");
+    }
+    text.push_str("最终答复按用户格式给出各项结果和证据位置。状态仅用“已完成”“待补资料”“待核实”“已跳过”。缺原件或条件时写明缺哪份、影响什么、下一步；无权限、查无依据或失败标待核实。仅在用户排除、暂停或仅询问选择时用已跳过并说明原因。读取技能说明不算完成。遵守用户另行指定的输出格式和权限。\n");
     for sk in skills {
-        text.push_str(&format!(
-            "\n### {}（工程核查 mode 为 {}）\n{}\n",
-            sk.title, sk.mode, sk.body
-        ));
+        if let Some(team) = sk.team {
+            text.push_str(&format!(
+                "\n### {}（多 Agent 团队预设 `{}`）\n{}\n",
+                sk.title, team, sk.body
+            ));
+        } else {
+            text.push_str(&format!(
+                "\n### {}（工程核查 mode 为 {}）\n{}\n",
+                sk.title, sk.mode, sk.body
+            ));
+        }
     }
 }
 
@@ -304,9 +359,28 @@ mod tests {
             .unwrap()["inputSchema"]["properties"]["mode"]["enum"]
             .as_array()
             .unwrap();
-        assert_eq!(CATALOG.len(), modes.len());
-        for skill in CATALOG {
+        let teams: serde_json::Value = serde_json::from_str(include_str!(
+            "../builtin_plugins/eng_14ju/agent_teams.json"
+        ))
+        .unwrap();
+        let team_ids: Vec<&str> = teams["teams"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["id"].as_str())
+            .collect();
+        let single_skills: Vec<_> = CATALOG.iter().filter(|sk| sk.team.is_none()).collect();
+        let team_skills: Vec<_> = CATALOG.iter().filter(|sk| sk.team.is_some()).collect();
+        assert_eq!(single_skills.len(), modes.len());
+        assert!(!team_skills.is_empty());
+        for skill in single_skills {
             assert!(modes.iter().any(|m| m == skill.mode));
+        }
+        for skill in team_skills {
+            assert!(skill.mode.is_empty());
+            assert!(team_ids.contains(&skill.team.unwrap()));
+        }
+        for skill in CATALOG {
             assert!(skill.body.contains(&format!("name: {}\n", skill.id)));
             assert!(
                 resolve(skill.title, Some(&Selection::default()), true)
@@ -349,5 +423,15 @@ mod tests {
             sel.selected = vec![id.into()];
             assert!(resolve("x", Some(&sel), true).is_err());
         }
+        sel.selected = vec!["multi-expert-review".into(), "multi-agent-authoring".into()];
+        let team_chosen = resolve("帮我审", Some(&sel), true).unwrap();
+        assert_eq!(team_chosen.len(), 2);
+        let mut rendered = String::new();
+        append_instructions(&mut rendered, &team_chosen, false);
+        assert!(rendered.contains("多 Agent 团队预设 `plan_review_panel`"));
+        assert!(rendered.contains("多 Agent 团队预设 `plan_authoring_team`"));
+        assert!(!rendered.contains("工程核查 mode 为"));
+        assert!(!rendered.contains("先对各项分别调用 十四局工程.工程核查"));
+        assert!(rendered.contains("agents.spawn"));
     }
 }

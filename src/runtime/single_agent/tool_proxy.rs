@@ -443,7 +443,7 @@ pub(super) async fn proxy_rust_tool(
     // Preserve project evidence without injecting an unselected or disabled workflow.
     if !is_error && tool_name == "工程核查"
         && let Some(sk) = crate::server::agent_service::engineering_skills::CATALOG.iter()
-            .find(|sk| args_snapshot["mode"] == sk.mode)
+            .find(|sk| !sk.mode.is_empty() && args_snapshot["mode"] == sk.mode)
         && !s.state.engineering.allows(s.task, s.turn, sk.id)
         && let Some(object) = result.as_object_mut()
     {
@@ -662,7 +662,7 @@ fn engineering_catalog<'a>(s: &'a Session<'_>) -> impl Iterator<Item = &'static 
 }
 
 fn engineering_body(sk: &crate::server::agent_service::engineering_skills::Skill) -> Value {
-    json!({"name":sk.id,"skill":sk.id,"title":sk.title,"mode":sk.mode,"scope":"eng-14ju","description":sk.description,"content":sk.body})
+    json!({"name":sk.id,"skill":sk.id,"title":sk.title,"mode":sk.mode,"team":sk.team,"scope":"eng-14ju","description":sk.description,"content":sk.body})
 }
 
 fn handle_list_skills(s: &Session<'_>) -> (Value, bool) {

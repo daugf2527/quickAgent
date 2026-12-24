@@ -49,9 +49,25 @@ pub(super) fn signal(name: &str, args: &Value, result: &Value, failed: bool) -> 
         "查询知识图谱" | "rag_v2_kg_query" if args["purpose"] == "reference_lookup" => {
             "construction-evidence"
         }
+        "spawn_agents" => {
+            let team = args["team"].as_str().or_else(|| result["team"].as_str())?;
+            let sk = CATALOG.iter().find(|sk| sk.team == Some(team))?;
+            let completed = result["completed"].as_u64().unwrap_or(0);
+            let total = result["total"].as_u64().unwrap_or(0);
+            return Some(json!({
+                "id": sk.id,
+                "team": team,
+                "success": success && completed > 0,
+                "completed": completed,
+                "total": total,
+            }));
+        }
         "工程核查" => {
             inventory = result["archive"]["file_count"].as_u64().unwrap_or(0) > 0;
-            CATALOG.iter().find(|sk| sk.mode == args["mode"])?.id
+            CATALOG
+                .iter()
+                .find(|sk| !sk.mode.is_empty() && sk.mode == args["mode"])?
+                .id
         }
         "list_dir" | "更新资料索引" => {
             inventory = true;
@@ -598,6 +614,48 @@ mod tests {
                 &text.replace("###", "").replace("（已完成）", "")
             )
             .reminder()
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn team_skill_receipt_marks_done_only_when_agents_complete() {
+        let panel = CATALOG
+            .iter()
+            .find(|sk| sk.id == "multi-expert-review")
+            .unwrap();
+        let failed = signal(
+            "spawn_agents",
+            &json!({"team": "plan_review_panel"}),
+            &json!({"team": "plan_review_panel", "completed": 0, "total": 5}),
+            false,
+        )
+        .unwrap();
+        assert_eq!(failed["id"], "multi-expert-review");
+        assert_eq!(failed["success"], false);
+        assert_eq!(
+            evaluate(&[panel], &[failed], "### 五席原装专家会审（已完成）\n综合结论").items[0]
+                .status,
+            "待核实"
+        );
+        let ok = signal(
+            "spawn_agents",
+            &json!({"team": "plan_review_panel"}),
+            &json!({"team": "plan_review_panel", "completed": 5, "total": 5}),
+            false,
+        )
+        .unwrap();
+        assert_eq!(ok["success"], true);
+        let report = evaluate(&[panel], &[ok], "已交付五席会审意见书与带批注 Excel。");
+        assert_eq!(report.items[0].status, "已完成");
+        assert!(report.reminder().is_none());
+        assert!(
+            signal(
+                "spawn_agents",
+                &json!({"team": "unknown_team"}),
+                &json!({"completed": 1, "total": 1}),
+                false
+            )
             .is_none()
         );
     }
