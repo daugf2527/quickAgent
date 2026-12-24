@@ -245,11 +245,6 @@ fn resolve_track_changes_script() -> Result<PathBuf> {
         return Ok(path);
     }
     let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Ok(shield) = resolve_shield_script(None)
-        && let Some(parent) = shield.parent()
-    {
-        candidates.push(parent.join("docx_track_changes.py"));
-    }
     candidates.push(
         crate::resources::root()
             .join("src/server/builtin_plugins/eng_14ju/docx_track_changes.py"),
@@ -257,6 +252,11 @@ fn resolve_track_changes_script() -> Result<PathBuf> {
     candidates.push(PathBuf::from(
         "/home/sunsun/work/v2-landing/scripts/docx_track_changes.py",
     ));
+    if let Ok(shield) = resolve_shield_script(None)
+        && let Some(parent) = shield.parent()
+    {
+        candidates.push(parent.join("docx_track_changes.py"));
+    }
     for path in &candidates {
         if path.is_file() {
             return Ok(path.clone());
