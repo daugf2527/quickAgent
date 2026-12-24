@@ -1,0 +1,1370 @@
+[
+  {
+    "id": "a3_blank_1to75",
+    "title": "A3 通用空白母版",
+    "short_title": "A3 空白母版",
+    "paper": "A3",
+    "scale": "1:75",
+    "category": "通用母版",
+    "summary": "GB/T 14689 A3 横版双框 + 十四局标题栏 + 中国电建徽标，适合任意定制图套壳。",
+    "default_prompt": "基于 A3 通用母版绘制（请锁定图框、标题栏与徽标保护层）：",
+    "master_dxf": "workspace/cad_templates/14ju/a3_blank_1to75.dxf",
+    "spec_file": "workspace/cad_templates/14ju/a3_blank_1to75.spec.json",
+    "title_block_slots": [
+      {
+        "key": "project",
+        "label": "工程名称",
+        "index": 33,
+        "default": "<<工程名称>>"
+      },
+      {
+        "key": "subproject",
+        "label": "子项名称",
+        "index": 34,
+        "default": "<<子项名称>>"
+      },
+      {
+        "key": "contract",
+        "label": "合同编号",
+        "index": 35,
+        "default": "<<合同编号>>"
+      },
+      {
+        "key": "phase",
+        "label": "设计阶段",
+        "index": 36,
+        "default": "<<设计阶段>>"
+      },
+      {
+        "key": "title1",
+        "label": "图名第一行",
+        "index": 37,
+        "default": "<<图名第一行>>"
+      },
+      {
+        "key": "title2",
+        "label": "图名第二行",
+        "index": 38,
+        "default": "<<图名第二行>>"
+      },
+      {
+        "key": "scaleLabel",
+        "label": "比例",
+        "index": 39,
+        "default": "1:75"
+      },
+      {
+        "key": "date",
+        "label": "日期",
+        "index": 40,
+        "default": "<<日期>>"
+      },
+      {
+        "key": "drawingNo",
+        "label": "图号",
+        "index": 41,
+        "default": "<<图号>>"
+      },
+      {
+        "key": "drawer",
+        "label": "制图",
+        "index": 42,
+        "default": "CAD母版"
+      }
+    ],
+    "preview_url": "/agent/assets/cad-templates/14ju/a3_blank_1to75_preview.jpg",
+    "thumb_url": "/agent/assets/cad-templates/14ju/thumbs/a3_blank_1to75.jpg"
+  },
+  {
+    "id": "a2_blank_1to100",
+    "title": "A2 大图空白母版",
+    "short_title": "A2 大图母版",
+    "paper": "A2",
+    "scale": "1:100",
+    "category": "通用母版",
+    "summary": "GB/T 14689 A2 横版（594×420mm），适合地下厂房平面、纵剖面与施工总布置。",
+    "default_prompt": "基于 A2 大图母版绘制（请锁定图框、标题栏与徽标保护层）：",
+    "master_dxf": "workspace/cad_templates/14ju/a2_blank_1to100.dxf",
+    "spec_file": "workspace/cad_templates/14ju/a2_blank_1to100.spec.json",
+    "title_block_slots": [
+      {
+        "key": "project",
+        "label": "工程名称",
+        "index": 33,
+        "default": "<<工程名称>>"
+      },
+      {
+        "key": "subproject",
+        "label": "子项名称",
+        "index": 34,
+        "default": "<<子项名称>>"
+      },
+      {
+        "key": "contract",
+        "label": "合同编号",
+        "index": 35,
+        "default": "<<合同编号>>"
+      },
+      {
+        "key": "phase",
+        "label": "设计阶段",
+        "index": 36,
+        "default": "<<设计阶段>>"
+      },
+      {
+        "key": "title1",
+        "label": "图名第一行",
+        "index": 37,
+        "default": "<<大图主标题>>"
+      },
+      {
+        "key": "title2",
+        "label": "图名第二行",
+        "index": 38,
+        "default": "<<子图/剖面名>>"
+      },
+      {
+        "key": "scaleLabel",
+        "label": "比例",
+        "index": 39,
+        "default": "1:100"
+      },
+      {
+        "key": "date",
+        "label": "日期",
+        "index": 40,
+        "default": "<<日期>>"
+      },
+      {
+        "key": "drawingNo",
+        "label": "图号",
+        "index": 41,
+        "default": "<<图号>>"
+      },
+      {
+        "key": "drawer",
+        "label": "制图",
+        "index": 42,
+        "default": "CAD母版"
+      }
+    ],
+    "preview_url": "/agent/assets/cad-templates/14ju/a2_blank_1to100_preview.jpg",
+    "thumb_url": "/agent/assets/cad-templates/14ju/thumbs/a2_blank_1to100.jpg"
+  },
+  {
+    "id": "tunnel_arch_support",
+    "title": "圆拱直墙隧洞支护断面",
+    "short_title": "圆拱支护断面",
+    "paper": "A3",
+    "scale": "1:75",
+    "category": "开挖支护",
+    "summary": "净空+C25喷砼+径向锚杆+围岩+标高+BOQ表+图例+说明，几何面积由内核实算。",
+    "default_prompt": "套用「圆拱直墙隧洞支护断面」母版，绘制如下参数断面（净跨/直墙高/喷砼厚度/锚杆规格可按我说调整）：",
+    "master_dxf": "workspace/cad_templates/14ju/tunnel_arch_support.dxf",
+    "spec_file": "workspace/cad_templates/14ju/tunnel_arch_support.spec.json",
+    "title_block_slots": [
+      {
+        "key": "project",
+        "label": "工程名称",
+        "index": 33,
+        "default": "水利水电工程基线打样"
+      },
+      {
+        "key": "subproject",
+        "label": "子项名称",
+        "index": 34,
+        "default": "地下洞室开挖支护专项"
+      },
+      {
+        "key": "contract",
+        "label": "合同编号",
+        "index": 35,
+        "default": "14JU-TPL-03"
+      },
+      {
+        "key": "phase",
+        "label": "设计阶段",
+        "index": 36,
+        "default": "施工图(模板)"
+      },
+      {
+        "key": "title1",
+        "label": "图名第一行",
+        "index": 37,
+        "default": "施工支洞标准断面"
+      },
+      {
+        "key": "title2",
+        "label": "图名第二行",
+        "index": 38,
+        "default": "开挖支护设计图"
+      },
+      {
+        "key": "scaleLabel",
+        "label": "比例",
+        "index": 39,
+        "default": "1:75"
+      },
+      {
+        "key": "date",
+        "label": "日期",
+        "index": 40,
+        "default": "2026年12月23日"
+      },
+      {
+        "key": "drawingNo",
+        "label": "图号",
+        "index": 41,
+        "default": "SZ-01"
+      },
+      {
+        "key": "drawer",
+        "label": "制图",
+        "index": 42,
+        "default": "CAD母版"
+      }
+    ],
+    "preview_url": "/agent/assets/cad-templates/14ju/tunnel_arch_support_preview.jpg",
+    "thumb_url": "/agent/assets/cad-templates/14ju/thumbs/tunnel_arch_support.jpg"
+  },
+  {
+    "id": "tunnel_circular_lining",
+    "title": "圆形衬砌与开挖断面",
+    "short_title": "圆形衬砌断面",
+    "paper": "A3",
+    "scale": "1:75",
+    "category": "开挖支护",
+    "summary": "尾水/引水隧洞圆形双层断面：C30二衬环 + C25初喷环 + 排水盲沟 + 分层工程量表。",
+    "default_prompt": "套用「圆形衬砌与开挖断面」母版，绘制引水/尾水圆形衬砌断面（内径/衬砌厚/喷砼厚可按我说调整）：",
+    "master_dxf": "workspace/cad_templates/14ju/tunnel_circular_lining.dxf",
+    "spec_file": "workspace/cad_templates/14ju/tunnel_circular_lining.spec.json",
+    "title_block_slots": [
+      {
+        "key": "project",
+        "label": "工程名称",
+        "index": 33,
+        "default": "水利水电工程基线打样"
+      },
+      {
+        "key": "subproject",
+        "label": "子项名称",
+        "index": 34,
+        "default": "输水发电系统土建工程"
+      },
+      {
+        "key": "contract",
+        "label": "合同编号",
+        "index": 35,
+        "default": "14JU-TPL-04"
+      },
+      {
+        "key": "phase",
+        "label": "设计阶段",
+        "index": 36,
+        "default": "施工图(模板)"
+      },
+      {
+        "key": "title1",
+        "label": "图名第一行",
+        "index": 37,
+        "default": "尾水隧洞圆形断面"
+      },
+      {
+        "key": "title2",
+        "label": "图名第二行",
+        "index": 38,
+        "default": "开挖支护与二衬图"
+      },
+      {
+        "key": "scaleLabel",
+        "label": "比例",
+        "index": 39,
+        "default": "1:75"
+      },
+      {
+        "key": "date",
+        "label": "日期",
+        "index": 40,
+        "default": "2026年12月23日"
+      },
+      {
+        "key": "drawingNo",
+        "label": "图号",
+        "index": 41,
+        "default": "WS-02"
+      },
+      {
+        "key": "drawer",
+        "label": "制图",
+        "index": 42,
+        "default": "CAD母版"
+      }
+    ],
+    "preview_url": "/agent/assets/cad-templates/14ju/tunnel_circular_lining_preview.jpg",
+    "thumb_url": "/agent/assets/cad-templates/14ju/thumbs/tunnel_circular_lining.jpg"
+  },
+  {
+    "id": "cavern_bench_sequence",
+    "title": "地下厂房分层开挖支护示意",
+    "short_title": "厂房分层开挖",
+    "paper": "A2",
+    "scale": "1:200",
+    "category": "开挖支护",
+    "summary": "对齐十四局 11.1-10 真图语言：分层标高▽、预裂线、中槽拉槽/保护层分区与①②③④工序。",
+    "default_prompt": "套用「地下厂房分层开挖支护示意」A2 母版，绘制分层开挖程序与支护示意图（分层高程与工序按我说调整）：",
+    "master_dxf": "workspace/cad_templates/14ju/cavern_bench_sequence.dxf",
+    "spec_file": "workspace/cad_templates/14ju/cavern_bench_sequence.spec.json",
+    "title_block_slots": [
+      {
+        "key": "project",
+        "label": "工程名称",
+        "index": 33,
+        "default": "抽水蓄能电站二期工程"
+      },
+      {
+        "key": "subproject",
+        "label": "子项名称",
+        "index": 34,
+        "default": "地下厂房系统开挖施工"
+      },
+      {
+        "key": "contract",
+        "label": "合同编号",
+        "index": 35,
+        "default": "14JU-TPL-05"
+      },
+      {
+        "key": "phase",
+        "label": "设计阶段",
+        "index": 36,
+        "default": "施工图(模板)"
+      },
+      {
+        "key": "title1",
+        "label": "图名第一行",
+        "index": 37,
+        "default": "主厂房Ⅳ层开挖支护"
+      },
+      {
+        "key": "title2",
+        "label": "图名第二行",
+        "index": 38,
+        "default": "程序及方法示意图"
+      },
+      {
+        "key": "scaleLabel",
+        "label": "比例",
+        "index": 39,
+        "default": "1:200"
+      },
+      {
+        "key": "date",
+        "label": "日期",
+        "index": 40,
+        "default": "2026年12月23日"
+      },
+      {
+        "key": "drawingNo",
+        "label": "图号",
+        "index": 41,
+        "default": "CF-04"
+      },
+      {
+        "key": "drawer",
+        "label": "制图",
+        "index": 42,
+        "default": "CAD母版"
+      }
+    ],
+    "preview_url": "/agent/assets/cad-templates/14ju/cavern_bench_sequence_preview.jpg",
+    "thumb_url": "/agent/assets/cad-templates/14ju/thumbs/cavern_bench_sequence.jpg"
+  },
+  {
+    "id": "vertical_shaft_support",
+    "title": "竖井圆形断面开挖支护图",
+    "short_title": "竖井支护断面",
+    "paper": "A3",
+    "scale": "1:75",
+    "category": "开挖支护",
+    "summary": "通风/出线竖井水平断面：C25喷砼环 + 12根环向锚杆 + 通风管/爬梯占位 + 工程量表。",
+    "default_prompt": "套用「竖井圆形断面开挖支护图」母版，绘制竖井水平断面开挖支护图（井径/喷砼/锚杆可按我说调整）：",
+    "master_dxf": "workspace/cad_templates/14ju/vertical_shaft_support.dxf",
+    "spec_file": "workspace/cad_templates/14ju/vertical_shaft_support.spec.json",
+    "title_block_slots": [
+      {
+        "key": "project",
+        "label": "工程名称",
+        "index": 33,
+        "default": "水利水电工程基线打样"
+      },
+      {
+        "key": "subproject",
+        "label": "子项名称",
+        "index": 34,
+        "default": "厂房通风竖井专项施工"
+      },
+      {
+        "key": "contract",
+        "label": "合同编号",
+        "index": 35,
+        "default": "14JU-TPL-06"
+      },
+      {
+        "key": "phase",
+        "label": "设计阶段",
+        "index": 36,
+        "default": "施工图(模板)"
+      },
+      {
+        "key": "title1",
+        "label": "图名第一行",
+        "index": 37,
+        "default": "通风竖井水平断面"
+      },
+      {
+        "key": "title2",
+        "label": "图名第二行",
+        "index": 38,
+        "default": "开挖支护设计图"
+      },
+      {
+        "key": "scaleLabel",
+        "label": "比例",
+        "index": 39,
+        "default": "1:75"
+      },
+      {
+        "key": "date",
+        "label": "日期",
+        "index": 40,
+        "default": "2026年12月23日"
+      },
+      {
+        "key": "drawingNo",
+        "label": "图号",
+        "index": 41,
+        "default": "SJ-01"
+      },
+      {
+        "key": "drawer",
+        "label": "制图",
+        "index": 42,
+        "default": "CAD母版"
+      }
+    ],
+    "preview_url": "/agent/assets/cad-templates/14ju/vertical_shaft_support_preview.jpg",
+    "thumb_url": "/agent/assets/cad-templates/14ju/thumbs/vertical_shaft_support.jpg"
+  },
+  {
+    "id": "tunnel_blast_design",
+    "title": "隧洞钻爆炮孔布置示意",
+    "short_title": "钻爆炮孔图",
+    "paper": "A3",
+    "scale": "1:75",
+    "category": "爆破大样",
+    "summary": "含掏槽/辅助/周边光爆/底孔四圈参数化布孔、MS段别、爆破参数表与自动避让引线（示意模板，须专业签审）。",
+    "default_prompt": "套用「隧洞钻爆炮孔布置示意」模板，按实际断面尺寸与围岩调整掏槽/辅助/周边/底孔数量及循环进尺：",
+    "master_dxf": "workspace/cad_templates/14ju/tunnel_blast_design.dxf",
+    "spec_file": "workspace/cad_templates/14ju/tunnel_blast_design.spec.json",
+    "title_block_slots": [
+      {
+        "key": "project",
+        "label": "工程名称",
+        "index": 33,
+        "default": "水利水电工程基线打样"
+      },
+      {
+        "key": "subproject",
+        "label": "子项名称",
+        "index": 34,
+        "default": "隧洞钻爆开挖施工"
+      },
+      {
+        "key": "contract",
+        "label": "合同编号",
+        "index": 35,
+        "default": "14JU-TPL-07"
+      },
+      {
+        "key": "phase",
+        "label": "设计阶段",
+        "index": 36,
+        "default": "示意模板(待签审)"
+      },
+      {
+        "key": "title1",
+        "label": "图名第一行",
+        "index": 37,
+        "default": "隧洞开挖钻爆炮孔"
+      },
+      {
+        "key": "title2",
+        "label": "图名第二行",
+        "index": 38,
+        "default": "布置及参数示意图"
+      },
+      {
+        "key": "scaleLabel",
+        "label": "比例",
+        "index": 39,
+        "default": "1:75"
+      },
+      {
+        "key": "date",
+        "label": "日期",
+        "index": 40,
+        "default": "2026年12月23日"
+      },
+      {
+        "key": "drawingNo",
+        "label": "图号",
+        "index": 41,
+        "default": "BP-01"
+      },
+      {
+        "key": "drawer",
+        "label": "制图",
+        "index": 42,
+        "default": "CAD母版"
+      }
+    ],
+    "preview_url": "/agent/assets/cad-templates/14ju/tunnel_blast_design_preview.jpg",
+    "thumb_url": "/agent/assets/cad-templates/14ju/thumbs/tunnel_blast_design.jpg"
+  },
+  {
+    "id": "anchor_bolt_detail",
+    "title": "系统锚杆及端头节点大样图",
+    "short_title": "锚杆端头大样",
+    "paper": "A3",
+    "scale": "1:25",
+    "category": "爆破大样",
+    "summary": "双比例大样：1:25 全长锚杆（锚固段/自由段/外露）+ 1:10 端头构造详图 + 参数表 + 自动避让。",
+    "default_prompt": "套用「系统锚杆及端头节点大样图」模板，按实际直径/长度/灌浆标号/垫板尺寸修改：",
+    "master_dxf": "workspace/cad_templates/14ju/anchor_bolt_detail.dxf",
+    "spec_file": "workspace/cad_templates/14ju/anchor_bolt_detail.spec.json",
+    "title_block_slots": [
+      {
+        "key": "project",
+        "label": "工程名称",
+        "index": 33,
+        "default": "水利水电工程基线打样"
+      },
+      {
+        "key": "subproject",
+        "label": "子项名称",
+        "index": 34,
+        "default": "地下洞室系统支护大样"
+      },
+      {
+        "key": "contract",
+        "label": "合同编号",
+        "index": 35,
+        "default": "14JU-TPL-08"
+      },
+      {
+        "key": "phase",
+        "label": "设计阶段",
+        "index": 36,
+        "default": "施工图(模板)"
+      },
+      {
+        "key": "title1",
+        "label": "图名第一行",
+        "index": 37,
+        "default": "系统砂浆锚杆及"
+      },
+      {
+        "key": "title2",
+        "label": "图名第二行",
+        "index": 38,
+        "default": "端头构造大样图"
+      },
+      {
+        "key": "scaleLabel",
+        "label": "比例",
+        "index": 39,
+        "default": "1:25/1:10"
+      },
+      {
+        "key": "date",
+        "label": "日期",
+        "index": 40,
+        "default": "2026年12月23日"
+      },
+      {
+        "key": "drawingNo",
+        "label": "图号",
+        "index": 41,
+        "default": "MG-01"
+      },
+      {
+        "key": "drawer",
+        "label": "制图",
+        "index": 42,
+        "default": "CAD母版"
+      }
+    ],
+    "preview_url": "/agent/assets/cad-templates/14ju/anchor_bolt_detail_preview.jpg",
+    "thumb_url": "/agent/assets/cad-templates/14ju/thumbs/anchor_bolt_detail.jpg"
+  },
+  {
+    "id": "tunnel_steel_arch_pipe_shed",
+    "title": "Ⅳ/Ⅴ类钢拱架与管棚断面",
+    "short_title": "钢拱架+管棚",
+    "paper": "A3",
+    "scale": "1:75",
+    "category": "开挖支护",
+    "summary": "软弱破碎围岩加强支护：C25喷砼250mm + I20b钢拱架 + 拱部Φ108超前管棚 + 锁脚锚杆。",
+    "default_prompt": "套用「Ⅳ/Ⅴ类钢拱架与管棚断面」模板，按实际跨度/钢拱架型号/管棚环向范围调整：",
+    "master_dxf": "workspace/cad_templates/14ju/tunnel_steel_arch_pipe_shed.dxf",
+    "spec_file": "workspace/cad_templates/14ju/tunnel_steel_arch_pipe_shed.spec.json",
+    "title_block_slots": [
+      {
+        "key": "project",
+        "label": "工程名称",
+        "index": 33,
+        "default": "水利水电工程基线打样"
+      },
+      {
+        "key": "subproject",
+        "label": "子项名称",
+        "index": 34,
+        "default": "不良地质段加强支护"
+      },
+      {
+        "key": "contract",
+        "label": "合同编号",
+        "index": 35,
+        "default": "14JU-TPL-09"
+      },
+      {
+        "key": "phase",
+        "label": "设计阶段",
+        "index": 36,
+        "default": "施工图(模板)"
+      },
+      {
+        "key": "title1",
+        "label": "图名第一行",
+        "index": 37,
+        "default": "Ⅳ/Ⅴ类围岩钢拱架及"
+      },
+      {
+        "key": "title2",
+        "label": "图名第二行",
+        "index": 38,
+        "default": "超前大管棚支护断面"
+      },
+      {
+        "key": "scaleLabel",
+        "label": "比例",
+        "index": 39,
+        "default": "1:75"
+      },
+      {
+        "key": "date",
+        "label": "日期",
+        "index": 40,
+        "default": "2026年12月23日"
+      },
+      {
+        "key": "drawingNo",
+        "label": "图号",
+        "index": 41,
+        "default": "ZH-04"
+      },
+      {
+        "key": "drawer",
+        "label": "制图",
+        "index": 42,
+        "default": "CAD母版"
+      }
+    ],
+    "preview_url": "/agent/assets/cad-templates/14ju/tunnel_steel_arch_pipe_shed_preview.jpg",
+    "thumb_url": "/agent/assets/cad-templates/14ju/thumbs/tunnel_steel_arch_pipe_shed.jpg"
+  },
+  {
+    "id": "tunnel_rock_slope_portal",
+    "title": "洞口明挖边坡支护断面",
+    "short_title": "洞口边坡断面",
+    "paper": "A3",
+    "scale": "1:150",
+    "category": "边坡洞口",
+    "summary": "三级放坡马道 + 坡顶截水沟 + 坡底排水沟 + 预应力锚索 + 进洞门位置 + 支护参数表。",
+    "default_prompt": "套用「洞口明挖边坡支护断面」模板，按实际边坡级数/坡率/马道宽/锚索长度调整：",
+    "master_dxf": "workspace/cad_templates/14ju/tunnel_rock_slope_portal.dxf",
+    "spec_file": "workspace/cad_templates/14ju/tunnel_rock_slope_portal.spec.json",
+    "title_block_slots": [
+      {
+        "key": "project",
+        "label": "工程名称",
+        "index": 33,
+        "default": "水利水电工程基线打样"
+      },
+      {
+        "key": "subproject",
+        "label": "子项名称",
+        "index": 34,
+        "default": "隧洞洞口边坡开挖支护"
+      },
+      {
+        "key": "contract",
+        "label": "合同编号",
+        "index": 35,
+        "default": "14JU-TPL-10"
+      },
+      {
+        "key": "phase",
+        "label": "设计阶段",
+        "index": 36,
+        "default": "施工图(模板)"
+      },
+      {
+        "key": "title1",
+        "label": "图名第一行",
+        "index": 37,
+        "default": "洞口明挖边坡及"
+      },
+      {
+        "key": "title2",
+        "label": "图名第二行",
+        "index": 38,
+        "default": "截排水支护断面图"
+      },
+      {
+        "key": "scaleLabel",
+        "label": "比例",
+        "index": 39,
+        "default": "1:150"
+      },
+      {
+        "key": "date",
+        "label": "日期",
+        "index": 40,
+        "default": "2026年12月23日"
+      },
+      {
+        "key": "drawingNo",
+        "label": "图号",
+        "index": 41,
+        "default": "BP-02"
+      },
+      {
+        "key": "drawer",
+        "label": "制图",
+        "index": 42,
+        "default": "CAD母版"
+      }
+    ],
+    "preview_url": "/agent/assets/cad-templates/14ju/tunnel_rock_slope_portal_preview.jpg",
+    "thumb_url": "/agent/assets/cad-templates/14ju/thumbs/tunnel_rock_slope_portal.jpg"
+  },
+  {
+    "id": "cavern_monitoring_layout",
+    "title": "洞室监控量测断面布置图",
+    "short_title": "监控量测布置",
+    "paper": "A3",
+    "scale": "1:75",
+    "category": "机电监测",
+    "summary": "拱顶沉降点、双层收敛测线、多点位移计、锚杆应力计布置与三级预警阈值表。",
+    "default_prompt": "套用「洞室监控量测断面布置图」模板，按实际洞室尺寸、测点型号与预警控制值调整：",
+    "master_dxf": "workspace/cad_templates/14ju/cavern_monitoring_layout.dxf",
+    "spec_file": "workspace/cad_templates/14ju/cavern_monitoring_layout.spec.json",
+    "title_block_slots": [
+      {
+        "key": "project",
+        "label": "工程名称",
+        "index": 33,
+        "default": "水利水电工程基线打样"
+      },
+      {
+        "key": "subproject",
+        "label": "子项名称",
+        "index": 34,
+        "default": "施工期围岩安全监测"
+      },
+      {
+        "key": "contract",
+        "label": "合同编号",
+        "index": 35,
+        "default": "14JU-TPL-11"
+      },
+      {
+        "key": "phase",
+        "label": "设计阶段",
+        "index": 36,
+        "default": "施工图(模板)"
+      },
+      {
+        "key": "title1",
+        "label": "图名第一行",
+        "index": 37,
+        "default": "地下洞室监控量测"
+      },
+      {
+        "key": "title2",
+        "label": "图名第二行",
+        "index": 38,
+        "default": "典型断面布置图"
+      },
+      {
+        "key": "scaleLabel",
+        "label": "比例",
+        "index": 39,
+        "default": "1:75"
+      },
+      {
+        "key": "date",
+        "label": "日期",
+        "index": 40,
+        "default": "2026年12月23日"
+      },
+      {
+        "key": "drawingNo",
+        "label": "图号",
+        "index": 41,
+        "default": "JC-01"
+      },
+      {
+        "key": "drawer",
+        "label": "制图",
+        "index": 42,
+        "default": "CAD母版"
+      }
+    ],
+    "preview_url": "/agent/assets/cad-templates/14ju/cavern_monitoring_layout_preview.jpg",
+    "thumb_url": "/agent/assets/cad-templates/14ju/thumbs/cavern_monitoring_layout.jpg"
+  },
+  {
+    "id": "tunnel_mep_utilities",
+    "title": "通风风水管与排水断面布置",
+    "short_title": "风水电排水断面",
+    "paper": "A3",
+    "scale": "1:75",
+    "category": "机电监测",
+    "summary": "施工通风风筒、高压风/水/排水管、电缆桥架/照明、排水沟及自卸车运输限界净空校核。",
+    "default_prompt": "套用「通风风水管与排水断面布置」模板，按实际洞室断面、风筒直径与管路规格调整：",
+    "master_dxf": "workspace/cad_templates/14ju/tunnel_mep_utilities.dxf",
+    "spec_file": "workspace/cad_templates/14ju/tunnel_mep_utilities.spec.json",
+    "title_block_slots": [
+      {
+        "key": "project",
+        "label": "工程名称",
+        "index": 33,
+        "default": "水利水电工程基线打样"
+      },
+      {
+        "key": "subproject",
+        "label": "子项名称",
+        "index": 34,
+        "default": "洞室施工临时风水电"
+      },
+      {
+        "key": "contract",
+        "label": "合同编号",
+        "index": 35,
+        "default": "14JU-TPL-12"
+      },
+      {
+        "key": "phase",
+        "label": "设计阶段",
+        "index": 36,
+        "default": "施工图(模板)"
+      },
+      {
+        "key": "title1",
+        "label": "图名第一行",
+        "index": 37,
+        "default": "隧洞施工通风风水电"
+      },
+      {
+        "key": "title2",
+        "label": "图名第二行",
+        "index": 38,
+        "default": "及排水断面布置图"
+      },
+      {
+        "key": "scaleLabel",
+        "label": "比例",
+        "index": 39,
+        "default": "1:75"
+      },
+      {
+        "key": "date",
+        "label": "日期",
+        "index": 40,
+        "default": "2026年12月23日"
+      },
+      {
+        "key": "drawingNo",
+        "label": "图号",
+        "index": 41,
+        "default": "JD-01"
+      },
+      {
+        "key": "drawer",
+        "label": "制图",
+        "index": 42,
+        "default": "CAD母版"
+      }
+    ],
+    "preview_url": "/agent/assets/cad-templates/14ju/tunnel_mep_utilities_preview.jpg",
+    "thumb_url": "/agent/assets/cad-templates/14ju/thumbs/tunnel_mep_utilities.jpg"
+  },
+  {
+    "id": "cavern_crane_beam_blast",
+    "title": "岩壁吊车梁岩台开挖爆破示意",
+    "short_title": "岩台吊车梁爆破",
+    "paper": "A3",
+    "scale": "1:50",
+    "category": "爆破大样",
+    "summary": "主厂房岩壁吊车梁岩台断面：预裂孔、水平光爆孔、斜孔保护层、插筋锚杆与爆破参数表（示意模板，须签审）。",
+    "default_prompt": "套用「岩壁吊车梁岩台开挖爆破示意」模板，按实际岩台宽度/下卧高度/炮孔排距/锚杆长度调整：",
+    "master_dxf": "workspace/cad_templates/14ju/cavern_crane_beam_blast.dxf",
+    "spec_file": "workspace/cad_templates/14ju/cavern_crane_beam_blast.spec.json",
+    "title_block_slots": [
+      {
+        "key": "project",
+        "label": "工程名称",
+        "index": 33,
+        "default": "抽水蓄能电站二期工程"
+      },
+      {
+        "key": "subproject",
+        "label": "子项名称",
+        "index": 34,
+        "default": "地下厂房岩壁吊车梁专项"
+      },
+      {
+        "key": "contract",
+        "label": "合同编号",
+        "index": 35,
+        "default": "14JU-TPL-13"
+      },
+      {
+        "key": "phase",
+        "label": "设计阶段",
+        "index": 36,
+        "default": "示意模板(待签审)"
+      },
+      {
+        "key": "title1",
+        "label": "图名第一行",
+        "index": 37,
+        "default": "岩壁吊车梁岩台"
+      },
+      {
+        "key": "title2",
+        "label": "图名第二行",
+        "index": 38,
+        "default": "控制爆破与支护图"
+      },
+      {
+        "key": "scaleLabel",
+        "label": "比例",
+        "index": 39,
+        "default": "1:50"
+      },
+      {
+        "key": "date",
+        "label": "日期",
+        "index": 40,
+        "default": "2026年12月23日"
+      },
+      {
+        "key": "drawingNo",
+        "label": "图号",
+        "index": 41,
+        "default": "CF-YTL"
+      },
+      {
+        "key": "drawer",
+        "label": "制图",
+        "index": 42,
+        "default": "CAD母版"
+      }
+    ],
+    "preview_url": "/agent/assets/cad-templates/14ju/cavern_crane_beam_blast_preview.jpg",
+    "thumb_url": "/agent/assets/cad-templates/14ju/thumbs/cavern_crane_beam_blast.jpg"
+  },
+  {
+    "id": "tunnel_longitudinal_profile",
+    "title": "隧洞洞身纵剖面及地质支护分段",
+    "short_title": "洞身纵剖面",
+    "paper": "A2",
+    "scale": "1:500",
+    "category": "纵剖总图",
+    "summary": "A2 纵剖全貌：地面线、洞顶/底板纵坡、Ⅲ/Ⅳ/Ⅴ围岩分段与断层带 F1、支洞交汇、底部桩号/地质/支护/高程栏。",
+    "default_prompt": "套用「隧洞洞身纵剖面及地质支护分段」A2 母版，按实际桩号范围、底坡、高程与围岩分段调整：",
+    "master_dxf": "workspace/cad_templates/14ju/tunnel_longitudinal_profile.dxf",
+    "spec_file": "workspace/cad_templates/14ju/tunnel_longitudinal_profile.spec.json",
+    "title_block_slots": [
+      {
+        "key": "project",
+        "label": "工程名称",
+        "index": 33,
+        "default": "水利水电工程基线打样"
+      },
+      {
+        "key": "subproject",
+        "label": "子项名称",
+        "index": 34,
+        "default": "输水发电系统主隧洞"
+      },
+      {
+        "key": "contract",
+        "label": "合同编号",
+        "index": 35,
+        "default": "14JU-TPL-14"
+      },
+      {
+        "key": "phase",
+        "label": "设计阶段",
+        "index": 36,
+        "default": "施工图(模板)"
+      },
+      {
+        "key": "title1",
+        "label": "图名第一行",
+        "index": 37,
+        "default": "输水隧洞洞身纵剖面"
+      },
+      {
+        "key": "title2",
+        "label": "图名第二行",
+        "index": 38,
+        "default": "地质及支护分段示意图"
+      },
+      {
+        "key": "scaleLabel",
+        "label": "比例",
+        "index": 39,
+        "default": "1:500"
+      },
+      {
+        "key": "date",
+        "label": "日期",
+        "index": 40,
+        "default": "2026年12月23日"
+      },
+      {
+        "key": "drawingNo",
+        "label": "图号",
+        "index": 41,
+        "default": "SD-ZP01"
+      },
+      {
+        "key": "drawer",
+        "label": "制图",
+        "index": 42,
+        "default": "CAD母版"
+      }
+    ],
+    "preview_url": "/agent/assets/cad-templates/14ju/tunnel_longitudinal_profile_preview.jpg",
+    "thumb_url": "/agent/assets/cad-templates/14ju/thumbs/tunnel_longitudinal_profile.jpg"
+  },
+  {
+    "id": "grouting_ring_layout",
+    "title": "隧洞固结及回填灌浆环向布置图",
+    "short_title": "灌浆环向布置",
+    "paper": "A3",
+    "scale": "1:75",
+    "category": "开挖支护",
+    "summary": "C30二衬环 + 拱顶120°回填灌浆孔 + 全环Ⅰ/Ⅱ序固结灌浆深孔 + 灌浆压力/水灰比/序次参数表。",
+    "default_prompt": "套用「隧洞固结及回填灌浆环向布置图」模板，按实际内径/衬砌厚/灌浆孔深/序次与压力调整：",
+    "master_dxf": "workspace/cad_templates/14ju/grouting_ring_layout.dxf",
+    "spec_file": "workspace/cad_templates/14ju/grouting_ring_layout.spec.json",
+    "title_block_slots": [
+      {
+        "key": "project",
+        "label": "工程名称",
+        "index": 33,
+        "default": "水利水电工程基线打样"
+      },
+      {
+        "key": "subproject",
+        "label": "子项名称",
+        "index": 34,
+        "default": "隧洞防渗补强灌浆工程"
+      },
+      {
+        "key": "contract",
+        "label": "合同编号",
+        "index": 35,
+        "default": "14JU-TPL-15"
+      },
+      {
+        "key": "phase",
+        "label": "设计阶段",
+        "index": 36,
+        "default": "施工图(模板)"
+      },
+      {
+        "key": "title1",
+        "label": "图名第一行",
+        "index": 37,
+        "default": "隧洞固结及回填灌浆"
+      },
+      {
+        "key": "title2",
+        "label": "图名第二行",
+        "index": 38,
+        "default": "环向孔位布置断面图"
+      },
+      {
+        "key": "scaleLabel",
+        "label": "比例",
+        "index": 39,
+        "default": "1:75"
+      },
+      {
+        "key": "date",
+        "label": "日期",
+        "index": 40,
+        "default": "2026年12月23日"
+      },
+      {
+        "key": "drawingNo",
+        "label": "图号",
+        "index": 41,
+        "default": "GJ-01"
+      },
+      {
+        "key": "drawer",
+        "label": "制图",
+        "index": 42,
+        "default": "CAD母版"
+      }
+    ],
+    "preview_url": "/agent/assets/cad-templates/14ju/grouting_ring_layout_preview.jpg",
+    "thumb_url": "/agent/assets/cad-templates/14ju/thumbs/grouting_ring_layout.jpg"
+  },
+  {
+    "id": "inclined_shaft_raise_bore",
+    "title": "斜井反井导井开挖支护纵剖示意",
+    "short_title": "斜井反井导井",
+    "paper": "A2",
+    "scale": "1:200",
+    "category": "开挖支护",
+    "summary": "上/下平段 + 45°斜井段 + Φ2.4m 反井钻导井 + 分步扩挖溜渣 + 工序①②③与安全参数表。",
+    "default_prompt": "套用「斜井反井导井开挖支护纵剖示意」A2 母版，按实际井筒倾角、高差、导井直径与衬砌参数调整：",
+    "master_dxf": "workspace/cad_templates/14ju/inclined_shaft_raise_bore.dxf",
+    "spec_file": "workspace/cad_templates/14ju/inclined_shaft_raise_bore.spec.json",
+    "title_block_slots": [
+      {
+        "key": "project",
+        "label": "工程名称",
+        "index": 33,
+        "default": "抽水蓄能电站二期工程"
+      },
+      {
+        "key": "subproject",
+        "label": "子项名称",
+        "index": 34,
+        "default": "引水系统斜井施工专项"
+      },
+      {
+        "key": "contract",
+        "label": "合同编号",
+        "index": 35,
+        "default": "14JU-TPL-16"
+      },
+      {
+        "key": "phase",
+        "label": "设计阶段",
+        "index": 36,
+        "default": "施工图(模板)"
+      },
+      {
+        "key": "title1",
+        "label": "图名第一行",
+        "index": 37,
+        "default": "引水斜井反井导井"
+      },
+      {
+        "key": "title2",
+        "label": "图名第二行",
+        "index": 38,
+        "default": "开挖支护纵剖示意图"
+      },
+      {
+        "key": "scaleLabel",
+        "label": "比例",
+        "index": 39,
+        "default": "1:200"
+      },
+      {
+        "key": "date",
+        "label": "日期",
+        "index": 40,
+        "default": "2026年12月23日"
+      },
+      {
+        "key": "drawingNo",
+        "label": "图号",
+        "index": 41,
+        "default": "XJ-01"
+      },
+      {
+        "key": "drawer",
+        "label": "制图",
+        "index": 42,
+        "default": "CAD母版"
+      }
+    ],
+    "preview_url": "/agent/assets/cad-templates/14ju/inclined_shaft_raise_bore_preview.jpg",
+    "thumb_url": "/agent/assets/cad-templates/14ju/thumbs/inclined_shaft_raise_bore.jpg"
+  },
+  {
+    "id": "tunnel_concrete_lining_stage",
+    "title": "衬砌台车及跳仓分段浇筑示意",
+    "short_title": "衬砌台车跳仓",
+    "paper": "A2",
+    "scale": "1:150",
+    "category": "纵剖总图",
+    "summary": "上幅 6×12m 跳仓浇筑纵剖（Ⅰ期①③⑤/Ⅱ期②④⑥/台车轮廓/止水带）+ 下幅 A-A 衬砌台车断面与施工表。",
+    "default_prompt": "套用「衬砌台车及跳仓分段浇筑示意」A2 母版，按实际单仓长度/衬砌厚度/净空内径调整：",
+    "master_dxf": "workspace/cad_templates/14ju/tunnel_concrete_lining_stage.dxf",
+    "spec_file": "workspace/cad_templates/14ju/tunnel_concrete_lining_stage.spec.json",
+    "title_block_slots": [
+      {
+        "key": "project",
+        "label": "工程名称",
+        "index": 33,
+        "default": "水利水电工程基线打样"
+      },
+      {
+        "key": "subproject",
+        "label": "子项名称",
+        "index": 34,
+        "default": "隧洞二次衬砌施工专项"
+      },
+      {
+        "key": "contract",
+        "label": "合同编号",
+        "index": 35,
+        "default": "14JU-TPL-17"
+      },
+      {
+        "key": "phase",
+        "label": "设计阶段",
+        "index": 36,
+        "default": "施工图(模板)"
+      },
+      {
+        "key": "title1",
+        "label": "图名第一行",
+        "index": 37,
+        "default": "隧洞衬砌台车及"
+      },
+      {
+        "key": "title2",
+        "label": "图名第二行",
+        "index": 38,
+        "default": "跳仓分段浇筑示意图"
+      },
+      {
+        "key": "scaleLabel",
+        "label": "比例",
+        "index": 39,
+        "default": "1:150"
+      },
+      {
+        "key": "date",
+        "label": "日期",
+        "index": 40,
+        "default": "2026年12月23日"
+      },
+      {
+        "key": "drawingNo",
+        "label": "图号",
+        "index": 41,
+        "default": "CQ-01"
+      },
+      {
+        "key": "drawer",
+        "label": "制图",
+        "index": 42,
+        "default": "CAD母版"
+      }
+    ],
+    "preview_url": "/agent/assets/cad-templates/14ju/tunnel_concrete_lining_stage_preview.jpg",
+    "thumb_url": "/agent/assets/cad-templates/14ju/thumbs/tunnel_concrete_lining_stage.jpg"
+  },
+  {
+    "id": "site_general_and_gantt",
+    "title": "施工总平面布置与进度横道图",
+    "short_title": "总平面+横道图",
+    "paper": "A2",
+    "scale": "1:1000",
+    "category": "纵剖总图",
+    "summary": "A2 双幅联动：上幅总平面临建布置（拌和站/弃渣场/压风站/沉淀池/道路）+ 下幅 12 个月关键路径横道图。",
+    "default_prompt": "套用「施工总平面布置与进度横道图」A2 母版，按实际临建容量、运距与各工序工期调整：",
+    "master_dxf": "workspace/cad_templates/14ju/site_general_and_gantt.dxf",
+    "spec_file": "workspace/cad_templates/14ju/site_general_and_gantt.spec.json",
+    "title_block_slots": [
+      {
+        "key": "project",
+        "label": "工程名称",
+        "index": 33,
+        "default": "水利水电工程基线打样"
+      },
+      {
+        "key": "subproject",
+        "label": "子项名称",
+        "index": 34,
+        "default": "施工总布置与总进度计划"
+      },
+      {
+        "key": "contract",
+        "label": "合同编号",
+        "index": 35,
+        "default": "14JU-TPL-18"
+      },
+      {
+        "key": "phase",
+        "label": "设计阶段",
+        "index": 36,
+        "default": "施组(模板)"
+      },
+      {
+        "key": "title1",
+        "label": "图名第一行",
+        "index": 37,
+        "default": "施工总平面布置及"
+      },
+      {
+        "key": "title2",
+        "label": "图名第二行",
+        "index": 38,
+        "default": "关键路径进度横道图"
+      },
+      {
+        "key": "scaleLabel",
+        "label": "比例",
+        "index": 39,
+        "default": "1:1000"
+      },
+      {
+        "key": "date",
+        "label": "日期",
+        "index": 40,
+        "default": "2026年12月23日"
+      },
+      {
+        "key": "drawingNo",
+        "label": "图号",
+        "index": 41,
+        "default": "ZS-01"
+      },
+      {
+        "key": "drawer",
+        "label": "制图",
+        "index": 42,
+        "default": "CAD母版"
+      }
+    ],
+    "preview_url": "/agent/assets/cad-templates/14ju/site_general_and_gantt_preview.jpg",
+    "thumb_url": "/agent/assets/cad-templates/14ju/thumbs/site_general_and_gantt.jpg"
+  }
+]

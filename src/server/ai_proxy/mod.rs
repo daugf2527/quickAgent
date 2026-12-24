@@ -216,6 +216,14 @@ impl AgentServices {
             .route("/agent", get(crate::server::agent_web::page))
             .route("/agent/", get(crate::server::agent_web::page))
             .nest("/agent/assets", assets)
+            .route(
+                "/agent/cad-templates/render",
+                post(crate::server::cad_templates::render_template),
+            )
+            .route(
+                "/agent/cad-templates/output/{name}",
+                get(crate::server::cad_templates::get_output_file),
+            )
             .route("/agent/star.png", get(crate::server::agent_web::star_png))
             .route("/agent/logo.png", get(crate::server::agent_web::star_png))
             .route("/agent/favicon.png", get(crate::server::agent_web::favicon_png))

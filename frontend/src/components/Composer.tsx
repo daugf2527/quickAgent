@@ -6,6 +6,7 @@ import { draftFor, draftOf, keepDraft, type HeldDraft } from '../composerDraft.t
 import { composerHistory, historyDirection, isCompositionKey, stepHistoryDown, stepHistoryUp, type HistoryStep } from '../composerHistory.ts'
 import { ContextRing } from './ContextRing.tsx'
 import { SkillTags, SkillPicker, useEngineeringSkills } from './EngineeringSkills.tsx'
+import { CadTemplatePicker, CadTemplateTag, buildTemplateDirective, useCadTemplate } from './CadTemplatePicker.tsx'
 import type { ContextUsage } from './contextUsage.ts'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
@@ -190,6 +191,7 @@ export function Composer({
   const [upload,setUpload]=useState<import('./Attachments.tsx').UploadState>()
   const [dragActive, setDragActive] = useState(false)
   const skills = useEngineeringSkills(draftKey)
+  const cadTpl = useCadTemplate(draftKey)
   const skillKey = JSON.stringify([skills.selected, skills.disabled])
   useEffect(()=>{requestId.current=randomId()},[draft,attachments.items,skillKey,draftKey])
   useEffect(()=>()=>uploadAbort.current?.abort(),[])
@@ -438,16 +440,21 @@ export function Composer({
   const submit = async (mode: 'interject' | 'queue' = 'interject') => {
     if (!canSend) return
     const text = draft.trim()
+    const payloadText = cadTpl.selected ? buildTemplateDirective(cadTpl.selected, text) : text
     if (midTurn) {
       setBrowsing(null)
       setDraft('')
-      if (mode === 'queue' || skills.selected.length) { queueText(text); return }
+      if (mode === 'queue' || skills.selected.length || cadTpl.selected) {
+        queueText(payloadText)
+        if (cadTpl.selected) cadTpl.clear(draftKey)
+        return
+      }
       try {
-        await onInterject!(text)
+        await onInterject!(payloadText)
         recordSent(text, draftKey)
       } catch {
         // The turn ended (or the request failed) before delivery: send it next instead of losing it.
-        queueText(text)
+        queueText(payloadText)
       }
       return
     }
@@ -457,12 +464,13 @@ export function Composer({
     const sentFrom = draftKey
     try {
       const controller=new AbortController();uploadAbort.current=controller
-      if (await onSubmit(text, permissionMode, {
+      if (await onSubmit(payloadText, permissionMode, {
         files: attachments.items.map(x => x.file), signal: controller.signal,
         requestId: requestId.current, onProgress: setUpload,
         engineering: { selected: skills.selected, disabled: skills.disabled },
       })) {
         skills.choose([], sentFrom)
+        cadTpl.clear(sentFrom)
         recordSent(text, sentFrom)
         setDraft('', sentFrom)
         attachments.clear(sentFrom)
@@ -624,6 +632,7 @@ export function Composer({
             </div>)}
           </div>}
           <SkillTags skills={skills} busy={submitting || running}/>
+          <CadTemplateTag tpl={cadTpl} busy={submitting || running}/>
           <AttachmentRail items={attachments.items} onRemove={id => { attachments.remove(id); paste.focusInput() }} disabled={submitting} progress={upload}/>
           {paste.notice && <div role="status">{paste.notice}</div>}
           {running && attachments.items.length > 0 && <div role="status">附件已暂存，本轮结束后可发送。</div>}
@@ -637,7 +646,7 @@ export function Composer({
               value={draft}
               disabled={disabled||submitting}
               onPaste={paste.onPaste}
-              placeholder={midTurn ? '补充或纠正方向，回车插话；也可以排队等这轮结束' : placeholder}
+              placeholder={midTurn ? '补充或纠正方向，回车插话；也可以排队等这轮结束' : (cadTpl.selected ? `已选「${cadTpl.selected.short_title}」，输入尺寸或需求即可按十四局规范出图...` : placeholder)}
               aria-label={placeholder}
               onChange={(event) => {
                 setBrowsing(null)
@@ -671,6 +680,7 @@ export function Composer({
               </Tooltip>
 
               <SkillPicker key={draftKey} skills={skills} busy={submitting || running}/>
+              <CadTemplatePicker key={'tpl-' + draftKey} tpl={cadTpl} busy={submitting || running}/>
               {/* DSH Permission Badge with Codex styling (media_1791084397752.png & media_1791085181305.png) */}
               <button
                 ref={permTriggerRef}

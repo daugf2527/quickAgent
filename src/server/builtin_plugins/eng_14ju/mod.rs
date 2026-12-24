@@ -166,7 +166,7 @@ fn resolve_input_path(workspace: &Workspace, raw: &str) -> Result<PathBuf> {
     Ok(resolved_canon)
 }
 
-fn resolve_cadpeek_bin(explicit: Option<&str>) -> Result<PathBuf> {
+pub(crate) fn resolve_cadpeek_bin(explicit: Option<&str>) -> Result<PathBuf> {
     let mut candidates = Vec::new();
     if let Some(raw) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
         candidates.push(PathBuf::from(raw));
