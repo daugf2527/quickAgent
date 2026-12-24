@@ -207,6 +207,51 @@ function TurnEnd({ reason, durationMs }: { reason: TurnEndReason; durationMs?: n
   )
 }
 
+/** Lazy-rendered subagent card: avoids running `chatItems()` or mounting child DOM while collapsed. */
+const DelegateCard = memo(function DelegateCard({
+  item,
+  slashNames,
+  onOpenTask,
+}: {
+  item: Extract<ChatItem, { kind: 'subagent' }>
+  slashNames: readonly string[]
+  onOpenTask: (taskId: string) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const stepCount = useMemo(
+    () => item.events.reduce((n, ev) => n + (ev.type === 'tool/call' ? 1 : 0), 0),
+    [item.events],
+  )
+  const process = useMemo(() => (open ? chatItems(item.events) : []), [open, item.events])
+  const hasReport = open && process.some(child => child.kind === 'assistant' && child.text === item.report)
+  const statusLabel = item.review.startsWith('accepted') ? '主 Agent 已验收'
+    : item.review.startsWith('needs_work') ? '需要补齐'
+    : item.review.startsWith('unresolved') ? '存在未解决项'
+    : item.status === 'running' ? '执行中'
+    : item.status === 'done' || item.status === 'completed' ? '已完成' : `${item.status} · 待处理`
+  const label = stepCount > 0 ? `${statusLabel} · ${stepCount} 步` : statusLabel
+  return (
+    <details
+      className={css.delegateCard}
+      data-agent-id={item.agentId}
+      onToggle={e => setOpen((e.currentTarget as HTMLDetailsElement).open)}
+    >
+      <summary><strong>{item.name}</strong><span>{label}</span></summary>
+      {open && (
+        <>
+          <div className={css.delegateProcess}>
+            {process.map(child => (
+              <Item key={child.key} item={child} turnClosed={item.status !== 'running'} slashNames={slashNames} onOpenTask={onOpenTask} />
+            ))}
+          </div>
+          {item.report && !hasReport && <SmoothMarkdown text={item.report} labels={markdownLabels(t)} />}
+          {item.review && <p className={css.turnNote}>{item.review}</p>}
+        </>
+      )}
+    </details>
+  )
+})
+
 function Item({
   item,
   turnClosed,
@@ -246,23 +291,8 @@ function Item({
     }
     case 'assistant':
       return <AssistantMessage text={item.text} reasoning={item.reasoning} streaming={item.streaming} />
-    case 'subagent': {
-      const process = chatItems(item.events)
-      const hasReport = process.some(child => child.kind === 'assistant' && child.text === item.report)
-      const label = item.review.startsWith('accepted') ? '主 Agent 已验收'
-        : item.review.startsWith('needs_work') ? '需要补齐'
-        : item.review.startsWith('unresolved') ? '存在未解决项'
-        : item.status === 'running' ? '执行中'
-        : item.status === 'completed' ? '已返回 · 待验收' : `${item.status} · 待处理`
-      return <details className={css.delegateCard} data-agent-id={item.agentId}>
-        <summary><strong>{item.name}</strong><span>{label}</span></summary>
-        <div className={css.delegateProcess}>
-          {process.map(child => <Item key={child.key} item={child} turnClosed={item.status !== 'running'} slashNames={slashNames} onOpenTask={onOpenTask} />)}
-        </div>
-        {item.report && !hasReport && <SmoothMarkdown text={item.report} labels={markdownLabels(t)} />}
-        {item.review && <p className={css.turnNote}>{item.review}</p>}
-      </details>
-    }
+    case 'subagent':
+      return <DelegateCard item={item} slashNames={slashNames} onOpenTask={onOpenTask} />
     case 'retrospective':
       return <div className={css.observerAdvice}>
         <strong>Observer 复盘</strong>

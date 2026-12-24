@@ -459,7 +459,7 @@ pub(super) fn pinned_system_prompt(s: &Session<'_>, libs: &Libraries) -> String 
                     &mut text, s.state.engineering.current(s.task, s.turn), read_only,
                 );
                 if libs.get("agents").is_some_and(|methods| methods.contains_key("spawn")) {
-                    text.push_str("\n\nMulti-agent collaboration: call `agents.list_teams()` / `agents.list_roles()` to see intact role presets (for read-only multi-expert review panels like `plan_review_panel` and parallel authoring teams like `plan_authoring_team`). Call `agents.spawn({ team, task, doc_path?, as_of_date? })` or `agents.spawn({ agents: [{ role_id?, name?, task, model?, permission_mode?, skill_paths? }] })` to run independent sub-agents in parallel with live UI progress cards and optional `rag-go` `standards_ledger` post-check.\n");
+                    text.push_str("\n\nMulti-agent collaboration: call `agents.list_teams()` / `agents.list_roles()` to inspect intact role presets. When the user naturally asks for 多专家会审 / 五席会审 / 专家组审查 (or 并行协同编制施工方案), route directly to `agents.spawn({ team: \"plan_review_panel\", doc_path, as_of_date?, task })` (or `plan_authoring_team`, or custom `agents: [{ role_id?, name?, task, model?, permission_mode?, skill_paths? }]`) — never expect users to type code syntax. After `agents.spawn` returns, strictly synthesize using `synthesis_guidance` and `standards_ledger_audit` without inventing unverified defects.\n");
                 }
             }
             if is_blueprint {

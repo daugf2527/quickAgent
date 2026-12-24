@@ -411,32 +411,47 @@ async fn extract_doc_text_for_matching(workspace_root: &Path, doc_path: &str) ->
         .unwrap_or_default();
     if ext == "docx" {
         // Pure stdlib Python zip/xml reader avoids coupling to docx_track_changes.py.
-        let py = "import json,re,sys,zipfile\n\
-            p=sys.argv[1]\n\
-            with zipfile.ZipFile(p) as z:\n\
-                xml=z.read('word/document.xml').decode('utf-8','ignore')\n\
-            heads=[]\n\
-            for m in re.finditer(r'<w:p[ >].*?</w:p>',xml,re.S):\n\
-                blk=m.group(0)\n\
-                if re.search(r'<w:pStyle[^>]*w:val=\"(?:Heading|Title|1|2|3|4)\"',blk,re.I):\n\
-                    t=''.join(re.findall(r'<w:t(?:\\s[^>]*)?>(.*?)</w:t>',blk,re.S)).strip()\n\
-                    if t: heads.append(t)\n\
-            full=''.join(re.findall(r'<w:t(?:\\s[^>]*)?>(.*?)</w:t>',xml,re.S))\n\
-            print(json.dumps({'headings':'\\n'.join(heads),'full':full},ensure_ascii=False))";
-        let out = tokio::process::Command::new("python3")
+        let py = r#"import json, re, sys, zipfile
+p = sys.argv[1]
+with zipfile.ZipFile(p) as z:
+    xml = z.read('word/document.xml').decode('utf-8', 'ignore')
+heads = []
+for m in re.finditer(r'<w:p[ >].*?</w:p>', xml, re.S):
+    blk = m.group(0)
+    if re.search(r'<w:pStyle[^>]*w:val="(?:Heading\d*|Title|[1-4])"', blk, re.I):
+        t = ''.join(re.findall(r'<w:t(?:\s[^>]*)?>(.*?)</w:t>', blk, re.S)).strip()
+        if t:
+            heads.append(t)
+full = ''.join(re.findall(r'<w:t(?:\s[^>]*)?>(.*?)</w:t>', xml, re.S))
+print(json.dumps({'headings': '\n'.join(heads), 'full': full}, ensure_ascii=False))
+"#;
+        match tokio::process::Command::new("python3")
             .arg("-c")
             .arg(py)
             .arg(&path)
             .output()
-            .await;
-        if let Ok(output) = out
-            && output.status.success()
-            && let Ok(val) = serde_json::from_slice::<Value>(&output.stdout)
+            .await
         {
-            return (
-                val["headings"].as_str().unwrap_or_default().to_owned(),
-                val["full"].as_str().unwrap_or_default().to_owned(),
-            );
+            Ok(output) if output.status.success() => {
+                if let Ok(val) = serde_json::from_slice::<Value>(&output.stdout) {
+                    return (
+                        val["headings"].as_str().unwrap_or_default().to_owned(),
+                        val["full"].as_str().unwrap_or_default().to_owned(),
+                    );
+                }
+                tracing::warn!(path = %path.display(), "docx text match helper returned invalid JSON");
+            }
+            Ok(output) => {
+                tracing::warn!(
+                    path = %path.display(),
+                    rc = ?output.status.code(),
+                    stderr = %String::from_utf8_lossy(&output.stderr),
+                    "docx text match helper failed"
+                );
+            }
+            Err(err) => {
+                tracing::warn!(path = %path.display(), error = %err, "failed spawning python3 for docx text match");
+            }
         }
         return (String::new(), String::new());
     }
@@ -604,6 +619,56 @@ async fn run_standards_ledger_post_check(
             }
         }
         Err(e) => json!({ "ok": false, "base_url": base, "error": e.to_string() }),
+    }
+}
+
+/// Shrinks child events forwarded into the parent task stream so collapsed UI cards
+/// never pull multi-megabyte raw `tool/result` blobs over SSE. Full untouched records
+/// always remain in the child task's own `agent_task_events`.
+fn compact_forwarded_event(kind: &str, ev: &Value) -> Option<Value> {
+    const MAX_PREVIEW_CHARS: usize = 240;
+    fn truncate_chars(s: &str, max_chars: usize) -> String {
+        if s.chars().count() <= max_chars {
+            return s.to_owned();
+        }
+        let head: String = s.chars().take(max_chars).collect();
+        format!("{head}…（已精简，完整见子会话）")
+    }
+    match kind {
+        "tool/call" => {
+            let mut out = ev.clone();
+            if let Some(args) = out.get("arguments").and_then(Value::as_str)
+                && args.chars().count() > 400
+            {
+                out["arguments"] = json!(truncate_chars(args, 400));
+            }
+            Some(out)
+        }
+        "tool/result" => {
+            let msg = ev.get("message").unwrap_or(ev);
+            let call_id = msg.get("toolCallId").or_else(|| ev.get("callId")).cloned().unwrap_or(Value::Null);
+            let is_error = msg.get("isError").or_else(|| ev.get("is_error")).and_then(Value::as_bool).unwrap_or(false);
+            let role = msg.get("role").and_then(Value::as_str).unwrap_or("tool");
+            let preview = if let Some(arr) = msg.get("content").and_then(Value::as_array) {
+                let text = arr.iter().filter_map(|p| p.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join(" ");
+                truncate_chars(&text, MAX_PREVIEW_CHARS)
+            } else if let Some(s) = msg.get("content").and_then(Value::as_str) {
+                truncate_chars(s, MAX_PREVIEW_CHARS)
+            } else {
+                truncate_chars(&msg.to_string(), MAX_PREVIEW_CHARS)
+            };
+            Some(json!({
+                "message": {
+                    "role": role,
+                    "toolCallId": call_id,
+                    "isError": is_error,
+                    "content": [{ "type": "text", "text": preview }],
+                }
+            }))
+        }
+        // Final report is delivered once via `subagent/end`.
+        "assistant/message" => None,
+        _ => None,
     }
 }
 
@@ -788,17 +853,19 @@ async fn run_one_child(
                 if kind == "tool/call" {
                     tool_calls += 1;
                 }
-                let _ = emit(
-                    &root,
-                    &parent_task,
-                    "subagent/event",
-                    json!({
-                        "agent_id": job.agent_id,
-                        "event_type": kind,
-                        "event": ev,
-                    }),
-                )
-                .await;
+                if let Some(compact) = compact_forwarded_event(&kind, &ev) {
+                    let _ = emit(
+                        &root,
+                        &parent_task,
+                        "subagent/event",
+                        json!({
+                            "agent_id": job.agent_id,
+                            "event_type": kind,
+                            "event": compact,
+                        }),
+                    )
+                    .await;
+                }
             }
             if !matches!(status.as_str(), "running" | "cancelling") {
                 final_report = ans;
@@ -1209,5 +1276,39 @@ mod tests {
         assert_eq!(listed["override_active"], true);
         assert_eq!(listed["roles"].as_array().unwrap().len(), 1);
         assert_eq!(listed["roles"][0]["id"], "custom_a");
+    }
+
+    #[test]
+    fn compact_forwarded_event_truncates_tool_results_and_skips_assistant_message() {
+        let huge = "规".repeat(50_000);
+        let ev = json!({
+            "message": {
+                "role": "tool",
+                "toolCallId": "c1",
+                "isError": false,
+                "content": [{ "type": "text", "text": huge }]
+            }
+        });
+        let compacted = compact_forwarded_event("tool/result", &ev).unwrap();
+        let text = compacted["message"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.chars().count() < 300);
+        assert!(text.contains("已精简"));
+        assert_eq!(compacted["message"]["toolCallId"], "c1");
+        assert!(compact_forwarded_event("assistant/message", &json!({"message": {"content": "big"}})).is_none());
+    }
+
+    #[tokio::test]
+    async fn extract_doc_text_for_matching_parses_real_docx_zip() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let docx = dir.path().join("sample.docx");
+        let make_py = r#"import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], 'w') as z:
+    z.writestr('word/document.xml', '<w:document><w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>有限空间通风</w:t></w:r></w:p><w:p><w:r><w:t>隧道内临时用电</w:t></w:r></w:p></w:body></w:document>')
+"#;
+        let st = std::process::Command::new("python3").arg("-c").arg(make_py).arg(&docx).status().unwrap();
+        assert!(st.success());
+        let (heads, full) = extract_doc_text_for_matching(dir.path(), "sample.docx").await;
+        assert!(heads.contains("有限空间通风"), "heads={heads:?}");
+        assert!(full.contains("隧道内临时用电"), "full={full:?}");
     }
 }

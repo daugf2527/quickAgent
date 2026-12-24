@@ -17,7 +17,7 @@
       "max_concurrency": 3,
       "timeout_secs": 480,
       "post_check": "standards_ledger",
-      "synthesis_guidance": "只做汇总、去重、标注来源专席与冲突校验，严禁新增各专席未提到的缺陷或编造条号。按“晚发现代价/安全致命度”排序给出「不过会必改清单」、多席共识缺陷、单席独抓高危缺陷、编制依据全量复核表（以 rag-go 实时台账为唯一口径）及被台账拦截的上游过期标准号。"
+      "synthesis_guidance": "只做汇总、去重、标注来源专席与冲突校验，严禁新增各专席未提到的缺陷或编造条号。按“晚发现代价/安全致命度”排序给出「不过会必改清单」、多席共识缺陷、单席独抓高危缺陷、编制依据全量复核表（以 rag-go 实时台账为唯一口径）及被台账拦截的上游过期标准号。收尾必做（默认交付，无需用户再提醒）：1) 先用 io.write 将完整综合意见书 Markdown 写入 `<原文档所在目录>/<原文档去后缀名>_五席会审意见书.md`；2) 再调用 process.exec_command 执行 `/home/user10/v2-deploy/.venv-ooxml/bin/python /home/user10/v2-deploy/quickagent-web/resources/src/server/builtin_plugins/eng_14ju/export_review_xlsx.py \"<意见书.md>\" \"<原文档所在目录>/<原文档去后缀名>_五席会审意见表_带批注.xlsx\"` 生成带原生单元格批注与复核下拉菜单的 Excel 会审意见表；3) 最终回复附上 .md 与 .xlsx 路径及实际 sheet/批注数。"
     },
     {
       "id": "plan_review_panel_full",
@@ -35,7 +35,7 @@
       "max_concurrency": 3,
       "timeout_secs": 480,
       "post_check": "standards_ledger",
-      "synthesis_guidance": "同五席会审口径，若某一专席超时无输出须在报告开头显式注明覆盖缺口。"
+      "synthesis_guidance": "同五席会审口径，若某一专席超时无输出须在报告开头显式注明覆盖缺口。收尾必做（默认交付，无需用户再提醒）：1) 先用 io.write 将完整综合意见书 Markdown 写入 `<原文档所在目录>/<原文档去后缀名>_六席会审意见书.md`；2) 再调用 process.exec_command 执行 `/home/user10/v2-deploy/.venv-ooxml/bin/python /home/user10/v2-deploy/quickagent-web/resources/src/server/builtin_plugins/eng_14ju/export_review_xlsx.py \"<意见书.md>\" \"<原文档所在目录>/<原文档去后缀名>_六席会审意见表_带批注.xlsx\"` 生成带原生单元格批注与复核下拉菜单的 Excel 会审意见表；3) 最终回复附上 .md 与 .xlsx 路径及实际 sheet/批注数。"
     },
     {
       "id": "plan_authoring_team",
