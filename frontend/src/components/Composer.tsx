@@ -440,7 +440,7 @@ export function Composer({
   const submit = async (mode: 'interject' | 'queue' = 'interject') => {
     if (!canSend) return
     const text = draft.trim()
-    const payloadText = cadTpl.selected ? buildTemplateDirective(cadTpl.selected, text) : text
+    const payloadText = cadTpl.selected ? buildTemplateDirective(cadTpl.selected, text, draftKey) : text
     if (midTurn) {
       setBrowsing(null)
       setDraft('')
@@ -680,7 +680,7 @@ export function Composer({
               </Tooltip>
 
               <SkillPicker key={draftKey} skills={skills} busy={submitting || running}/>
-              <CadTemplatePicker key={'tpl-' + draftKey} tpl={cadTpl} busy={submitting || running}/>
+              <CadTemplatePicker key={'tpl-' + draftKey} tpl={cadTpl} busy={submitting || running} taskId={draftKey}/>
               {/* DSH Permission Badge with Codex styling (media_1791084397752.png & media_1791085181305.png) */}
               <button
                 ref={permTriggerRef}

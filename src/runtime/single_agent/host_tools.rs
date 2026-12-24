@@ -541,6 +541,14 @@ pub(super) async fn business_tool_inner(
                 "GIT_DELEGATE_BACKGROUND_WRITE_DENIED: finish foreground processes before the branch is snapshotted"
             );
         }
+        // Hard P0 guard: prevent any session from wiping cad_out/, shared flat files,
+        // cad_templates/, or another session's cad_out/<other_task>/ subfolder.
+        crate::server::cad_templates::guard_cad_out_mutation(
+            s.task,
+            tool_workspace.root(),
+            name,
+            &args,
+        )?;
         let _mutation_guard = if destructive || (crate::tools::workspace_changes::is_mutation(name)
             && outside_exec.is_empty()
             && s.delegate_id().is_none()

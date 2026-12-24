@@ -1,16 +1,30 @@
-//! Zero-JS pure-Rust CAD template direct rendering endpoints.
+//! Zero-JS pure-Rust CAD template direct rendering endpoints + session `cad_out/` delete guard.
 //!
 //! Reads pre-baked pure Drawing JSON specs (`<workspace>/cad_templates/14ju/<id>.spec.json`),
-//! applies structured `title_block_slots` overrides from `catalog.json` (zero regex parsing),
-//! and invokes `maiyulao-cad annotate --create -` + `annotate` (.dwg) + `render` (.jpg) + `audit`.
+//! or builds live parametric Bureau 14 specs (`cad_templates_param.rs`) when engineering parameters
+//! such as `bolt_count`, `shotcrete_mm`, or `advance_m` are provided, applies structured
+//! `title_block_slots` overrides from `catalog.json` (zero regex parsing), and invokes
+//! `maiyulao-cad annotate --create -` + `annotate` (.dwg) + `render` (.jpg) + `audit`.
 
 use std::{
     collections::BTreeMap,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::Stdio,
+    sync::LazyLock,
     time::{Duration, Instant},
 };
 
+const MAX_CONCURRENT_CAD_RENDERS: usize = 2;
+static RENDER_SEM: LazyLock<tokio::sync::Semaphore> =
+    LazyLock::new(|| tokio::sync::Semaphore::new(MAX_CONCURRENT_CAD_RENDERS));
+
+async fn cleanup_render_artifacts(paths: &[&Path]) {
+    for p in paths {
+        let _ = tokio::fs::remove_file(p).await;
+    }
+}
+
+use anyhow::{Result, bail};
 use axum::{
     Json,
     extract::{Path as AxumPath, State},
@@ -25,10 +39,12 @@ use tokio::io::AsyncWriteExt;
 use crate::server::{
     agent_service::AgentServiceState,
     builtin_plugins::eng_14ju::resolve_cadpeek_bin,
+    cad_templates_param::{RenderParams, build_parametric_spec, has_any_param, has_parametric_builder},
 };
 
 const TEMPLATE_SUBDIR: &str = "cad_templates/14ju";
 const OUTPUT_SUBDIR: &str = "cad_out";
+const DIRECT_SCOPE: &str = "direct";
 const CMD_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_FIELD_CHARS: usize = 80;
 
@@ -37,6 +53,10 @@ pub(crate) struct RenderTemplateRequest {
     id: String,
     #[serde(default)]
     fields: BTreeMap<String, String>,
+    #[serde(default)]
+    params: RenderParams,
+    #[serde(default)]
+    task_id: Option<String>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -70,6 +90,115 @@ struct RenderTemplateResponse {
     audit_ok: bool,
     dim_overridden: u64,
     elapsed_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    computed_metrics: Option<BTreeMap<String, Value>>,
+}
+
+pub(crate) fn sanitize_task_scope(task_id: &str) -> String {
+    let cleaned: String = task_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .take(64)
+        .collect();
+    if cleaned.is_empty() {
+        "unknown".to_owned()
+    } else {
+        cleaned
+    }
+}
+
+fn is_safe_scope(scope: &str) -> bool {
+    !scope.is_empty()
+        && scope.len() <= 64
+        && scope != "."
+        && scope != ".."
+        && scope
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// Hard P0 isolation guard invoked from `host_tools` before mutating workspace paths.
+///
+/// Enforces:
+/// - Never delete or move `cad_out/` itself or `cad_templates/`.
+/// - Never delete, move, or overwrite files inside another session's `cad_out/<other>/` folder.
+/// - Never delete, move, or overwrite pre-existing flat files directly under `cad_out/<file>`.
+/// - Always allow operations inside the caller's own `cad_out/<task_id>/` subfolder.
+pub(crate) fn guard_cad_out_mutation(
+    task_id: &str,
+    ws_root: &Path,
+    tool_name: &str,
+    args: &Value,
+) -> Result<()> {
+    let checks: Vec<(&str, bool)> = match tool_name {
+        "delete_path" => vec![("path", true)],
+        "rename_path" => vec![("path", true), ("to", false)],
+        "copy_path" => vec![("to", false)],
+        "write_file" | "edit_file" | "replace_range" => vec![("path", false)],
+        _ => return Ok(()),
+    };
+    let canon_root = ws_root
+        .canonicalize()
+        .unwrap_or_else(|_| ws_root.to_path_buf());
+    let own_scope = sanitize_task_scope(task_id);
+    for (field, is_delete_or_move_src) in checks {
+        let Some(raw) = args.get(field).and_then(Value::as_str) else {
+            continue;
+        };
+        let Ok(abs_target) = crate::tools::file_edit::workspace_path(ws_root, raw) else {
+            continue;
+        };
+        let Ok(rel) = abs_target.strip_prefix(&canon_root) else {
+            continue;
+        };
+        let comps: Vec<&str> = rel
+            .components()
+            .filter_map(|c| match c {
+                Component::Normal(s) => s.to_str(),
+                _ => None,
+            })
+            .collect();
+        let Some(top) = comps.first().copied() else {
+            continue;
+        };
+        if top == "cad_templates" {
+            bail!(
+                "CAD_TEMPLATES_PROTECTED: refusing to mutate template assets ('{}').",
+                raw
+            );
+        }
+        if top != OUTPUT_SUBDIR {
+            continue;
+        }
+        if comps.len() == 1 {
+            bail!(
+                "CAD_OUT_DELETE_DENIED: refusing to delete or move the shared cad_out/ directory. Write outputs under 'cad_out/{own_scope}/' instead."
+            );
+        }
+        let child = comps[1];
+        if child == own_scope {
+            continue;
+        }
+        if is_delete_or_move_src {
+            bail!(
+                "CAD_OUT_DELETE_DENIED: refusing to delete or move '{}' (outside your session folder 'cad_out/{own_scope}/'). Save new outputs into 'cad_out/{own_scope}/' or pick a new versioned filename (e.g. _v2.dxf).",
+                raw
+            );
+        }
+        if comps.len() >= 3 {
+            bail!(
+                "CAD_OUT_WRITE_DENIED: refusing to write into another session's folder ('{}'). Write into 'cad_out/{own_scope}/' instead.",
+                raw
+            );
+        }
+        if abs_target.exists() {
+            bail!(
+                "CAD_OUT_OVERWRITE_DENIED: refusing to overwrite existing shared file '{}'. Write into 'cad_out/{own_scope}/' or pick a new versioned filename.",
+                raw
+            );
+        }
+    }
+    Ok(())
 }
 
 fn is_safe_id(id: &str) -> bool {
@@ -269,47 +398,103 @@ pub async fn render_template(
     let Some(entry) = entries.into_iter().find(|e| e.id == req.id) else {
         return json_err(StatusCode::NOT_FOUND, "TEMPLATE_NOT_FOUND", format!("unknown template '{}'", req.id));
     };
-    if entry.title_block_slots.is_empty() {
-        return json_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "SLOTS_MISSING",
-            format!("template '{}' missing title_block_slots metadata", req.id),
-        );
-    }
-
-    let spec_path = tpl_dir.join(format!("{}.spec.json", req.id));
-    let spec_raw = match tokio::fs::read(&spec_path).await {
-        Ok(b) => b,
-        Err(e) => {
-            return json_err(
-                StatusCode::NOT_FOUND,
-                "SPEC_MISSING",
-                format!("cannot read {}: {e}", spec_path.display()),
-            );
-        }
-    };
-    let mut spec: Value = match serde_json::from_slice(&spec_raw) {
-        Ok(v) => v,
-        Err(e) => {
-            return json_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "SPEC_INVALID",
-                format!("invalid spec json: {e}"),
-            );
-        }
-    };
-
     let now = Local::now();
     let today_cn = now.format("%Y年%m月%d日").to_string();
-    if let Err(e) = apply_title_block_overrides(&mut spec, &entry.title_block_slots, &req.fields, &today_cn) {
-        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "SLOT_APPLY_FAILED", e);
-    }
-    let spec_bytes = match serde_json::to_vec(&spec) {
-        Ok(b) => b,
-        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "SPEC_ENCODE_FAILED", e.to_string()),
+    let use_parametric = has_parametric_builder(&req.id);
+    let _ = has_any_param(&req.params);
+    let (spec_bytes, computed_metrics) = if use_parametric {
+        let (spec, summary) =
+            match build_parametric_spec(&req.id, &tpl_dir, &req.fields, &req.params, &today_cn) {
+                Ok(pair) => pair,
+                Err(e) => return json_err(StatusCode::BAD_REQUEST, "INVALID_PARAMS", e),
+            };
+        let bytes = match serde_json::to_vec(&spec) {
+            Ok(b) => b,
+            Err(e) => {
+                return json_err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "SPEC_ENCODE_FAILED",
+                    e.to_string(),
+                );
+            }
+        };
+        (bytes, Some(summary.metrics))
+    } else {
+        if entry.title_block_slots.is_empty() {
+            return json_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "SLOTS_MISSING",
+                format!("template '{}' missing title_block_slots metadata", req.id),
+            );
+        }
+        let spec_path = tpl_dir.join(format!("{}.spec.json", req.id));
+        let spec_raw = match tokio::fs::read(&spec_path).await {
+            Ok(b) => b,
+            Err(e) => {
+                return json_err(
+                    StatusCode::NOT_FOUND,
+                    "SPEC_MISSING",
+                    format!("cannot read {}: {e}", spec_path.display()),
+                );
+            }
+        };
+        let mut spec: Value = match serde_json::from_slice(&spec_raw) {
+            Ok(v) => v,
+            Err(e) => {
+                return json_err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "SPEC_INVALID",
+                    format!("invalid spec json: {e}"),
+                );
+            }
+        };
+        if let Err(e) = apply_title_block_overrides(&mut spec, &entry.title_block_slots, &req.fields, &today_cn) {
+            return json_err(StatusCode::INTERNAL_SERVER_ERROR, "SLOT_APPLY_FAILED", e);
+        }
+        let bytes = match serde_json::to_vec(&spec) {
+            Ok(b) => b,
+            Err(e) => {
+                return json_err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "SPEC_ENCODE_FAILED",
+                    e.to_string(),
+                );
+            }
+        };
+        (bytes, None)
     };
 
-    let out_dir = ws_root.join(OUTPUT_SUBDIR);
+    let scope = match req.task_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(tid) => {
+            if !tid.starts_with("task_") {
+                return json_err(
+                    StatusCode::BAD_REQUEST,
+                    "INVALID_TASK_SCOPE",
+                    "task_id must start with task_",
+                );
+            }
+            let exists = match crate::server::agent_service::open_db(&ws_root) {
+                Ok(db) => db
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM agent_tasks WHERE id=?1)",
+                        [tid],
+                        |r| r.get::<_, bool>(0),
+                    )
+                    .unwrap_or(false),
+                Err(_) => false,
+            };
+            if !exists {
+                return json_err(
+                    StatusCode::NOT_FOUND,
+                    "INVALID_TASK_SCOPE",
+                    format!("unknown task_id '{tid}'"),
+                );
+            }
+            sanitize_task_scope(tid)
+        }
+        None => DIRECT_SCOPE.to_owned(),
+    };
+    let out_dir = ws_root.join(OUTPUT_SUBDIR).join(&scope);
     if let Err(e) = tokio::fs::create_dir_all(&out_dir).await {
         return json_err(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -329,13 +514,19 @@ pub async fn render_template(
     let dwg_s = dwg_abs.to_string_lossy().into_owned();
     let jpg_s = jpg_abs.to_string_lossy().into_owned();
 
+    let Ok(_render_permit) = RENDER_SEM.acquire().await else {
+        return json_err(StatusCode::SERVICE_UNAVAILABLE, "RENDER_BUSY", "render queue closed");
+    };
     let create_args = vec![
         "annotate".into(), "--create".into(), "-".into(),
         "-o".into(), dxf_s.clone(), "--json".into(),
     ];
     let create_json = match run_cad_cmd(&bin, &create_args, Some(&spec_bytes)).await {
         Ok(v) => v,
-        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "CREATE_DXF_FAILED", e),
+        Err(e) => {
+            cleanup_render_artifacts(&[&dxf_abs, &dwg_abs, &jpg_abs]).await;
+            return json_err(StatusCode::INTERNAL_SERVER_ERROR, "CREATE_DXF_FAILED", e);
+        }
     };
     let entities_created = create_json
         .get("entities_created")
@@ -347,6 +538,7 @@ pub async fn render_template(
         "-o".into(), dwg_s.clone(), "--allow-lossy-dwg".into(), "--json".into(),
     ];
     if let Err(e) = run_cad_cmd(&bin, &dwg_args, None).await {
+        cleanup_render_artifacts(&[&dxf_abs, &dwg_abs, &jpg_abs]).await;
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "CONVERT_DWG_FAILED", e);
     }
 
@@ -356,13 +548,17 @@ pub async fn render_template(
         "--max-px".into(), "1200".into(), "--max-kb".into(), "120".into(), "--json".into(),
     ];
     if let Err(e) = run_cad_cmd(&bin, &render_args, None).await {
+        cleanup_render_artifacts(&[&dxf_abs, &dwg_abs, &jpg_abs]).await;
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "RENDER_JPG_FAILED", e);
     }
 
     let audit_args = vec!["audit".into(), dxf_s, "--json".into()];
     let audit_json = match run_cad_cmd(&bin, &audit_args, None).await {
         Ok(v) => v,
-        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "AUDIT_FAILED", e),
+        Err(e) => {
+            cleanup_render_artifacts(&[&dxf_abs, &dwg_abs, &jpg_abs]).await;
+            return json_err(StatusCode::INTERNAL_SERVER_ERROR, "AUDIT_FAILED", e);
+        }
     };
     let audit_ok = audit_json.get("ok").and_then(Value::as_bool).unwrap_or(false);
     let dim_overridden = count_dim_overridden(&audit_json);
@@ -371,33 +567,35 @@ pub async fn render_template(
         ok: true,
         id: entry.id,
         title: entry.title,
-        dxf_path: format!("{OUTPUT_SUBDIR}/{dxf_name}"),
-        dwg_path: format!("{OUTPUT_SUBDIR}/{dwg_name}"),
-        jpg_path: format!("{OUTPUT_SUBDIR}/{jpg_name}"),
-        preview_url: format!("/agent/cad-templates/output/{jpg_name}"),
-        dxf_url: format!("/agent/cad-templates/output/{dxf_name}"),
-        dwg_url: format!("/agent/cad-templates/output/{dwg_name}"),
+        dxf_path: format!("{OUTPUT_SUBDIR}/{scope}/{dxf_name}"),
+        dwg_path: format!("{OUTPUT_SUBDIR}/{scope}/{dwg_name}"),
+        jpg_path: format!("{OUTPUT_SUBDIR}/{scope}/{jpg_name}"),
+        preview_url: format!("/agent/cad-templates/output/{scope}/{jpg_name}"),
+        dxf_url: format!("/agent/cad-templates/output/{scope}/{dxf_name}"),
+        dwg_url: format!("/agent/cad-templates/output/{scope}/{dwg_name}"),
         entities_created,
         audit_ok,
         dim_overridden,
         elapsed_ms: t0.elapsed().as_millis() as u64,
+        computed_metrics,
     };
     (StatusCode::OK, Json(resp)).into_response()
 }
 
-/// `GET /agent/cad-templates/output/{name}` — serve generated template output strictly from `cad_out/`.
-pub async fn get_output_file(
-    State(state): State<AgentServiceState>,
-    AxumPath(name): AxumPath<String>,
-) -> Response {
-    if !is_safe_output_name(&name) {
+async fn serve_cad_out_file(state: &AgentServiceState, rel_parts: &[&str], name: &str) -> Response {
+    if !is_safe_output_name(name) {
         return json_err(StatusCode::BAD_REQUEST, "INVALID_FILE_NAME", "invalid output file name");
     }
     let out_dir = state.workspace.root().join(OUTPUT_SUBDIR);
     let Ok(canon_dir) = tokio::fs::canonicalize(&out_dir).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let Ok(canon_file) = tokio::fs::canonicalize(canon_dir.join(&name)).await else {
+    let mut target = canon_dir.clone();
+    for part in rel_parts {
+        target.push(part);
+    }
+    target.push(name);
+    let Ok(canon_file) = tokio::fs::canonicalize(&target).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
     if !canon_file.starts_with(&canon_dir) {
@@ -433,6 +631,25 @@ pub async fn get_output_file(
         bytes,
     )
         .into_response()
+}
+
+/// `GET /agent/cad-templates/output/{name}` — backward-compatible flat `cad_out/` serving.
+pub async fn get_output_file(
+    State(state): State<AgentServiceState>,
+    AxumPath(name): AxumPath<String>,
+) -> Response {
+    serve_cad_out_file(&state, &[], &name).await
+}
+
+/// `GET /agent/cad-templates/output/{scope}/{name}` — serve session-scoped `cad_out/<scope>/` outputs.
+pub async fn get_output_file_scoped(
+    State(state): State<AgentServiceState>,
+    AxumPath((scope, name)): AxumPath<(String, String)>,
+) -> Response {
+    if !is_safe_scope(&scope) {
+        return json_err(StatusCode::BAD_REQUEST, "INVALID_SCOPE", "invalid output scope");
+    }
+    serve_cad_out_file(&state, &[scope.as_str()], &name).await
 }
 
 #[cfg(test)]
@@ -471,5 +688,38 @@ mod tests {
         apply_title_block_overrides(&mut spec, &slots, &fields, "2026年12月24日").unwrap();
         assert_eq!(spec["entities"][1]["value"], "富民抽水蓄能 一标");
         assert_eq!(spec["entities"][2]["value"], "2026年12月24日");
+    }
+
+    #[test]
+    fn guard_cad_out_blocks_cross_session_and_shared_deletes() {
+        let ws = std::env::temp_dir().join(format!("cad_guard_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&ws);
+        std::fs::create_dir_all(ws.join("cad_out/task_a")).unwrap();
+        std::fs::create_dir_all(ws.join("cad_out/task_b")).unwrap();
+        std::fs::create_dir_all(ws.join("cad_templates/14ju")).unwrap();
+        std::fs::write(ws.join("cad_out/shared.dxf"), b"x").unwrap();
+        std::fs::write(ws.join("cad_out/task_a/r1.dxf"), b"a").unwrap();
+        std::fs::write(ws.join("cad_out/task_b/draft.dxf"), b"b").unwrap();
+
+        // Blocked: deleting cad_out root, other session, flat shared file, cad_templates
+        assert!(guard_cad_out_mutation("task_b", &ws, "delete_path", &json!({"path": "cad_out", "recursive": true})).is_err());
+        assert!(guard_cad_out_mutation("task_b", &ws, "delete_path", &json!({"path": "cad_out/task_a/r1.dxf"})).is_err());
+        assert!(guard_cad_out_mutation("task_b", &ws, "delete_path", &json!({"path": "cad_out/task_a", "recursive": true})).is_err());
+        assert!(guard_cad_out_mutation("task_b", &ws, "delete_path", &json!({"path": "cad_out/shared.dxf"})).is_err());
+        assert!(guard_cad_out_mutation("task_b", &ws, "delete_path", &json!({"path": "cad_templates/14ju/a3_blank_1to75.dxf"})).is_err());
+        assert!(guard_cad_out_mutation("task_b", &ws, "write_file", &json!({"path": "cad_templates/14ju/evil.spec.json", "content": "{}"})).is_err());
+        assert!(guard_cad_out_mutation("task_b", &ws, "copy_path", &json!({"from": "a", "to": "cad_templates/14ju/x.dxf"})).is_err());
+        assert!(guard_cad_out_mutation("task_b", &ws, "rename_path", &json!({"path": "cad_out/task_a/r1.dxf", "to": "cad_out/task_b/stolen.dxf"})).is_err());
+        assert!(guard_cad_out_mutation("task_b", &ws, "write_file", &json!({"path": "cad_out/task_a/overwrite.dxf", "content": "x"})).is_err());
+        assert!(guard_cad_out_mutation("task_b", &ws, "copy_path", &json!({"from": "a", "to": "cad_out/shared.dxf"})).is_err());
+
+        // Allowed: deleting/writing inside own session folder, creating brand-new temp file outside cad_out
+        assert!(guard_cad_out_mutation("task_b", &ws, "delete_path", &json!({"path": "cad_out/task_b/draft.dxf"})).is_ok());
+        assert!(guard_cad_out_mutation("task_b", &ws, "write_file", &json!({"path": "cad_out/task_b/new.dxf", "content": "ok"})).is_ok());
+        assert!(guard_cad_out_mutation("task_b", &ws, "delete_path", &json!({"path": "tmp_note.txt"})).is_ok());
+        // Allowed: non-existing flat file write for backward compat
+        assert!(guard_cad_out_mutation("task_b", &ws, "write_file", &json!({"path": "cad_out/brand_new_flat.dxf", "content": "ok"})).is_ok());
+
+        let _ = std::fs::remove_dir_all(&ws);
     }
 }

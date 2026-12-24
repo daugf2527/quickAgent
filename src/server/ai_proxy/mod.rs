@@ -224,6 +224,10 @@ impl AgentServices {
                 "/agent/cad-templates/output/{name}",
                 get(crate::server::cad_templates::get_output_file),
             )
+            .route(
+                "/agent/cad-templates/output/{scope}/{name}",
+                get(crate::server::cad_templates::get_output_file_scoped),
+            )
             .route("/agent/star.png", get(crate::server::agent_web::star_png))
             .route("/agent/logo.png", get(crate::server::agent_web::star_png))
             .route("/agent/favicon.png", get(crate::server::agent_web::favicon_png))

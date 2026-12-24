@@ -13,6 +13,24 @@ export interface TitleBlockSlot {
   default: string
 }
 
+export interface ParamFieldOption {
+  value: string
+  label: string
+}
+
+export interface ParamFieldDef {
+  key: string
+  label: string
+  type?: 'number' | 'select' | 'text' | 'checkbox'
+  default: number | string | boolean
+  min?: number
+  max?: number
+  step?: number
+  integer?: boolean
+  options?: ParamFieldOption[]
+  placeholder?: string
+}
+
 export interface CadTemplateItem {
   id: string
   title: string
@@ -25,6 +43,7 @@ export interface CadTemplateItem {
   master_dxf: string
   spec_file?: string
   title_block_slots?: TitleBlockSlot[]
+  param_fields?: ParamFieldDef[]
   preview_url: string
   thumb_url: string
 }
@@ -43,6 +62,7 @@ interface DirectRenderResult {
   audit_ok: boolean
   dim_overridden: number
   elapsed_ms: number
+  computed_metrics?: Record<string, number | string>
 }
 
 const CATALOG_URL = '/agent/assets/cad-templates/14ju/catalog.json'
@@ -67,20 +87,53 @@ function todayStr(): string {
   return `${y}-${m}-${day}`
 }
 
-export function buildTemplateDirective(tpl: CadTemplateItem, userText: string): string {
+export function buildTemplateDirective(tpl: CadTemplateItem, userText: string, taskId?: string): string {
   const hostPath = tpl.master_dxf.replace(/^workspace\//, '')
   const today = todayStr()
   const scaleNum = Number(tpl.scale.split(':')[1]) || 75
   const marginModel = 4 * scaleNum
+  const sessionScope = taskId && /^task_[a-zA-Z0-9_-]+$/.test(taskId) ? taskId : 'draft_new'
+  const outDir = `workspace/cad_out/${sessionScope}`
   const header = [
-    `【套用十四局 CAD 模板：${tpl.title}（${tpl.paper} ${tpl.scale}）| 日期：${today} | cad_eval 路径：${tpl.master_dxf} | 宿主工具路径：${hostPath}】`,
-    `请直接调用 cad_eval 打开 cad.open("${tpl.master_dxf}", { layout: "Model", auto_rotate: false })（无需盲搜目录；不要多次反复翻 cad.dts()，参考母版图层直接一次出图），在一个脚本里完成：`,
+    `【套用十四局 CAD 模板：${tpl.title}（${tpl.paper} ${tpl.scale}）| 日期：${today} | cad_eval 路径：${tpl.master_dxf} | 宿主工具路径：${hostPath} | 本会话输出目录：${outDir}/】`,
+    `请直接调用 cad_eval 打开 cad.open("${tpl.master_dxf}", { layout: "Model", auto_rotate: false })（注意路径根差异：cad_eval 必须带 workspace/ 前缀，而 stat_paths/list_dir/read_file 等宿主工具省略 workspace/；不要多次反复翻 cad.dts()，参考母版图层直接一次出图），在一个脚本里完成：`,
     `1) 用 beginEdit().protect({ layers: ["z外框","z内框","图框及标题栏","LOGO_BLUE","LOGO_RED"] }) 锁死十四局图框、标题栏固定网格与红蓝双色电建徽标；`,
-    `2) 标题栏可变字段在「图签填写」层（日期填 ${today}，严禁写 1970-01-01），空白引导框在「占位引导」层，这两层可直接 delete 后重绘写入新文字；`,
-    `3) 避障排版（强制）：所有构件/炮孔/锚杆/端头文字标注与引线严禁硬写坐标堆叠，须调纯 Rust 引擎 cad.layoutLabels(labels, obstacles, { mode: "boundary", margin: ${marginModel} })（obstacles 传各子图/轮廓/表头 [xMin,yMin,xMax,yMax]）按返回的 placement.pos 与 placement.leader 绘制无交叉折线引线；长说明必须分行或用编号①②③引至图注表，文字严禁压在图形/填充/尺寸线上；`,
-    `4) 保存 DXF（workspace/...）后用 cad.open(outDxf).texts() 逐对检测 bbox 重叠（返回 text_overlaps），须确认重叠为 0（如有重叠当场改新文件名重排）后再 doc.saveAs() 转 DWG → cad.render() 出 JPG 预览 → doc.audit() 校验并汇报。`,
+    `2) 标题栏可变字段在「图签填写」层（日期填 ${today}，严禁写 1970-01-01），空白引导框在「占位引导」层；修改任何已有说明文字/表项前必须先删除旧实体句柄再重绘，防止双层压字；`,
+    `3) 避障排版（强制）：仅对主视图构件/炮孔/锚杆文字标注调 cad.layoutLabels(labels, obstacles, { mode: "boundary", margin: ${marginModel} })（严禁对标题栏「图签填写」或表格单元格调用 mode:"boundary"！），按返回的 placement.pos 与 leader 绘制无交叉折线引线；`,
+    `4) 【删图红线】所有 DXF/DWG/JPG 一律只写入本会话专属目录 ${outDir}/ 并使用带版本后缀的文件名（如 _r1.dxf/_r2.dxf）；严禁调用 io.list("cad_out") 后批量删除，严禁删除或覆盖公共 cad_out/ 根目录、模板目录或其他会话子目录文件（后端已硬拦截）；`,
+    `5) 保存后用 cad.open(outDxf).texts() 检测 bbox 重叠（返回 text_overlaps），确认重叠为 0 后再 doc.saveAs() 转 DWG → cad.render() 出 JPG 预览 → doc.audit() 校验并汇报。`,
   ].join('\n')
   return userText ? `${header}\n具体需求：${userText}` : `${header}\n具体需求：${tpl.default_prompt}`
+}
+
+function formatComputedMetrics(metrics?: Record<string, number | string>): string {
+  if (!metrics) return ''
+  const parts: string[] = []
+  if (metrics.net_m2 !== undefined) parts.push(`净空 ${metrics.net_m2}m²`)
+  if (metrics.shotcrete_m3_per_m !== undefined) parts.push(`喷砼 ${metrics.shotcrete_m3_per_m}m³/m`)
+  if (metrics.bolt_m_per_m !== undefined) parts.push(`锚杆 ${metrics.bolt_m_per_m}m/m`)
+  if (metrics.mesh_kg_per_m !== undefined) parts.push(`网片 ${metrics.mesh_kg_per_m}kg/m`)
+  if (metrics.total_holes !== undefined) parts.push(`${metrics.total_holes}孔`)
+  if (metrics.total_charge_kg !== undefined) parts.push(`总药量 ${metrics.total_charge_kg}kg`)
+  if (metrics.powder_factor_kg_m3 !== undefined) parts.push(`单耗 ${metrics.powder_factor_kg_m3}kg/m³`)
+  if (metrics.max_delay_label !== undefined && metrics.max_delay_kg !== undefined) {
+    parts.push(`最大单段 ${metrics.max_delay_label} ${metrics.max_delay_kg}kg`)
+  }
+  if (metrics.steel_kg_per_m !== undefined) parts.push(`钢拱架 ${metrics.steel_kg_per_m}kg/m`)
+  if (metrics.pipe_m_per_m !== undefined) parts.push(`管棚 ${metrics.pipe_m_per_m}m/m`)
+  if (metrics.total_vol_m3 !== undefined) parts.push(`总方量 ${metrics.total_vol_m3}m³`)
+  if (metrics.seg_vol_m3 !== undefined) parts.push(`单仓 ${metrics.seg_vol_m3}m³`)
+  if (metrics.step_count !== undefined) parts.push(`${metrics.step_count}道工序`)
+  if (metrics.gold_master !== undefined) parts.push(`${metrics.gold_master}金母版`)
+  if (metrics.blocks_inserted !== undefined) parts.push(`嵌入${metrics.blocks_inserted}真图块`)
+  if (metrics.shotcrete_area_err_pct !== undefined) parts.push(`算量误差${metrics.shotcrete_area_err_pct}%`)
+  if (metrics.lining_m3_per_m !== undefined) parts.push(`二衬 ${metrics.lining_m3_per_m}m³/m`)
+  if (metrics.grout_hole_count !== undefined) parts.push(`灌浆 ${metrics.grout_hole_count}孔/环`)
+  if (metrics.grout_m_per_ring !== undefined) parts.push(`钻孔 ${metrics.grout_m_per_ring}m/环`)
+  if (metrics.ext_depth_m !== undefined) parts.push(`位移计 ${metrics.ext_depth_m}m`)
+  if (metrics.ditch_mm !== undefined) parts.push(`排水沟 ${metrics.ditch_mm}`)
+  if (metrics.vent_clear_mm !== undefined) parts.push(`风筒净距 ${metrics.vent_clear_mm}mm`)
+  return parts.join(' · ')
 }
 
 export function useCadTemplate(key: string) {
@@ -158,12 +211,13 @@ export function CadTemplateTag({ tpl, busy }: { tpl: TemplateState; busy: boolea
   )
 }
 
-export function CadTemplatePicker({ tpl, busy }: { tpl: TemplateState; busy: boolean }) {
+export function CadTemplatePicker({ tpl, busy, taskId }: { tpl: TemplateState; busy: boolean; taskId?: string }) {
   const [open, setOpen] = useState(false)
   const [cat, setCat] = useState('全部')
   const [zoomItem, setZoomItem] = useState<CadTemplateItem>()
   const [showDirectForm, setShowDirectForm] = useState(false)
   const [fields, setFields] = useState<Record<string, string>>({})
+  const [params, setParams] = useState<Record<string, string>>({})
   const [rendering, setRendering] = useState(false)
   const [renderError, setRenderError] = useState<string>()
   const [renderResult, setRenderResult] = useState<DirectRenderResult>()
@@ -178,10 +232,15 @@ export function CadTemplatePicker({ tpl, busy }: { tpl: TemplateState; busy: boo
     const todayCn = `${d.getFullYear()}年${String(d.getMonth() + 1).padStart(2, '0')}月${String(d.getDate()).padStart(2, '0')}日`
     const init: Record<string, string> = {}
     for (const slot of item.title_block_slots ?? []) {
-      init[slot.key] = slot.key === 'date' && slot.default === '<<日期>>' ? todayCn : slot.default
+      init[slot.key] = slot.key === 'date' ? todayCn : slot.default
+    }
+    const initParams: Record<string, string> = {}
+    for (const pf of item.param_fields ?? []) {
+      initParams[pf.key] = String(pf.default)
     }
     setFields(init)
-    setShowDirectForm(false)
+    setParams(initParams)
+    setShowDirectForm(Boolean(item.param_fields?.length))
     setRenderError(undefined)
     setRenderResult(undefined)
     setCopiedPath(false)
@@ -193,10 +252,44 @@ export function CadTemplatePicker({ tpl, busy }: { tpl: TemplateState; busy: boo
     setRenderError(undefined)
     setCopiedPath(false)
     try {
+      const parsedParams: Record<string, number | string | boolean> = {}
+      for (const pf of item.param_fields ?? []) {
+        const kind = pf.type ?? 'number'
+        const raw = params[pf.key] ?? ''
+        if (kind === 'checkbox') {
+          parsedParams[pf.key] = raw === 'true'
+          continue
+        }
+        const trimmed = raw.trim()
+        if (!trimmed) continue
+        if (kind === 'select' || kind === 'text') {
+          parsedParams[pf.key] = trimmed
+          continue
+        }
+        const n = Number(trimmed)
+        if (!Number.isFinite(n)) {
+          setRenderError(`${pf.label} 必须是数字`)
+          return
+        }
+        parsedParams[pf.key] = pf.integer ? Math.round(n) : n
+      }
+      // Only forward title-block fields explicitly edited by the user (and never `<<...>>`
+      // placeholders) so dynamic parametric titles/scales are never clobbered by stale defaults.
+      const changedFields: Record<string, string> = {}
+      for (const slot of item.title_block_slots ?? []) {
+        const val = (fields[slot.key] ?? '').trim()
+        if (!val || val.includes('<<')) continue
+        if (val !== slot.default) changedFields[slot.key] = val
+      }
       const res = await fetch('/agent/cad-templates/render', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: item.id, fields }),
+        body: JSON.stringify({
+          id: item.id,
+          fields: changedFields,
+          params: parsedParams,
+          task_id: taskId && /^task_[a-zA-Z0-9_-]+$/.test(taskId) ? taskId : undefined,
+        }),
       })
       const data = await res.json().catch(() => null)
       if (!res.ok || !data?.ok) {
@@ -419,6 +512,70 @@ export function CadTemplatePicker({ tpl, busy }: { tpl: TemplateState; busy: boo
                   void runDirectRender(zoomItem)
                 }}
               >
+                {zoomItem.param_fields?.length ? (
+                  <div className={css.paramSection}>
+                    <div className={css.paramTitle}>工程直出参数（纯 Rust 实算，约 0.2s）</div>
+                    <div className={css.paramGrid}>
+                      {zoomItem.param_fields.map((pf) => {
+                        const kind = pf.type ?? 'number'
+                        if (kind === 'select') {
+                          return (
+                            <label key={pf.key} className={css.directField}>
+                              <span>{pf.label}</span>
+                              <select
+                                value={params[pf.key] ?? String(pf.default)}
+                                onChange={(e) => setParams((prev) => ({ ...prev, [pf.key]: e.target.value }))}
+                              >
+                                {(pf.options ?? []).map((opt) => (
+                                  <option key={opt.value} value={opt.value}>{opt.label}</option>
+                                ))}
+                              </select>
+                            </label>
+                          )
+                        }
+                        if (kind === 'checkbox') {
+                          return (
+                            <label key={pf.key} className={css.directCheck}>
+                              <input
+                                type="checkbox"
+                                checked={(params[pf.key] ?? String(pf.default)) === 'true'}
+                                onChange={(e) => setParams((prev) => ({ ...prev, [pf.key]: e.target.checked ? 'true' : 'false' }))}
+                              />
+                              <span>{pf.label}</span>
+                            </label>
+                          )
+                        }
+                        if (kind === 'text') {
+                          return (
+                            <label key={pf.key} className={`${css.directField} ${css.directWide}`}>
+                              <span>{pf.label}</span>
+                              <input
+                                type="text"
+                                placeholder={pf.placeholder}
+                                value={params[pf.key] ?? ''}
+                                maxLength={220}
+                                onChange={(e) => setParams((prev) => ({ ...prev, [pf.key]: e.target.value }))}
+                              />
+                            </label>
+                          )
+                        }
+                        return (
+                          <label key={pf.key} className={css.directField}>
+                            <span>{pf.label}</span>
+                            <input
+                              type="number"
+                              min={pf.min}
+                              max={pf.max}
+                              step={pf.step}
+                              value={params[pf.key] ?? ''}
+                              onChange={(e) => setParams((prev) => ({ ...prev, [pf.key]: e.target.value }))}
+                            />
+                          </label>
+                        )
+                      })}
+                    </div>
+                  </div>
+                ) : null}
                 <div className={css.directGrid}>
                   {zoomItem.title_block_slots.map((slot) => (
                     <label key={slot.key} className={css.directField}>
@@ -444,7 +601,8 @@ export function CadTemplatePicker({ tpl, busy }: { tpl: TemplateState; busy: boo
               <div className={css.directOk}>
                 <span>
                   已直出 · <strong>{renderResult.elapsed_ms}ms</strong> · {renderResult.entities_created} 实体 ·{' '}
-                  {renderResult.audit_ok ? 'audit 通过' : 'audit 待查'} · 覆写标注 {renderResult.dim_overridden}
+                  {renderResult.audit_ok ? 'audit 通过' : 'audit 待查'} · 覆写 {renderResult.dim_overridden}
+                  {renderResult.computed_metrics ? ` · ${formatComputedMetrics(renderResult.computed_metrics)}` : ''}
                 </span>
                 <div className={css.directLinks}>
                   <a href={renderResult.dwg_url} download>下载 DWG</a>
