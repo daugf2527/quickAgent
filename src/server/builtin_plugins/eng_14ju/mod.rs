@@ -42,7 +42,7 @@ const DEFAULT_RAG_V2_URL: &str = "http://127.0.0.1:9100";
 const DOCX_INSPECT_DEFAULT_TIMEOUT_SECS: u64 = 30;
 const DOCX_INSPECT_MIN_TIMEOUT_SECS: u64 = 5;
 const DOCX_INSPECT_MAX_TIMEOUT_SECS: u64 = 120;
-const DOCX_INSPECT_DEFAULT_LIMIT: u64 = 120;
+const DOCX_INSPECT_DEFAULT_LIMIT: u64 = 300;
 const DOCX_INSPECT_MAX_LIMIT: u64 = 500;
 const DOCX_TRACK_CHANGES_DEFAULT_TIMEOUT_SECS: u64 = 120;
 const DOCX_TRACK_CHANGES_MIN_TIMEOUT_SECS: u64 = 10;
@@ -333,9 +333,11 @@ async fn execute_docx_inspect(
         .unwrap_or(DOCX_INSPECT_DEFAULT_LIMIT)
         .clamp(1, DOCX_INSPECT_MAX_LIMIT);
     let search = args["search"].as_str().unwrap_or("").trim().to_owned();
-    let include_tables = args["include_tables"].as_bool().unwrap_or(true);
+    let include_tables = args["include_tables"]
+        .as_bool()
+        .unwrap_or(offset == 0 || !search.is_empty());
     let include_text = args["include_text"].as_bool().unwrap_or(true);
-    let check_standards = args["check_standards"].as_bool().unwrap_or(true);
+    let check_standards = args["check_standards"].as_bool().unwrap_or(offset == 0);
     let timeout_secs = args["timeout_secs"]
         .as_u64()
         .unwrap_or(DOCX_INSPECT_DEFAULT_TIMEOUT_SECS)
@@ -900,6 +902,7 @@ async fn execute_docx_track_changes(
     let mut summary = json!({
         "ok": true,
         "dry_run": dry_run,
+        "elapsed_ms": elapsed_ms,
         "applied_count": report["applied_count"],
         "skipped_count": report["skipped_count"],
         "skipped": report["skipped"],
@@ -915,10 +918,19 @@ async fn execute_docx_track_changes(
     if let Some(obj) = summary.as_object_mut() {
         for field in [
             "engine",
+            "written",
+            "duration_ms",
+            "applied_items_count",
+            "applied_occurrences_count",
+            "deduped_comments",
+            "deduped_comment_bubbles",
+            "routed_to_fallback",
             "warnings",
             "dropped_comments",
             "adeu_skipped_details",
+            "dup_ids",
             "dup_ids_fixed",
+            "comment_id_overlaps",
             "comment_collisions_fixed",
             "strict_reject_mismatches",
             "verification_ok",
@@ -2320,8 +2332,9 @@ async fn execute_scan_blueprint_extract(workspace: Arc<Workspace>, args: Value) 
         .filter(|s| !s.is_empty())
     {
         cmd.arg("--ocr-api-url").arg(ocr_url);
-    } else if let Ok(env_ocr) = env::var("OCR_API_URL")
-        && !env_ocr.trim().is_empty()
+    } else if let Some(env_ocr) = ["GLM_OCR_BASE_URL", "ANYDOC_GLM_BASE_URL", "OCR_API_URL"]
+        .into_iter()
+        .find_map(|k| env::var(k).ok().filter(|v| !v.trim().is_empty()))
     {
         cmd.arg("--ocr-api-url").arg(env_ocr.trim());
     }

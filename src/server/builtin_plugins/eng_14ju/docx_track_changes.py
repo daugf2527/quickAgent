@@ -390,7 +390,7 @@ def _apply_mixed_revision_to_paragraph(
     match_start: int,
     match_end: int,
     new_text: str | None,
-    comment_id: str,
+    comment_id: str | None,
     author: str,
     date_iso: str,
     id_counter: list[int],
@@ -511,7 +511,7 @@ def _apply_mixed_revision_to_paragraph(
                 if mid_txt:
                     exact_match_items.append(("node", _make_run(mid_txt, r_info["rpr"])))
                 cur_offset = min(r_info["end"], match_end)
-                if r_info["end"] > match_end:
+                if r_info["end"] >= match_end:
                     passed_match = True
                     suf_txt = r_info["text"][match_end - r_info["start"] :]
                     if suf_txt:
@@ -520,9 +520,11 @@ def _apply_mixed_revision_to_paragraph(
     old_substr = "".join(
         t for t, _, _ in _slice_runs_for_range_with_layer(overlapping, match_start, match_end)
     )
-    mid_items: list[tuple[Any, ...]] = [
-        ("node", etree.Element(f"{W}commentRangeStart", {f"{W}id": comment_id}))
-    ]
+    mid_items: list[tuple[Any, ...]] = (
+        [("node", etree.Element(f"{W}commentRangeStart", {f"{W}id": comment_id}))]
+        if comment_id is not None
+        else []
+    )
     del_count = 0
     ins_count = 0
 
@@ -539,31 +541,45 @@ def _apply_mixed_revision_to_paragraph(
                 mid_items.append(middle_raw_anchored[raw_idx][2])
                 raw_idx += 1
 
+        def _emit_segmented_range(seg_start: int, seg_end: int, emit_fn) -> None:
+            cur = seg_start
+            while raw_idx < len(middle_raw_anchored) and middle_raw_anchored[raw_idx][0] < seg_end:
+                anchor = middle_raw_anchored[raw_idx][0]
+                if anchor > cur:
+                    emit_fn(cur, anchor)
+                    cur = anchor
+                _flush_raw_up_to(anchor)
+            if cur < seg_end:
+                emit_fn(cur, seg_end)
+
+        def _emit_equal_slice(s0: int, s1: int) -> None:
+            for txt, rpr, ins_key in _slice_runs_for_range_with_layer(overlapping, s0, s1):
+                if not txt:
+                    continue
+                if ins_key is None:
+                    mid_items.append(("node", _make_run(txt, rpr)))
+                else:
+                    mid_items.append(("wrap_ins", ins_key, _make_run(txt, rpr)))
+
+        def _emit_del_slice(s0: int, s1: int) -> None:
+            nonlocal del_count
+            for txt, rpr, ins_key in _slice_runs_for_range_with_layer(overlapping, s0, s1):
+                if not txt:
+                    continue
+                del_el = _make_del_node(txt, rpr, author, date_iso, id_counter)
+                if ins_key is None:
+                    mid_items.append(("node", del_el))
+                else:
+                    mid_items.append(("wrap_ins", ins_key, del_el))
+                del_count += 1
+
         sm = difflib.SequenceMatcher(a=old_substr, b=new_text, autojunk=False)
         for op, a0, a1, b0, b1 in sm.get_opcodes():
             _flush_raw_up_to(match_start + a0)
             if op == "equal":
-                for txt, rpr, ins_key in _slice_runs_for_range_with_layer(
-                    overlapping, match_start + a0, match_start + a1
-                ):
-                    if not txt:
-                        continue
-                    if ins_key is None:
-                        mid_items.append(("node", _make_run(txt, rpr)))
-                    else:
-                        mid_items.append(("wrap_ins", ins_key, _make_run(txt, rpr)))
+                _emit_segmented_range(match_start + a0, match_start + a1, _emit_equal_slice)
             if op in ("delete", "replace") and a1 > a0:
-                for txt, rpr, ins_key in _slice_runs_for_range_with_layer(
-                    overlapping, match_start + a0, match_start + a1
-                ):
-                    if not txt:
-                        continue
-                    del_el = _make_del_node(txt, rpr, author, date_iso, id_counter)
-                    if ins_key is None:
-                        mid_items.append(("node", del_el))
-                    else:
-                        mid_items.append(("wrap_ins", ins_key, del_el))
-                    del_count += 1
+                _emit_segmented_range(match_start + a0, match_start + a1, _emit_del_slice)
             if op in ("insert", "replace") and b1 > b0:
                 rpr_hits = _slice_runs_for_range_with_layer(
                     overlapping,
@@ -578,8 +594,9 @@ def _apply_mixed_revision_to_paragraph(
                 ins_count += 1
         _flush_raw_up_to(match_end)
 
-    mid_items.append(("node", etree.Element(f"{W}commentRangeEnd", {f"{W}id": comment_id})))
-    mid_items.append(("node", _make_comment_ref_run(comment_id)))
+    if comment_id is not None:
+        mid_items.append(("node", etree.Element(f"{W}commentRangeEnd", {f"{W}id": comment_id})))
+        mid_items.append(("node", _make_comment_ref_run(comment_id)))
 
     # Re-coalesce adjacent fragments belonging to the same original <w:ins>
     final_nodes: list[etree._Element] = []
@@ -619,7 +636,7 @@ def _apply_revision_to_paragraph(
     match_start: int,
     match_end: int,
     new_text: str | None,
-    comment_id: str,
+    comment_id: str | None,
     author: str,
     date_iso: str,
     id_counter: list[int],
@@ -682,7 +699,8 @@ def _apply_revision_to_paragraph(
         if txt:
             new_nodes.append(_make_run(txt, rpr))
 
-    new_nodes.append(etree.Element(f"{W}commentRangeStart", {f"{W}id": comment_id}))
+    if comment_id is not None:
+        new_nodes.append(etree.Element(f"{W}commentRangeStart", {f"{W}id": comment_id}))
 
     del_count = 0
     ins_count = 0
@@ -738,8 +756,9 @@ def _apply_revision_to_paragraph(
                 new_nodes.append(ins_el)
                 ins_count += 1
 
-    new_nodes.append(etree.Element(f"{W}commentRangeEnd", {f"{W}id": comment_id}))
-    new_nodes.append(_make_comment_ref_run(comment_id))
+    if comment_id is not None:
+        new_nodes.append(etree.Element(f"{W}commentRangeEnd", {f"{W}id": comment_id}))
+        new_nodes.append(_make_comment_ref_run(comment_id))
 
     for txt, rpr in suffix_pieces:
         if txt:
@@ -839,6 +858,7 @@ def apply_track_changes(
     total_del = 0
     total_ins = 0
     total_comments = 0
+    deduped_comment_bubbles = 0
 
     for item in revisions:
         if item.para_hint is not None and 0 <= item.para_hint < len(all_paras):
@@ -848,86 +868,99 @@ def apply_track_changes(
         else:
             candidates = all_paras
         matched = False
+        comment_emitted = False
         for p_el in candidates:
-            runs = _collect_direct_text_runs(p_el)
-            if not runs:
-                continue
-            full_text = "".join(r["text"] for r in runs)
-            pos = full_text.find(item.old)
-            if pos < 0:
-                continue
-            before_reject = _para_reject_text(p_el)
-            before_accept = _para_accept_text(p_el)
-            match_end = pos + len(item.old)
-            if item.new is not None and any(
-                r.get("read_only_raw")
-                for r in runs
-                if r["end"] > pos and r["start"] < match_end
-            ):
-                skipped.append(
+            search_from = 0
+            while True:
+                runs = _collect_direct_text_runs(p_el)
+                if not runs:
+                    break
+                full_text = "".join(r["text"] for r in runs)
+                pos = full_text.find(item.old, search_from)
+                if pos < 0:
+                    break
+                before_reject = _para_reject_text(p_el)
+                before_accept = _para_accept_text(p_el)
+                match_end = pos + len(item.old)
+                if item.new is not None and any(
+                    r.get("read_only_raw")
+                    for r in runs
+                    if r["end"] > pos and r["start"] < match_end
+                ):
+                    skipped.append(
+                        {
+                            "old": item.old,
+                            "reason": "crosses_inline_break_or_tab",
+                        }
+                    )
+                    matched = True
+                    if not item.replace_all:
+                        break
+                    search_from = match_end
+                    continue
+                single_pass_accept = (before_accept == full_text)
+                expected_accept = (
+                    full_text[:pos] + item.new + full_text[match_end:]
+                    if item.new is not None
+                    else full_text
+                )
+                comment_id: str | None = None
+                if item.comment and not comment_emitted:
+                    comment_id = str(next_comment_id)
+                    next_comment_id += 1
+                    comment_emitted = True
+                    _append_comment(
+                        comments_root,
+                        comment_id=comment_id,
+                        author=item.author,
+                        initials="AI",
+                        date_iso=date_iso,
+                        body_text=item.comment,
+                    )
+                elif item.comment:
+                    deduped_comment_bubbles += 1
+                d_cnt, i_cnt = _apply_revision_to_paragraph(
+                    p_el=p_el,
+                    runs=runs,
+                    match_start=pos,
+                    match_end=match_end,
+                    new_text=item.new,
+                    comment_id=comment_id,
+                    author=item.author,
+                    date_iso=date_iso,
+                    id_counter=id_counter,
+                )
+                after_accept = _para_accept_text(p_el)
+                after_reject = _para_reject_text(p_el)
+                total_del += d_cnt
+                total_ins += i_cnt
+                if comment_id is not None:
+                    total_comments += 1
+                if single_pass_accept:
+                    accept_ok = (after_accept == expected_accept)
+                elif item.new is None:
+                    accept_ok = (after_accept == before_accept)
+                else:
+                    accept_ok = (
+                        (item.new in after_accept)
+                        and (after_reject == before_reject)
+                    )
+                applied.append(
                     {
                         "old": item.old,
-                        "reason": "crosses_inline_break_or_tab",
+                        "new": item.new,
+                        "comment_id": comment_id,
+                        "del_nodes": d_cnt,
+                        "ins_nodes": i_cnt,
+                        "accept_ok": accept_ok,
+                        "reject_ok": after_reject == before_reject,
                     }
                 )
                 matched = True
-                if not item.replace_all:
+                if not item.replace_all or item.new is None:
                     break
-                continue
-            single_pass_accept = (before_accept == full_text)
-            expected_accept = (
-                full_text[:pos] + item.new + full_text[match_end:]
-                if item.new is not None
-                else full_text
-            )
-            comment_id = str(next_comment_id)
-            next_comment_id += 1
-            _append_comment(
-                comments_root,
-                comment_id=comment_id,
-                author=item.author,
-                initials="AI",
-                date_iso=date_iso,
-                body_text=item.comment,
-            )
-            d_cnt, i_cnt = _apply_revision_to_paragraph(
-                p_el=p_el,
-                runs=runs,
-                match_start=pos,
-                match_end=match_end,
-                new_text=item.new,
-                comment_id=comment_id,
-                author=item.author,
-                date_iso=date_iso,
-                id_counter=id_counter,
-            )
-            after_accept = _para_accept_text(p_el)
-            after_reject = _para_reject_text(p_el)
-            total_del += d_cnt
-            total_ins += i_cnt
-            total_comments += 1
-            if single_pass_accept:
-                accept_ok = (after_accept == expected_accept)
-            elif item.new is None:
-                accept_ok = (after_accept == before_accept)
-            else:
-                accept_ok = (
-                    (item.new in after_accept)
-                    and (after_reject == before_reject)
-                )
-            applied.append(
-                {
-                    "old": item.old,
-                    "new": item.new,
-                    "comment_id": comment_id,
-                    "del_nodes": d_cnt,
-                    "ins_nodes": i_cnt,
-                    "accept_ok": accept_ok,
-                    "reject_ok": after_reject == before_reject,
-                }
-            )
-            matched = True
-            if not item.replace_all:
+                search_from = pos + len(item.new)
+            if matched and not item.replace_all:
                 break
         if not matched:
             in_deleted = any(item.old in _para_deleted_text(p_el) for p_el in all_paras)
@@ -958,6 +991,7 @@ def apply_track_changes(
             "bytes": 0,
             "applied_count": len(applied),
             "skipped_count": len(skipped),
+            "deduped_comment_bubbles": deduped_comment_bubbles,
             "xml_del_count": len(list(doc_root.iter(f"{W}del"))),
             "xml_ins_count": len(list(doc_root.iter(f"{W}ins"))),
             "xml_comment_count": len(list(comments_root.iter(f"{W}comment"))),
@@ -998,6 +1032,7 @@ def apply_track_changes(
                     "bytes": 0,
                     "applied_count": len(applied),
                     "skipped_count": len(skipped),
+                    "deduped_comment_bubbles": deduped_comment_bubbles,
                     "xml_del_count": len(list(vdoc.iter(f"{W}del"))),
                     "xml_ins_count": len(list(vdoc.iter(f"{W}ins"))),
                     "xml_comment_count": len(list(vcom.iter(f"{W}comment"))),

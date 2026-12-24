@@ -231,30 +231,46 @@ fn canonical_version(v: &Value) -> String {
     }
 }
 
+fn has_chunk_marker(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if bytes.windows(6).any(|w| w.eq_ignore_ascii_case(b"chunk-")) {
+        return true;
+    }
+    bytes.windows(5).any(|w| w.eq_ignore_ascii_case(b"chunk"))
+        && s.chars()
+            .any(|ch| matches!(ch, '\u{2010}'..='\u{2015}' | '\u{2212}'))
+}
+
 // Only expand a unique, complete source receipt. The normal per-question, edition,
 // document and sign-off gates still check every expanded ID.
 pub(super) fn expand_citations(answer: &mut String, checks: &[Value]) {
     // Adjacent full IDs must be separated before extracting references.
     // Keep any malformed suffix attached so it still fails the exact match.
-    static JOINED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"chunk-[a-f0-9]{32}").unwrap());
-    if answer.contains("chunk-") {
+    static JOINED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)chunk-[a-f0-9]{32}").unwrap());
+    if has_chunk_marker(answer) {
         let mut breaks = JOINED
             .find_iter(answer)
             .map(|m| m.end())
-            .filter(|&end| answer[end..].starts_with("chunk-"))
+            .filter(|&end| {
+                answer[end..]
+                    .get(..6)
+                    .is_some_and(|p| p.eq_ignore_ascii_case("chunk-"))
+            })
             .collect::<Vec<_>>();
         while let Some(at) = breaks.pop() {
             answer.insert(at, '、');
         }
     }
     static ALT_TOKEN: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"〔证据[:：]([0-9a-f]{8})〕").unwrap());
+        LazyLock::new(|| Regex::new(r"(?i)〔证据[:：]([0-9a-f]{8})〕").unwrap());
     if answer.contains("〔证据") {
         *answer = ALT_TOKEN
             .replace_all(answer.as_str(), "【证据:$1】")
             .into_owned();
     }
-    if !answer.contains("【证据") && !answer.contains("chunk-") {
+    let has_chunk = has_chunk_marker(answer);
+    if !answer.contains("【证据") && !has_chunk {
         return;
     }
     let mut ids = BTreeMap::<&str, BTreeMap<(&str, &str, &str, &str), BTreeSet<String>>>::new();
@@ -311,20 +327,23 @@ pub(super) fn expand_citations(answer: &mut String, checks: &[Value]) {
         (all_versions.len() <= 1).then_some(*first_id)
     };
     // Match the entire ID so suffixes, including '_' and '-', cannot be discarded.
-    if answer.contains("chunk-") {
+    if has_chunk {
         *answer = CHUNK
             .replace_all(answer, |c: &regex::Captures<'_>| {
                 let raw = &c[0];
-                raw.strip_prefix("chunk-")
-                    .and_then(unique_id)
+                raw.get(6..)
+                    .map(str::to_ascii_lowercase)
+                    .and_then(|rest| unique_id(&rest))
                     .unwrap_or(raw)
                     .to_owned()
             })
             .into_owned();
     }
-    *answer = TOKEN
+    static TOKEN_CI: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)【证据[:：]([0-9a-f]{8})】").unwrap());
+    *answer = TOKEN_CI
         .replace_all(answer, |c: &regex::Captures<'_>| {
-            unique_token_id(&c[1])
+            unique_token_id(&c[1].to_ascii_lowercase())
                 .map(|id| format!("〔{}〕", id))
                 .unwrap_or_else(|| c[0].to_owned())
         })
@@ -332,7 +351,7 @@ pub(super) fn expand_citations(answer: &mut String, checks: &[Value]) {
     static DUP_CHUNK: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"〔(chunk-[a-f0-9]{32})〕[，,、\s]*(chunk-[a-f0-9]{32})").unwrap()
     });
-    if answer.contains("chunk-") {
+    if has_chunk_marker(answer) {
         *answer = DUP_CHUNK
             .replace_all(answer.as_str(), |c: &regex::Captures<'_>| {
                 if c[1] == c[2] {
@@ -345,14 +364,21 @@ pub(super) fn expand_citations(answer: &mut String, checks: &[Value]) {
     }
 }
 
-/// Strictly whitelist full hex `chunk-*` citations against receipts observed in this turn.
+/// Strictly whitelist full hex `chunk-*` citations and unexpanded `【证据:...】`/`〔证据:...〕`
+/// short tags against receipts observed in this turn.
 /// Never fuzzy-match or guess replacements (avoids cross-citing the wrong clause).
 pub(super) fn sanitize_unverified_citations(answer: &mut String, checks: &[Value]) -> Vec<String> {
-    if !answer.contains("chunk-") {
+    let has_chunk = has_chunk_marker(answer);
+    let has_short_tag = answer.contains("【证据") || answer.contains("〔证据");
+    if !has_chunk && !has_short_tag {
         return Vec::new();
     }
-    static STRICT_CHUNK_HEX: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)chunk-[0-9a-f]{16,}").unwrap());
+    static STRICT_CHUNK_HEX: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)chunk[-\u{2010}-\u{2015}\u{2212}](?:[0-9a-f]{8,}[a-z0-9_\-]*|[0-9a-f]{4,}_[a-z0-9_\-]+)")
+            .unwrap()
+    });
+    static UNEXPANDED_SHORT_TAG: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"[【〔]证据[:：][^】〕\s]{1,40}[】〕]").unwrap());
     let mut allowed = BTreeSet::<String>::new();
     for check in checks
         .iter()
@@ -371,17 +397,38 @@ pub(super) fn sanitize_unverified_citations(answer: &mut String, checks: &[Value
         }
     }
     let mut intercepted = Vec::new();
-    let replaced = STRICT_CHUNK_HEX.replace_all(answer.as_str(), |c: &regex::Captures<'_>| {
-        let raw = &c[0];
-        if allowed.contains(&raw.to_ascii_lowercase()) {
-            raw.to_owned()
-        } else {
-            intercepted.push(raw.to_owned());
+    let mut out = answer.clone();
+    if has_chunk {
+        let replaced = STRICT_CHUNK_HEX.replace_all(out.as_str(), |c: &regex::Captures<'_>| {
+            let raw = &c[0];
+            let norm: String = raw
+                .chars()
+                .map(|ch| {
+                    if matches!(ch, '\u{2010}'..='\u{2015}' | '\u{2212}') {
+                        '-'
+                    } else {
+                        ch.to_ascii_lowercase()
+                    }
+                })
+                .collect();
+            if allowed.contains(&norm) {
+                raw.to_owned()
+            } else {
+                intercepted.push(raw.to_owned());
+                "[未核实引用已拦截]".to_owned()
+            }
+        });
+        out = replaced.into_owned();
+    }
+    if has_short_tag {
+        let replaced = UNEXPANDED_SHORT_TAG.replace_all(out.as_str(), |c: &regex::Captures<'_>| {
+            intercepted.push(c[0].to_owned());
             "[未核实引用已拦截]".to_owned()
-        }
-    });
+        });
+        out = replaced.into_owned();
+    }
     if !intercepted.is_empty() {
-        *answer = replaced.into_owned();
+        *answer = out;
     }
     intercepted
 }
@@ -2056,5 +2103,46 @@ mod tests {
         assert!(!ans.contains(typo));
         assert!(!ans.contains(fake));
         assert_eq!(ans.matches("[未核实引用已拦截]").count(), 2);
+    }
+
+    #[test]
+    fn citation_pipeline_blocks_all_malformed_and_forged_variants() {
+        let valid = "chunk-1c662f3e77427faeac6bafaa0ecc3dbd";
+        let failed = "chunk-aaaa1111222233334444555566667777";
+        let prefix_typo = "chunk-1c662f3e000000000000000000000000";
+        let upper_fake = "CHUNK-DEADBEEF000011112222333344445555";
+        let short_trunc = "chunk-deadbeef1234";
+        let dirty_suffix = format!("{valid}_v2");
+        let checks = vec![
+            json!({
+                "success": true,
+                "lookup": true,
+                "evidence": [{"kind": "source", "chunk": valid}]
+            }),
+            json!({
+                "success": false,
+                "lookup": true,
+                "evidence": [{"kind": "source", "chunk": failed}]
+            }),
+        ];
+        let mut ans = format!(
+            "prose chunk-order ok; ok1 {valid}; ok2 【证据:1C662F3E】; \
+             typo {prefix_typo}; fake_short 【证据:deadbeef】; alt_short 〔证据:DEADBEEF〕; \
+             bad_len 【证据:0123456】; upper {upper_fake}; trunc {short_trunc}; \
+             suffix {dirty_suffix}; failed {failed}"
+        );
+        expand_citations(&mut ans, &checks);
+        let bad = sanitize_unverified_citations(&mut ans, &checks);
+        assert!(ans.contains("prose chunk-order ok"));
+        assert!(ans.contains(&format!("ok1 {valid}")));
+        assert!(ans.contains(&format!("ok2 〔{valid}〕")));
+        assert_eq!(bad.len(), 8, "bad={bad:?}, ans={ans}");
+        assert!(!ans.contains(&prefix_typo));
+        assert!(!ans.contains("deadbeef"));
+        assert!(!ans.contains("DEADBEEF"));
+        assert!(!ans.contains("0123456"));
+        assert!(!ans.contains(&dirty_suffix));
+        assert!(!ans.contains(&failed));
+        assert_eq!(ans.matches("[未核实引用已拦截]").count(), 8);
     }
 }

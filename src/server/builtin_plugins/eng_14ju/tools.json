@@ -281,7 +281,7 @@
   },
   {
     "name": "识别扫描蓝图",
-    "description": "解析扫描或矢量化 PDF 施工蓝图（驱动 scan_blueprint_parser.py）：自动检测每页内嵌文字密度，纯文本页（native_text 且 force_ocr=false）直接提取原生文字层结构化并跳过切片与 OCR/VLM（毫秒级返回）；扫描/矢量页执行多区域高清切块，优先百炼 VLM 并支持内网 PaddleOCR VL 兜底，输出结构化图名、图号、洞室尺寸、支护参数、工程量表与 Markdown。",
+    "description": "解析扫描或矢量化 PDF 施工蓝图（驱动 scan_blueprint_parser.py）：自动检测每页内嵌文字密度，纯文本页（native_text 且 force_ocr=false）直接提取原生文字层结构化并跳过切片与 OCR/VLM（毫秒级返回）；扫描/矢量页执行多区域高清切块，优先百炼 VLM 并支持内网 GLM-OCR 兜底，输出结构化图名、图号、洞室尺寸、支护参数、工程量表与 Markdown。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -301,7 +301,7 @@
         "backend": {
           "type": "string",
           "enum": ["auto", "vlm", "ocr"],
-          "description": "视觉识别后端：auto（百炼 VLM 优先，失败自动切内网 PaddleOCR VL）、vlm 或 ocr。"
+          "description": "视觉识别后端：auto（百炼 VLM 优先，失败自动切内网 GLM-OCR）、vlm 或 ocr。"
         },
         "models": {
           "type": "array",
@@ -310,7 +310,7 @@
         },
         "ocr_api_url": {
           "type": "string",
-          "description": "可选内网 PaddleOCR VL API 地址（默认读取 OCR_API_URL 或 http://10.83.252.2:18071）。"
+          "description": "可选内网 GLM-OCR / PaddleOCR VL API 地址（默认读取 GLM_OCR_BASE_URL，再回退 OCR_API_URL 或 http://10.83.252.2:18012/v1）。"
         },
         "token_cfg": {
           "type": "string",
@@ -514,7 +514,7 @@
               "comment": {
                 "type": "string",
                 "minLength": 1,
-                "description": "批注内容：写明修改理由、规范依据与原文出处（chunk-...）。"
+                "description": "批注内容：写明修改理由、规范依据与原文出处（优先原样复制工具返回的 【证据:8位短号】，严禁手抄猜测 32 位 chunk-...）。"
               },
               "author": {
                 "type": "string",

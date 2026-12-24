@@ -72,6 +72,7 @@ pub(super) async fn proxy_rust_tool(
     if tool_name == "edit_file" {
         normalize_edit_file_args(&mut args);
     }
+    let mut intercepted_comment_citations: Vec<String> = Vec::new();
     let edition_binding: Option<Value> = None;
     if matches!(tool_name, "检索知识库" | "查询知识图谱" | "rag_v2_search" | "rag_v2_kg_query") {
         match super::edition_policy::from_turn(s, &args) {
@@ -82,6 +83,53 @@ pub(super) async fn proxy_rust_tool(
             }
             Ok(None) => {}
             Err(e) => return Ok((json!({"error": e.to_string(),"block_auto_signoff":true}),true)),
+        }
+    }
+    if matches!(tool_name, "修订Word文档" | "docx_track_changes") {
+        let checks = match super::skill_review::load_checks(s, true) {
+            Ok(rows) => rows,
+            Err(err) => {
+                tracing::error!(
+                    task = %s.task,
+                    turn = s.turn,
+                    tool = tool_name,
+                    error = %err,
+                    "Failed to load engineering/check receipts; failing closed for docx comment citation guard"
+                );
+                return Ok((
+                    json!({
+                        "error": format!("CITATION_GUARD_DB_ERROR: {err:#}"),
+                        "block_auto_signoff": true
+                    }),
+                    true,
+                ));
+            }
+        };
+        if let Some(revs) = args.get_mut("revisions").and_then(Value::as_array_mut) {
+            for rev in revs.iter_mut() {
+                if let Some(raw_c) = rev.get("comment").and_then(Value::as_str)
+                    && !raw_c.is_empty()
+                {
+                    let mut comment = raw_c.to_owned();
+                    super::question_evidence::expand_citations(&mut comment, &checks);
+                    let bad =
+                        super::question_evidence::sanitize_unverified_citations(&mut comment, &checks);
+                    if !bad.is_empty() {
+                        tracing::warn!(
+                            task = %s.task,
+                            turn = s.turn,
+                            tool = tool_name,
+                            count = bad.len(),
+                            bad_ids = ?bad,
+                            "Intercepted unverified chunk citations in docx revision comment"
+                        );
+                        intercepted_comment_citations.extend(bad);
+                    }
+                    if comment != raw_c {
+                        rev["comment"] = json!(comment);
+                    }
+                }
+            }
         }
     }
     let call_seq = append_event(
@@ -367,7 +415,12 @@ pub(super) async fn proxy_rust_tool(
         }
     }
 
-    if !is_error && matches!(tool_name, "检索知识库" | "查询知识图谱") {
+    if !is_error
+        && matches!(
+            tool_name,
+            "检索知识库" | "查询知识图谱" | "rag_v2_search" | "rag_v2_kg_query"
+        )
+    {
         super::question_evidence::label_sources(&mut result);
         if let Some(data) = result.get_mut("data") {
             super::question_evidence::label_sources(data);
@@ -385,7 +438,20 @@ pub(super) async fn proxy_rust_tool(
     {
         object.remove("skill");
     }
-    if (!s.state.engineering.current(s.task, s.turn).is_empty() || s.state.engineering.automatic)
+    if !intercepted_comment_citations.is_empty()
+        && let Some(obj) = result.as_object_mut()
+    {
+        obj.insert(
+            "intercepted_comment_citations".into(),
+            json!(intercepted_comment_citations),
+        );
+    }
+    if (!s.state.engineering.current(s.task, s.turn).is_empty()
+        || s.state.engineering.automatic
+        || matches!(
+            tool_name,
+            "检索知识库" | "查询知识图谱" | "rag_v2_search" | "rag_v2_kg_query"
+        ))
         && let Some(signal) = super::skill_review::signal(tool_name, &args_snapshot, &result, is_error)
     {
         append_event(s, "engineering/check", json!({

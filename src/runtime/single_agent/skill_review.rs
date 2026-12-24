@@ -46,7 +46,9 @@ pub(super) fn signal(name: &str, args: &Value, result: &Value, failed: bool) -> 
             let sk = CATALOG.iter().find(|sk| result["skill"] == sk.id)?;
             return Some(json!({"selected":sk.id}));
         }
-        "查询知识图谱" if args["purpose"] == "reference_lookup" => "construction-evidence",
+        "查询知识图谱" | "rag_v2_kg_query" if args["purpose"] == "reference_lookup" => {
+            "construction-evidence"
+        }
         "工程核查" => {
             inventory = result["archive"]["file_count"].as_u64().unwrap_or(0) > 0;
             CATALOG.iter().find(|sk| sk.mode == args["mode"])?.id
@@ -55,10 +57,12 @@ pub(super) fn signal(name: &str, args: &Value, result: &Value, failed: bool) -> 
             inventory = true;
             "project-intake"
         }
-        "检索知识库" if matches!(args["action"].as_str(), Some("catalog" | "explore")) => {
+        "检索知识库" | "rag_v2_search"
+            if matches!(args["action"].as_str(), Some("catalog" | "explore")) =>
+        {
             "construction-evidence"
         }
-        "检索知识库"
+        "检索知识库" | "rag_v2_search"
             if matches!(
                 args["action"].as_str().unwrap_or("search"),
                 "search" | "standard"
@@ -69,10 +73,18 @@ pub(super) fn signal(name: &str, args: &Value, result: &Value, failed: bool) -> 
                 && has_text(&result["text_matches"]);
             "construction-evidence"
         }
-        "查询知识图谱" if args["action"] == "search_chunks" => {
+        "查询知识图谱" | "rag_v2_kg_query"
+            if args["action"] == "search_chunks"
+                || ["text_matches", "chunks", "items", "reference_edges"]
+                    .iter()
+                    .any(|key| {
+                        result[*key].as_array().is_some_and(|a| !a.is_empty())
+                            || result["data"][*key].as_array().is_some_and(|a| !a.is_empty())
+                    }) =>
+        {
             hit = ["text_matches", "chunks", "items"]
                 .iter()
-                .any(|key| has_text(&result["data"][*key]));
+                .any(|key| has_text(&result[*key]) || has_text(&result["data"][*key]));
             "construction-evidence"
         }
         "解析CAD图纸" | "识别扫描蓝图" => {
@@ -112,7 +124,7 @@ pub(super) fn signal(name: &str, args: &Value, result: &Value, failed: bool) -> 
         return None;
     }
     let mut receipt = json!({"id":id,"success":success,"inventory":inventory,"hit":hit,"reference_only":references,"material":material,
-        "lookup":matches!(name,"检索知识库"|"查询知识图谱")});
+        "lookup":matches!(name,"检索知识库"|"查询知识图谱"|"rag_v2_search"|"rag_v2_kg_query")});
     question_evidence::capture(name, args, result, &mut receipt);
     // A dated retriever response can carry real excerpts while forbidding sign-off.
     if success
@@ -300,27 +312,46 @@ fn evaluate(skills: &[&Skill], checks: &[Value], text: &str) -> Report {
     }
 }
 
+pub(super) fn load_checks(s: &Session<'_>, all_turns: bool) -> Result<Vec<Value>> {
+    let db = agent_service::open_db(s.state.workspace.root())?;
+    let mut checks = Vec::new();
+    let mut push_row = |raw: String| -> Result<()> {
+        let value: Value = serde_json::from_str(&raw)?;
+        let mut check = value["check"].clone();
+        if let Some(obj) = check.as_object_mut() {
+            obj.insert("call_id".into(), value["callId"].clone());
+        }
+        checks.push(check);
+        Ok(())
+    };
+    if all_turns {
+        let mut stmt = db.prepare(
+            "SELECT data FROM agent_task_events WHERE task_id=?1 AND kind='engineering/check' ORDER BY seq",
+        )?;
+        let mut rows = stmt.query(params![s.task])?;
+        while let Some(row) = rows.next()? {
+            push_row(row.get::<_, String>(0)?)?;
+        }
+    } else {
+        let mut stmt = db.prepare(
+            "SELECT data FROM agent_task_events WHERE task_id=?1 AND kind='engineering/check'
+            AND json_extract(data,'$.turn')=?2 ORDER BY seq",
+        )?;
+        let mut rows = stmt.query(params![s.task, s.turn])?;
+        while let Some(row) = rows.next()? {
+            push_row(row.get::<_, String>(0)?)?;
+        }
+    }
+    Ok(checks)
+}
+
 pub(super) fn assess(
     s: &Session<'_>,
     prompt: &str,
     text: &mut String,
     draft: Option<&str>,
 ) -> Result<Report> {
-    let db = agent_service::open_db(s.state.workspace.root())?;
-    let mut stmt = db.prepare(
-        "SELECT data FROM agent_task_events WHERE task_id=?1 AND kind='engineering/check'
-        AND json_extract(data,'$.turn')=?2 ORDER BY seq",
-    )?;
-    let mut rows = stmt.query(params![s.task, s.turn])?;
-    let mut checks = Vec::new();
-    while let Some(row) = rows.next()? {
-        let value: Value = serde_json::from_str(&row.get::<_, String>(0)?)?;
-        let mut check = value["check"].clone();
-        if let Some(obj) = check.as_object_mut() {
-            obj.insert("call_id".into(), value["callId"].clone());
-        }
-        checks.push(check);
-    }
+    let checks = load_checks(s, false)?;
     question_evidence::expand_citations(text, &checks);
     let mut skills = s.state.engineering.current(s.task, s.turn).to_vec();
     if s.state.engineering.automatic && skills.is_empty() {
