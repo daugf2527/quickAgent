@@ -1955,6 +1955,49 @@ async fn execute_rag_v2_search(
             }))
         }
         "standard" | "catalog" | "explore" => standard_retrieval::run(&client, &base_url, &args).await,
+        "check_ledger" => {
+            let mut texts = Vec::new();
+            for key in ["texts", "codes"] {
+                if let Some(arr) = args.get(key).and_then(Value::as_array) {
+                    for v in arr {
+                        if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                            texts.push(s.to_owned());
+                        }
+                    }
+                }
+            }
+            if texts.is_empty() {
+                for key in ["message", "query", "question"] {
+                    if let Some(s) = args[key].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        texts.push(s.to_owned());
+                        break;
+                    }
+                }
+            }
+            ensure!(
+                !texts.is_empty(),
+                "rag_v2_search action=check_ledger requires `texts`, `codes`, or `message`"
+            );
+            let as_of_date = args["as_of_date"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let ledger = check_batch_texts(&client, &base_url, &texts, as_of_date)
+                .await
+                .context("rag-go check-batch")?;
+            let mut out = serde_json::Map::new();
+            out.insert("ok".into(), json!(true));
+            out.insert("action".into(), json!("check_ledger"));
+            out.insert("route".into(), json!("/api/v1/standards/check-batch"));
+            out.insert("base_url".into(), json!(base_url));
+            if let Some(lobj) = ledger.as_object() {
+                for (k, v) in lobj {
+                    out.insert(k.clone(), v.clone());
+                }
+            }
+            out.insert("standard_ledger".into(), ledger);
+            Ok(Value::Object(out))
+        }
         "search" => {
             let message = args["message"]
                 .as_str()
@@ -2514,7 +2557,23 @@ async fn execute_rag_v2_kg_query(
                 "rag_v2_kg_query action=find_classes requires `query` or `subjects`"
             );
             let mut payload = serde_json::Map::new();
-            payload.insert("library_name".into(), json!(library_name));
+            let multi_libs: Vec<String> = args
+                .get("library_names")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !multi_libs.is_empty() {
+                payload.insert("library_names".into(), json!(multi_libs));
+            } else {
+                payload.insert("library_name".into(), json!(library_name));
+            }
             if let Some(q) = query {
                 payload.insert("query".into(), json!(q));
             }
@@ -2530,6 +2589,48 @@ async fn execute_rag_v2_kg_query(
             let r = kg_auth_header(client.post(&url).json(&Value::Object(payload)));
             (route, r)
         }
+        "set_algebra" => {
+            let op = args["op"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .context("rag_v2_kg_query action=set_algebra requires `op` (intersect|diff|rank_neighbors)")?;
+            ensure!(
+                matches!(op, "intersect" | "diff" | "rank_neighbors"),
+                "rag_v2_kg_query action=set_algebra `op` must be intersect, diff, or rank_neighbors"
+            );
+            let subject_a = args["subject_a"]
+                .as_str()
+                .or_else(|| args["subject_name"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .context("rag_v2_kg_query action=set_algebra requires `subject_a` (or `subject_name`)")?;
+            let subject_b = args["subject_b"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if matches!(op, "intersect" | "diff") {
+                ensure!(
+                    subject_b.is_some(),
+                    "rag_v2_kg_query action=set_algebra op={op} requires `subject_b`"
+                );
+            }
+            let mut payload = serde_json::Map::new();
+            payload.insert("library_name".into(), json!(library_name));
+            payload.insert("op".into(), json!(op));
+            payload.insert("subject_a".into(), json!(subject_a));
+            if let Some(sb) = subject_b {
+                payload.insert("subject_b".into(), json!(sb));
+            }
+            if let Some(limit) = args["limit"].as_u64() {
+                payload.insert("limit".into(), json!(limit.clamp(1, 200)));
+            }
+            apply_lifecycle_request_fields(&args, &mut payload);
+            let route = "/api/v1/kg/tools/set-algebra";
+            let url = format!("{base_url}{route}");
+            let r = kg_auth_header(client.post(&url).json(&Value::Object(payload)));
+            (route, r)
+        }
         "code_search" => {
             let query = args["query"]
                 .as_str()
@@ -2541,8 +2642,37 @@ async fn execute_rag_v2_kg_query(
             append_lifecycle_query(&args, &mut url);
             {
                 let mut qp = url.query_pairs_mut();
-                qp.append_pair("library_name", &library_name);
+                let multi_libs: Vec<&str> = args
+                    .get("library_names")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !multi_libs.is_empty() {
+                    qp.append_pair("library_names", &multi_libs.join(","));
+                } else {
+                    qp.append_pair("library_name", &library_name);
+                }
                 qp.append_pair("q", query);
+                let subj_list: Vec<&str> = args
+                    .get("subjects")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !subj_list.is_empty() {
+                    qp.append_pair("subjects", &subj_list.join(","));
+                }
                 if let Some(limit) = args["limit"].as_u64() {
                     qp.append_pair("limit", &limit.clamp(1, 50).to_string());
                 }
@@ -2597,6 +2727,16 @@ async fn execute_rag_v2_kg_query(
             "aging_notices",
             "clause_conflict_alerts",
             "needs_human_review",
+            "explicit_codes_unmatched",
+            "explicit_codes",
+            "abolished_alerts",
+            "redline_override_notices",
+            "upcoming_notices",
+            "lifecycle_records",
+            "malformed_code_alerts",
+            "old_title_alerts",
+            "used_libraries",
+            "shared_subjects",
         ] {
             if let Some(v) = dobj.get(trace_key) {
                 envelope.insert(trace_key.into(), v.clone());
@@ -4354,5 +4494,108 @@ print(json.dumps({
         );
         assert!(val.contains("422"), "{val}");
         assert!(val.contains("at least 1 character"), "{val}");
+    }
+
+    #[tokio::test]
+    async fn rag_v2_check_ledger_set_algebra_and_warning_forwarding() {
+        let app = Router::new()
+            .route(
+                "/api/v1/standards/check-batch",
+                post(|Json(body): Json<Value>| async move {
+                    Json(json!({
+                        "ok": true,
+                        "eval_day": "2026-12-24",
+                        "extracted_codes": body["texts"],
+                        "abolished_alerts": [{"standard_code": "GB 50017-2003", "replaced_by": ["GB 50017-2017"]}]
+                    }))
+                }),
+            )
+            .route(
+                "/api/v1/kg/tools/set-algebra",
+                post(|Json(body): Json<Value>| async move {
+                    Json(json!({
+                        "library_name": body["library_name"],
+                        "op": body["op"],
+                        "count": 2,
+                        "common": [{"n": "低预应力锚杆", "w": 28}],
+                        "explicit_codes_unmatched": true,
+                        "explicit_codes": ["GB99888-2025"],
+                        "abolished_alerts": [{"standard_code": "GB 50017-2003"}]
+                    }))
+                }),
+            )
+            .route(
+                "/api/v1/kg/tools/find-classes",
+                post(|Json(body): Json<Value>| async move {
+                    Json(json!({
+                        "library_names_echo": body["library_names"],
+                        "explicit_codes_unmatched": true,
+                        "explicit_codes": ["GB99888-2025"],
+                        "count": 0
+                    }))
+                }),
+            )
+            .route(
+                "/api/v1/kg/code/search",
+                get(|axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>| async move {
+                    Json(json!({
+                        "library_names_echo": q.get("library_names"),
+                        "subjects_echo": q.get("subjects"),
+                        "count": 0
+                    }))
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let base_url = format!("http://{addr}");
+        let ws = Arc::new(Workspace::new(std::env::temp_dir()).unwrap());
+        let client = reqwest::Client::new();
+
+        let ledger = execute_rag_v2_search(
+            ws.clone(),
+            client.clone(),
+            json!({"base_url": base_url, "action": "check_ledger", "codes": ["GB 50017-2003"], "as_of_date": "2026-12-24"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ledger["ok"], true);
+        assert_eq!(ledger["action"], "check_ledger");
+        assert_eq!(ledger["abolished_alerts"][0]["standard_code"], "GB 50017-2003");
+        assert_eq!(ledger["standard_ledger"]["eval_day"], "2026-12-24");
+
+        let sa = execute_rag_v2_kg_query(
+            ws.clone(),
+            client.clone(),
+            json!({"base_url": base_url, "action": "set_algebra", "library_name": "现行规范库", "op": "intersect", "subject_a": "GB 50086—2015", "subject_b": "中空注浆锚杆"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(sa["route"], "/api/v1/kg/tools/set-algebra");
+        assert_eq!(sa["explicit_codes_unmatched"], true);
+        assert_eq!(sa["explicit_codes"][0], "GB99888-2025");
+        assert_eq!(sa["abolished_alerts"][0]["standard_code"], "GB 50017-2003");
+
+        let fc = execute_rag_v2_kg_query(
+            ws.clone(),
+            client.clone(),
+            json!({"base_url": base_url, "action": "find_classes", "library_names": ["现行规范库", "红线安全库"], "query": "GB 99888-2025"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(fc["data"]["library_names_echo"], json!(["现行规范库", "红线安全库"]));
+        assert_eq!(fc["explicit_codes_unmatched"], true);
+
+        let cs = execute_rag_v2_kg_query(
+            ws,
+            client,
+            json!({"base_url": base_url, "action": "code_search", "library_names": ["现行规范库", "红线安全库"], "subjects": ["锚杆", "注浆"], "query": "锚杆"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(cs["data"]["library_names_echo"], "现行规范库,红线安全库");
+        assert_eq!(cs["data"]["subjects_echo"], "锚杆,注浆");
+
+        server.abort();
     }
 }

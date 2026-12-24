@@ -79,7 +79,7 @@ pub(super) async fn query(
         let req = match engine {
             "graph" => client
                 .post(url("kg/tools/query-graph"))
-                .json(&json!({"library_name":lib,"direct_terms":[message],"query":message})),
+                .json(&json!({"library_name":lib,"direct_terms":[message]})),
             "code_kg" => client
                 .get(url("kg/code/search"))
                 .query(&[("library_name", lib), ("q", message)]),
