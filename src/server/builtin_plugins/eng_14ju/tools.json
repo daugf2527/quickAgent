@@ -252,7 +252,7 @@
   },
   {
     "name": "解析CAD图纸",
-    "description": "直连纯 Rust 原生 MCP 服务（maiyulao-cad mcp，零 Python 胶水、常驻内存缓存）获取轻量 CAD 空间导航目录，统一返回 {\"ok\", \"mode\", \"count\", \"drawings\": [...]}（含 bbox、frames、sub_views、title_block、design_notes、callout_clusters、tables 预览及 dims/texts 样本与总数/截断标记；超 80 行巨表截取前 40 行并附 table_bbox）。若遇 *_truncated=true、超大总图局部下钻或 bbox 远大于 frames[0].bbox，请配合 maiyulao-cad 原生 MCP 工具 cad_query(bbox/offset/limit) 与 cad_render(bbox=frames[0].bbox) 完成精确查数与视觉放大。",
+    "description": "直连纯 Rust 原生 MCP 服务（maiyulao-cad mcp，零 Python 胶水、常驻内存缓存）获取轻量 CAD 空间导航目录，统一返回 {\"ok\", \"mode\", \"count\", \"drawings\": [...]}（含 bbox、frames、sub_views、title_block、design_notes、callout_clusters、tables 预览及 dims/texts 样本与总数/截断标记；超 80 行巨表截取前 40 行并附 table_bbox）。若遇 *_truncated=true、超大总图局部下钻或 bbox 远大于 frames[0].bbox，请配合 maiyulao-cad 的 cad_eval（cad.open/doc.entities/doc.texts/doc.dimensions/cad.render）在 Rust 内核原地过滤查数与局部渲染放大。",
     "inputSchema": {
       "type": "object",
       "properties": {

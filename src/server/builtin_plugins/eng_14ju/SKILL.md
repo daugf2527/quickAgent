@@ -38,14 +38,15 @@ description: 整理工程资料和缺件、图纸与计算书核对、规范出�
 
 **批量查询与时延预算（202 题实测中位/P90）**：低时延精确通道优先（`check-batch` 6ms/15ms、`catalog` 77ms/81ms、`reference_lookup` 72ms/84ms、`keyword` 192ms/487ms、`vector`/`hybrid` 无重排 275~294ms/533~586ms）；涉及无编号自然语言、危大缺陷、上位法覆盖、红线安全或排序敏感的依据核查时再开 `enable_rerank=true`（3,193ms/3,793ms，避免同轮高并发堆满单卡重排队列）。
 **引用证据短号规则**：正文中标注原文出处时一律只抄工具返回的 `【证据:8位短号】`（`citation` / `previous_citation` / `next_citation`），**严禁手抄 32 位 `chunk-...` 编号**；系统在输出前会自动展开校验，未在本轮工具结果中出现过的长编号会被拦截替换。
-3. **解析 CAD 图纸（`十四局工程.解析CAD图纸` / 原生 `maiyulao-cad` MCP）**：
-   - 严禁直接把原始 DXF 组码当文本塞入上下文；统一按**三步标准读图范式**零套娃直连调用（底层直连纯 Rust 常驻 `maiyulao-cad mcp`）：
-     1. **第一步（摸全局空间目录）**：调 `十四局工程.解析CAD图纸`（或 `cad_inspect`），获取轻量空间导航目录：`{"ok": true, "mode": "file"|"directory", "count": N, "drawings": [...]}`，内含 `bbox`、`frames`（图框坐标）、`sub_views`（子图簇与局部比例尺）、`title_block`、`design_notes`、`callout_clusters`、`tables`（超 80 行巨表默认预览前 40 行并附 `rows_total` 与 `table_bbox`）以及 `dims` 样本与 `dims_total`/`dims_truncated`、`texts_total`/`texts_truncated`（不含冗余 `full_text_preview` / `text_rows` / `entity_rows`）。
-     2. **第二步（按需精确下钻）**：若看到 `dims_truncated: true` / `texts_truncated: true` 或巨表 `rows_truncated: true`，或者需要查某断面全部尺寸与绑定图层，直接针对目标 `sub_views[i].bbox` 或 `table_bbox` 调 `cad_query(file, bbox=..., types=["DIMENSION"|"TEXT"], offset=0, limit=200)` 游标翻页无损读取。
-     3. **第三步（自主视觉放大）**：若发现全图 `bbox` 远大于 `frames[0].bbox`（存在框外飞点留白）、或 `title_block == null`（竖版左下角等非标位置图签）、或需核验复杂节点，直接调 `cad_render(file, bbox=frames[0].bbox)` 局部高清切片看图。
-4. **识别扫描蓝图（`十四局工程.识别扫描蓝图`）**：
+3. **解析 CAD 图纸（`十四局工程.解析CAD图纸` / 原生 `maiyulao-cad` MCP `cad_eval`）**：
+   - 严禁直接把原始 DXF 组码当文本塞入上下文。当前 `maiyulao-cad` MCP 默认处于 `compiler` 模式，只暴露 **`cad_eval`** 工具（进程内 JS/TS 执行，不确定 API 时先调用 `{"code":"return cad.dts();"}`；读写路径均须位于 MCP `--workspace` 边界内，勿写 `/tmp`）。统一按**三步标准读图范式**调用：
+     1. **第一步（摸全局空间目录）**：调 `十四局工程.解析CAD图纸`（内部仍直连 `maiyulao-cad mcp`），或调 `cad_eval` 执行 `const doc = cad.open(path, { layout: "Model" }); return { summary: doc.summary(), inspect: doc.inspect() };`，获取图框范围 `sheet_bbox`/`bbox`、图签 `title_block`、设计说明 `design_notes`、`grid_tables`/`native_tables` 表格预览与截断标记（检查 `hidden_layer_entity_count` 与 `layouts`）。
+     2. **第二步（Rust 内核原地过滤下钻）**：若需查全部文字、尺寸、块属性、闭合面积或特定图框/表格区域，直接在同一 `cad_eval` 脚本中复用 `doc` 调 `doc.entities({ bbox, type, layer, include_hidden })`、`doc.texts({ regex, include_hidden })`、`doc.dimensions({ include_hidden })`、`doc.inserts({ block })`、`doc.loops({ layer, bbox })`、`doc.audit()`（`layout`, `bbox`, `layers`, `gap_tol`），在 Rust 内核筛选汇总后再返回精简结果，严禁把全图巨表灌入上下文。
+     3. **第三步（自主视觉放大与矢量 PDF 导入）**：若全图 `bbox` 远大于 `frames[0].bbox`、图签缺失或需核验复杂节点，在 `cad_eval` 中调 `cad.render(path, outJpg, { bbox: frameBbox, theme: "dark", max_px: 1000, max_kb: 96 })` 输出局部高清切片并配合看图核验；若遇 CAD 导出的矢量 PDF，可用 `cad.importPdf(pdfPath, outDxf, { page: 1, mode: "recover" })` 转为可查询的 `.dxf`/`.dwg`（扫描蓝图仍走 `十四局工程.识别扫描蓝图`）。
+4. **识别扫描蓝图 / 工程施工图 PDF（`十四局工程.识别扫描蓝图` + `cad.importPdf`）**：
+   - **工程施工图/布置图/剖面图/节点详图 PDF 优先路由**：**严禁用通用 `pdf__search` 反复盲搜**！先调用 `十四局工程.识别扫描蓝图` 一次提取图名、图号、高程、技术说明与支护参数（原生文字页毫秒级跳过 OCR）；若需精确矢量坐标、图形比例尺或恢复为可编辑 CAD，再调用 `cad_eval` 的 `cad.importPdf(pdfPath, outDxf, { page: 1, mode: "recover" })`。
    - 驱动 `scan_blueprint_parser.py`，自动完成每页文字密度检测：当 `force_ocr=false`（默认）且页面被判为 `native_text`（内嵌文字充足：`text_chars >= 80` 且 `char_density_per_10k_pt2 >= 1.5`）时，**直接提取原生文字层结构化并跳过切块与 VLM/OCR**（返回 `backend_used: "native_pdf_text_direct"`, `skipped_ocr: true`）。
-   - 针对无文本层/低文字密度扫描蓝图或显式 `force_ocr: true` 时，执行多区域高清切块，优先调用百炼 VLM（凭据由环境变量 / `QUICKAGENT_TOKEN_PLAN_CONFIG` 注入，绝不硬编码密钥），并在免外网/超时场景自动切换至内网 `OCR_API_URL`（`10.83.252.2:18071` PaddleOCR VL API `POST /parse`）兜底。
+   - 针对无文本层/低文字密度扫描蓝图或显式 `force_ocr: true` 时，执行多区域高清切块，优先调用百炼 VLM（凭据由环境变量 / `QUICKAGENT_TOKEN_PLAN_CONFIG` 注入，绝不硬编码密钥），并在免外网/超时场景自动切换至内网 `GLM_OCR_BASE_URL` / `OCR_API_URL`（`10.83.252.2:18012/v1` `glm-ocr` OpenAI 兼容接口）兜底。
 5. **方案合规审稿（`十四局工程.方案合规审稿`）**：
    - **严禁**使用 `office/crates/word-server`（`word.*`）导出、编辑或批注工程施工方案 `.docx`（`word-server` 不支持 `comments.xml` 批注、TOC 目录刷新与合并单元格表格，且已被宿主防呆拦截）。
    - 统一调用 `十四局工程.方案合规审稿`（桥接 `universal_shield_v3.py`），返回结构化缺陷清单（`findings`）、OOXML 四元核验结果（`ooxml_verification`）以及原生批注版 `.docx` 路径（`output_docx`）。

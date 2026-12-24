@@ -1,18 +1,21 @@
 ---
 name: cad-viewer
-description: 工程 CAD 图纸（.dwg/.dxf/.pdf）在线矢量预览、新建绘图（maiyulao-cad）、图层控制、结构化图签/说明/表格解析、图内坐标检索与一键同步至 AI 方案工作区。凡涉及工程支护/结构/受力/布置/断面/节点/详图等绘图与生图需求，一律使用 maiyulao-cad 的 cad_annotate 生成 .dxf/.dwg 并用 cad_render 自查，禁止手搓 SVG 充当工程图。
+description: 工程 CAD 图纸（.dwg/.dxf/.pdf）在线矢量预览、新建绘图（maiyulao-cad）、图层控制、结构化图签/说明/表格解析、图内坐标检索与一键同步至 AI 方案工作区。凡涉及工程支护/结构/受力/布置/断面/节点/详图等绘图与生图需求，一律使用 maiyulao-cad 的 cad_eval（new cad.Drawing / cad.sketch / cad.ir / cad.importPdf）生成 .dxf/.dwg 并用 cad.render 自查，禁止手搓 SVG 充当工程图。
 ---
 
 # CAD 图纸中心（CAD 图纸新建绘图、预览与解析）
 
-面向水利水电、地下洞室、边坡基坑与土建工程图纸的独立原生插件工作台，支持**新建 CAD 工程图（`.dxf`/`.dwg`）**以及已有 `.dwg`、`.dxf` 和扫描/矢量 `.pdf` 工程蓝图的在线交互看图与结构化数据抽取。
+面向水利水电、地下洞室、边坡基坑与土建工程图纸的独立原生插件工作台，支持**新建 CAD 工程图（`.dxf`/`.dwg`）**、**矢量 PDF 恢复为 CAD（`cad.importPdf`）**以及已有 `.dwg`、`.dxf` 和扫描/矢量 `.pdf` 工程蓝图的在线交互看图与结构化数据抽取。
 
 ## 强制绘图路由规则
 
+- `maiyulao-cad` MCP 默认处于 `compiler` 模式，只暴露 **`cad_eval`** 工具（进程内执行 JS/TS，通过全局 `cad` 直调纯 Rust CAD 内核；不确定 API 时先调用 `{"code":"return cad.dts();"}` 获取完整 TypeScript 声明）。
 - 只要用户要求画**支护图、锚杆受力图、结构图、布置图、剖面/断面图、节点详图、施工平面图、工艺流程图等任何工程图**：
-  1. **必须优先调用 `maiyulao-cad` MCP 工具的 `cad_annotate`**（`create` + `out`）新建规范的 `.dxf` 或 `.dwg` 图纸（含规范图层、线型、标注、文字、图框/图签）；
-  2. 生成后调用 **`cad_render`** 渲染成 PNG/PDF 并结合 `analyze_images` / `cad_audit` 自查文字重叠、标注与尺寸，修复后再交付；
-  3. **严禁直接手搓 `.svg` 充当工程图纸**（除非用户明确点名只要网页 SVG 示意图）。
+  1. **必须优先调用 `maiyulao-cad` MCP 工具的 `cad_eval`**，使用 `new cad.Drawing({ units: "mm" })`、`cad.sketch()`（2D 约束求解）或 `cad.ir()`（参数化依赖图）新建规范的 `.dxf` 或 `.dwg` 图纸（含规范图层、线型、样条/圆弧、填充、标注、文字、图框/图签）；**尽量在同一个 `cad_eval` 脚本里一次完成建模、`d.save(dxfPath)`、`cad.open(dxfPath).saveAs(dwgPath)`、`cad.render(...)` 与 `cad.audit(...)`**（避免拆成几十次零碎脚本来回修改），尺寸标注尽量外置以免在洞室/构件内部交叉；
+  2. 修改已有图纸时使用 `const doc = cad.open(path); doc.beginEdit()...protect({ layers: [...] }).commit(newOutPath)`，并配合 `cad.diff(oldPath, newPath)` 校验差异（严禁覆盖原稿；输出路径须位于工作区边界内，勿写 `/tmp`）；
+  3. 生成后结合 `analyze_images` 自查一次文字重叠、尺寸外置与标注，仅在发现实际缺陷时再修复复渲染交付；
+  4. **工程 PDF 施工图优先分流**：遇到施工蓝图/布置图/剖面图/节点详图 PDF，**不要用通用 `pdf__search` 反复盲搜**——先调 `十四局工程.识别扫描蓝图`（原生文字页 `0.065s` 秒级提取，扫描页走百炼 VLM / 内网 `glm-ocr`）；若需精确矢量坐标/比例尺/图层或转为可编辑 CAD，调 `cad.importPdf(pdfPath, outDxf, { page: 1, mode: "recover" })` 恢复为 `AC1027` `.dxf`/`.dwg`；
+  5. **严禁直接手搓 `.svg` 充当工程图纸**（除非用户明确点名只要网页 SVG 示意图）。
 
 ## 核心能力
 

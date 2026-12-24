@@ -37,6 +37,35 @@ pub(super) struct Config {
     pub(super) enabled: Option<bool>,
     initialize_timeout_ms: Option<u64>,
     call_timeout_ms: Option<u64>,
+    #[serde(default)]
+    tool_description_append: BTreeMap<String, String>,
+}
+
+fn apply_description_appends(tools: &mut [Value], appends: &BTreeMap<String, String>) {
+    if appends.is_empty() {
+        return;
+    }
+    for tool in tools {
+        let Some(name) = tool.get("name").and_then(Value::as_str).map(str::to_owned) else {
+            continue;
+        };
+        let Some(extra) = appends.get(&name).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if let Some(obj) = tool.as_object_mut() {
+            let existing = obj
+                .get("description")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or_default();
+            let merged = if existing.is_empty() {
+                extra.to_owned()
+            } else {
+                format!("{existing}\n\n{extra}")
+            };
+            obj.insert("description".to_owned(), Value::String(merged));
+        }
+    }
 }
 
 impl Config {
@@ -197,6 +226,7 @@ impl Connection {
                     "invalid or excessive MCP pagination"
                 );
             }
+            apply_description_appends(&mut tools, &config.tool_description_append);
             Ok::<_, anyhow::Error>((transport, tools))
         })
         .await
@@ -646,5 +676,28 @@ impl Transport {
             }
             _ => bail!("invalid MCP JSON-RPC response"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apply_description_appends_merges_only_matching_tools() {
+        let mut tools = vec![
+            json!({"name": "cad_eval", "description": "base desc"}),
+            json!({"name": "empty_desc"}),
+            json!({"name": "untouched", "description": "keep"}),
+        ];
+        let appends = BTreeMap::from([
+            ("cad_eval".to_owned(), "extra hint".to_owned()),
+            ("empty_desc".to_owned(), "new hint".to_owned()),
+            ("blank_skip".to_owned(), "   ".to_owned()),
+        ]);
+        apply_description_appends(&mut tools, &appends);
+        assert_eq!(tools[0]["description"], "base desc\n\nextra hint");
+        assert_eq!(tools[1]["description"], "new hint");
+        assert_eq!(tools[2]["description"], "keep");
     }
 }

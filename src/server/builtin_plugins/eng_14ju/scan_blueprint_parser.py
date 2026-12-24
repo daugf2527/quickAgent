@@ -27,7 +27,9 @@ from typing import Any
 
 
 DEFAULT_CONFIG_PATH = Path.home() / ".config" / "14ju-qianwen-token-plan.json"
-DEFAULT_OCR_API_URL = "http://10.83.252.2:18071"
+DEFAULT_OCR_API_URL = "http://10.83.252.2:18012/v1"
+DEFAULT_GLM_OCR_MODEL = "glm-ocr"
+DEFAULT_GLM_OCR_MAX_TOKENS = 4096
 DEFAULT_VLM_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 NATIVE_TEXT_MIN_CHARS = 80
 NATIVE_TEXT_MIN_DENSITY = 1.5
@@ -472,9 +474,12 @@ def structure_blueprint_from_ocr_text(raw_text: str) -> dict[str, Any]:
                 break
 
     drawing_no = ""
-    m_dno = re.search(r"(?:图\s*号|图\s*纸\s*编\s*号)[:：]?\s*([A-Za-z0-9][A-Za-z0-9\-/_]{4,32})", text)
-    if m_dno:
-        drawing_no = m_dno.group(1).strip()
+    m_dno = re.search(
+        r"(?:图\s*号|图\s*纸\s*编\s*号)[:：]?\s*([A-Za-z0-9][A-Za-z0-9.\-/_]{2,32})",
+        text,
+    )
+    if m_dno and re.search(r"\d", m_dno.group(1)):
+        drawing_no = m_dno.group(1).strip().rstrip(".,;:")
     else:
         m_dno2 = re.search(r"\b(\d{3}[A-Z]\d{2}-\d{2}-\d{2}(?:-\d{2})?[A-Z]?)\b", text)
         if m_dno2:
@@ -563,14 +568,146 @@ def structure_blueprint_from_ocr_text(raw_text: str) -> dict[str, Any]:
     )
 
 
+def _is_openai_glm_ocr_url(url: str) -> bool:
+    """Return True when url targets an OpenAI-compatible vLLM/GLM-OCR endpoint (`/v1` or `/chat/completions`)."""
+    raw = (url or "").strip().rstrip("/")
+    return raw.endswith(("/v1", "/chat/completions"))
+
+
+def _resolve_glm_ocr_url(explicit_url: str | None = None) -> str:
+    for cand in (
+        explicit_url,
+        os.environ.get("GLM_OCR_BASE_URL"),
+        os.environ.get("ANYDOC_GLM_BASE_URL"),
+        os.environ.get("OCR_API_URL"),
+    ):
+        val = (cand or "").strip().rstrip("/")
+        if val and _is_openai_glm_ocr_url(val):
+            return val
+    return DEFAULT_OCR_API_URL
+
+
+def extract_blueprint_via_glm_ocr(
+    crops: list[CropArtifact],
+    *,
+    base_url: str | None = None,
+    model: str | None = None,
+    api_key: str | None = None,
+    max_tokens: int = DEFAULT_GLM_OCR_MAX_TOKENS,
+    timeout: int = 90,
+) -> dict[str, Any]:
+    """Call intranet OpenAI-compatible GLM-OCR (`POST /v1/chat/completions`) on blueprint crops."""
+    resolved_base = _resolve_glm_ocr_url(base_url)
+    endpoint = (
+        resolved_base
+        if resolved_base.endswith("/chat/completions")
+        else f"{resolved_base}/chat/completions"
+    )
+    resolved_model = (
+        model
+        or os.environ.get("GLM_OCR_MODEL")
+        or os.environ.get("ANYDOC_GLM_MODEL")
+        or DEFAULT_GLM_OCR_MODEL
+    ).strip()
+    resolved_key = (
+        api_key
+        if api_key is not None
+        else (os.environ.get("GLM_OCR_API_KEY") or os.environ.get("ANYDOC_GLM_API_KEY") or "")
+    ).strip()
+    t0 = time.perf_counter()
+
+    collected_texts: list[str] = []
+    crop_errors: list[str] = []
+    total_img_bytes = 0
+    prompt_tokens_sum = 0
+    completion_tokens_sum = 0
+    total_tokens_sum = 0
+    for c in crops:
+        crop_path = Path(c.path)
+        img_bytes = crop_path.read_bytes()
+        total_img_bytes += len(img_bytes)
+        mime = mimetypes.guess_type(crop_path.name)[0] or "image/jpeg"
+        b64 = base64.b64encode(img_bytes).decode("ascii")
+        payload = {
+            "model": resolved_model,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
+                        {"type": "text", "text": "Text Recognition:"},
+                    ],
+                }
+            ],
+            "temperature": 0.0,
+            "max_tokens": max_tokens,
+        }
+        headers = {"Content-Type": "application/json", "Connection": "close"}
+        if resolved_key:
+            headers["Authorization"] = f"Bearer {resolved_key}"
+        req = urllib.request.Request(
+            endpoint,
+            data=json.dumps(payload).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                parsed_resp = json.loads(resp.read().decode("utf-8", errors="replace"))
+            choices = parsed_resp.get("choices") or []
+            msg = (choices[0].get("message") or {}) if choices else {}
+            txt = str(msg.get("content") or "").strip()
+            usage = parsed_resp.get("usage") or {}
+            prompt_tokens_sum += int(usage.get("prompt_tokens") or 0)
+            completion_tokens_sum += int(usage.get("completion_tokens") or 0)
+            total_tokens_sum += int(usage.get("total_tokens") or 0)
+            if txt:
+                collected_texts.append(f"[{c.role}]\n{txt}")
+        except Exception as exc:
+            crop_errors.append(f"{c.role}: {exc}")
+
+    if not collected_texts and crop_errors:
+        raise RuntimeError(f"GLM-OCR API ({endpoint}) failed on all crops: {'; '.join(crop_errors[:3])}")
+
+    merged_text = "\n\n".join(collected_texts)
+    parsed = structure_blueprint_from_ocr_text(merged_text)
+    latency_s = round(time.perf_counter() - t0, 3)
+    return {
+        "backend": "glm_ocr_intranet",
+        "model": resolved_model,
+        "endpoint": endpoint,
+        "latency_s": latency_s,
+        "image_count": len(crops),
+        "image_bytes_total": total_img_bytes,
+        "usage": {
+            "prompt_tokens": prompt_tokens_sum,
+            "completion_tokens": completion_tokens_sum,
+            "total_tokens": total_tokens_sum,
+            "image_tokens": 0,
+            "text_tokens": 0,
+            "reasoning_tokens": 0,
+        },
+        "estimated_cost_cny": 0.0,
+        "crop_errors": crop_errors,
+        "parsed": parsed,
+    }
+
+
 def extract_blueprint_via_paddle_ocr(
     crops: list[CropArtifact],
     *,
     ocr_api_url: str | None = None,
     timeout: int = 90,
 ) -> dict[str, Any]:
-    """Call intranet PaddleOCR VL API (`POST /parse`) on blueprint crops as fast offline fallback."""
-    base_url = (ocr_api_url or os.environ.get("OCR_API_URL") or DEFAULT_OCR_API_URL).strip().rstrip("/")
+    """Call intranet OCR (prefers OpenAI-compatible GLM-OCR `/v1`, with legacy PaddleOCR `/parse` compatibility + GLM-OCR fallback)."""
+    explicit = (ocr_api_url or "").strip().rstrip("/")
+    env_glm = (os.environ.get("GLM_OCR_BASE_URL") or os.environ.get("ANYDOC_GLM_BASE_URL") or "").strip().rstrip("/")
+    env_ocr = (os.environ.get("OCR_API_URL") or "").strip().rstrip("/")
+    base_url = explicit or env_glm or env_ocr or DEFAULT_OCR_API_URL
+
+    if _is_openai_glm_ocr_url(base_url):
+        return extract_blueprint_via_glm_ocr(crops, base_url=base_url, timeout=timeout)
+
     endpoint = base_url if base_url.endswith("/parse") else f"{base_url}/parse"
     t0 = time.perf_counter()
 
@@ -604,7 +741,10 @@ def extract_blueprint_via_paddle_ocr(
             crop_errors.append(f"{c.role}: {exc}")
 
     if not collected_texts and crop_errors:
-        raise RuntimeError(f"PaddleOCR VL API ({endpoint}) failed on all crops: {'; '.join(crop_errors[:3])}")
+        paddle_err = f"PaddleOCR VL API ({endpoint}) failed on all crops: {'; '.join(crop_errors[:3])}"
+        glm_out = extract_blueprint_via_glm_ocr(crops, base_url=env_glm or DEFAULT_OCR_API_URL, timeout=timeout)
+        glm_out["fallback_from_paddle_error"] = paddle_err
+        return glm_out
 
     merged_text = "\n\n".join(collected_texts)
     parsed = structure_blueprint_from_ocr_text(merged_text)
@@ -849,7 +989,7 @@ def parse_pdf_blueprint(
 
         if backend_norm == "ocr":
             ocr_out = extract_blueprint_via_paddle_ocr(crops, ocr_api_url=ocr_api_url, timeout=timeout)
-            model_outputs["paddleocr-vl"] = ocr_out
+            model_outputs[ocr_out.get("model", "glm-ocr")] = ocr_out
             primary_parsed = ocr_out["parsed"]
         else:
             vlm_errors: list[str] = []
@@ -866,7 +1006,7 @@ def parse_pdf_blueprint(
                     fallback_reason = "; ".join(vlm_errors)
                     ocr_out = extract_blueprint_via_paddle_ocr(crops, ocr_api_url=ocr_api_url, timeout=timeout)
                     ocr_out["fallback_from_vlm_error"] = fallback_reason
-                    model_outputs["paddleocr-vl"] = ocr_out
+                    model_outputs[ocr_out.get("model", "glm-ocr")] = ocr_out
                     primary_parsed = ocr_out["parsed"]
                 else:
                     raise RuntimeError("; ".join(vlm_errors))
@@ -901,15 +1041,15 @@ def parse_pdf_blueprint(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Scanned/vector engineering PDF blueprint parser (Bailian VLM + PaddleOCR VL fallback)")
+    parser = argparse.ArgumentParser(description="Scanned/vector engineering PDF blueprint parser (Bailian VLM + intranet GLM-OCR fallback)")
     parser.add_argument("--pdf", required=True, help="Path to PDF file")
     parser.add_argument("--work-dir", required=True, help="Directory for rendered crops and output JSON")
     parser.add_argument("--pages", nargs="*", default=None, help="1-based page numbers or ranges like 1-3,5 (default: all pages)")
     parser.add_argument("--models", nargs="+", default=["qwen3.6-flash"], help="Bailian VLM model IDs to run")
-    parser.add_argument("--backend", choices=["auto", "vlm", "ocr"], default="auto", help="Execution backend: auto (Bailian VLM -> intranet PaddleOCR VL), vlm, or ocr")
+    parser.add_argument("--backend", choices=["auto", "vlm", "ocr"], default="auto", help="Execution backend: auto (Bailian VLM -> intranet GLM-OCR), vlm, or ocr")
     parser.add_argument("--force-ocr", action="store_true", help="Force image tiling and VLM/OCR even on native_text PDF pages (default: skip OCR on native_text pages)")
     parser.add_argument("--config", default=None, help="Optional Token-plan JSON config path (defaults to QUICKAGENT_TOKEN_PLAN_CONFIG / env)")
-    parser.add_argument("--ocr-api-url", default=None, help="Intranet PaddleOCR VL API base URL (defaults to OCR_API_URL or http://10.83.252.2:18071)")
+    parser.add_argument("--ocr-api-url", default=None, help="Intranet OCR API base URL (defaults to GLM_OCR_BASE_URL / OCR_API_URL / http://10.83.252.2:18012/v1)")
     parser.add_argument("--timeout", type=int, default=120, help="HTTP request timeout seconds")
     parser.add_argument("--out-json", default=None, help="Optional output JSON file path")
     parser.add_argument("--stdout-json", action="store_true", help="Emit full result JSON directly to stdout")
