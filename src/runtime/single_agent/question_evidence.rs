@@ -433,6 +433,66 @@ pub(super) fn sanitize_unverified_citations(answer: &mut String, checks: &[Value
     intercepted
 }
 
+/// For human-facing deliverables (such as Word `.docx` comment bubbles),
+/// first enforce the exact same strict provenance whitelist as chat answers
+/// (`expand_citations` + `sanitize_unverified_citations`), then replace every
+/// verified machine hex `chunk-<32hex>` ID with a clean source label derived
+/// strictly from the matched receipt (`edition`/`doc`/`library`).
+/// Never leaves raw `chunk-<hex>` machine IDs inside a Word comment bubble.
+pub(super) fn render_human_citations(text: &mut String, checks: &[Value]) -> Vec<String> {
+    expand_citations(text, checks);
+    let intercepted = sanitize_unverified_citations(text, checks);
+    if !has_chunk_marker(text) {
+        return intercepted;
+    }
+    let mut labels = BTreeMap::<String, String>::new();
+    for check in checks
+        .iter()
+        .filter(|c| c["success"] == true && c["lookup"] == true)
+    {
+        for e in check["evidence"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|e| e["kind"] == "source")
+        {
+            let id = field(e, &["chunk"]).to_ascii_lowercase();
+            if id.is_empty() || labels.contains_key(&id) {
+                continue;
+            }
+            let edition = field(e, &["edition"]).trim();
+            let raw_doc = field(e, &["doc"]).trim();
+            let doc = raw_doc
+                .strip_suffix(".pdf")
+                .or_else(|| raw_doc.strip_suffix(".md"))
+                .or_else(|| raw_doc.strip_suffix(".docx"))
+                .unwrap_or(raw_doc)
+                .trim();
+            let label = match (!edition.is_empty(), !doc.is_empty()) {
+                (true, true) if !doc.contains(edition) => format!("{edition}（{doc}）"),
+                (_, true) => doc.to_owned(),
+                (true, false) => edition.to_owned(),
+                (false, false) => field(e, &["library"]).trim().to_owned(),
+            };
+            if !label.is_empty() {
+                labels.insert(id, label);
+            }
+        }
+    }
+    static WRAPPED_OR_BARE_CHUNK: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)[〔\[]?(chunk-[0-9a-f]{32})[〕\]]?").unwrap());
+    let replaced = WRAPPED_OR_BARE_CHUNK.replace_all(text.as_str(), |c: &regex::Captures<'_>| {
+        let key = c[1].to_ascii_lowercase();
+        if let Some(label) = labels.get(&key) {
+            format!("（依据：{label}）")
+        } else {
+            String::new()
+        }
+    });
+    *text = replaced.into_owned();
+    intercepted
+}
+
 pub(super) fn capture(name: &str, args: &Value, result: &Value, check: &mut Value) {
     if name == "工程核查" && !field(args, &["path"]).is_empty() {
         check["project_read"] = json!(true);
@@ -2144,5 +2204,28 @@ mod tests {
         assert!(!ans.contains(&dirty_suffix));
         assert!(!ans.contains(&failed));
         assert_eq!(ans.matches("[未核实引用已拦截]").count(), 8);
+    }
+
+    #[test]
+    fn render_human_citations_replaces_verified_hex_and_blocks_fake() {
+        let valid = "chunk-26ce607484754a7f96669505cd7d2c25";
+        let checks = vec![json!({
+            "success": true,
+            "lookup": true,
+            "evidence": [{
+                "kind": "source",
+                "chunk": valid,
+                "edition": "GB 12523-2025",
+                "doc": "GB 12523-2025 建筑施工噪声排放标准.pdf"
+            }]
+        })];
+        let mut comment =
+            format!("限值见原文【证据:26ce6074】以及〔{valid}〕，假号 chunk-deadbeef000011112222333344445555。");
+        let bad = render_human_citations(&mut comment, &checks);
+        assert_eq!(bad.len(), 1);
+        assert!(!comment.contains("chunk-"), "raw chunk leaked: {comment}");
+        assert!(!comment.contains("【证据:"), "short tag leaked: {comment}");
+        assert!(comment.contains("GB 12523-2025 建筑施工噪声排放标准"), "comment={comment}");
+        assert!(comment.contains("[未核实引用已拦截]"), "comment={comment}");
     }
 }

@@ -295,7 +295,7 @@
     "category": "开挖支护",
     "summary": "圆形双层衬砌直出（1:75原生标注）：C30二衬环+C25喷砼环+径向锚杆角度标注+排水盲沟+每延米算量表。",
     "default_prompt": "套用「圆形衬砌与开挖断面」母版，绘制引水/尾水圆形衬砌断面（内径/衬砌厚/喷砼厚可按我说调整）：",
-    "master_dxf": "workspace/cad_templates/14ju/a3_blank_1to75.dxf",
+    "master_dxf": "workspace/cad_templates/14ju/tunnel_circular_lining.dxf",
     "spec_file": "workspace/cad_templates/14ju/a3_blank_1to75.spec.json",
     "title_block_slots": [
       {
@@ -505,7 +505,7 @@
     "category": "开挖支护",
     "summary": "竖井圆形支护直出（1:75原生标注）：C25喷砼环+径向锚杆角度标注+风筒/爬梯井预留+每延米工程量表。",
     "default_prompt": "套用「竖井圆形断面开挖支护图」母版，绘制竖井水平断面开挖支护图（井径/喷砼/锚杆可按我说调整）：",
-    "master_dxf": "workspace/cad_templates/14ju/a3_blank_1to75.dxf",
+    "master_dxf": "workspace/cad_templates/14ju/vertical_shaft_support.dxf",
     "spec_file": "workspace/cad_templates/14ju/a3_blank_1to75.spec.json",
     "title_block_slots": [
       {
@@ -1071,7 +1071,7 @@
     "category": "机电监测",
     "summary": "监控量测断面直出（1:75去底板误喷砼）：GJ沉降+SL收敛测线+M1~3多点位移计+AG锚杆应力计+预警阈值表。",
     "default_prompt": "套用「洞室监控量测断面布置图」模板，按实际洞室尺寸、测点型号与预警控制值调整：",
-    "master_dxf": "workspace/cad_templates/14ju/a3_blank_1to75.dxf",
+    "master_dxf": "workspace/cad_templates/14ju/cavern_monitoring_layout.dxf",
     "spec_file": "workspace/cad_templates/14ju/a3_blank_1to75.spec.json",
     "title_block_slots": [
       {
@@ -1195,7 +1195,7 @@
     "category": "机电监测",
     "summary": "风水电排水断面直出（1:75去底板误喷砼）：阻燃风筒Φ标注+供风水排水管+电缆桥架+排水沟+限界净距校核。",
     "default_prompt": "套用「通风风水管与排水断面布置」模板，按实际洞室断面、风筒直径与管路规格调整：",
-    "master_dxf": "workspace/cad_templates/14ju/a3_blank_1to75.dxf",
+    "master_dxf": "workspace/cad_templates/14ju/tunnel_mep_utilities.dxf",
     "spec_file": "workspace/cad_templates/14ju/a3_blank_1to75.spec.json",
     "title_block_slots": [
       {
@@ -1481,7 +1481,7 @@
     "category": "开挖支护",
     "summary": "灌浆环向孔位直出（1:75原生标注）：拱顶回填灌浆+全环Ⅰ/Ⅱ序固结深孔+单环钻孔米数与分序参数表。",
     "default_prompt": "套用「隧洞固结及回填灌浆环向布置图」模板，按实际内径/衬砌厚/灌浆孔深/序次与压力调整：",
-    "master_dxf": "workspace/cad_templates/14ju/a3_blank_1to75.dxf",
+    "master_dxf": "workspace/cad_templates/14ju/grouting_ring_layout.dxf",
     "spec_file": "workspace/cad_templates/14ju/a3_blank_1to75.spec.json",
     "title_block_slots": [
       {
@@ -1891,7 +1891,7 @@
     "category": "爆破大样",
     "summary": "对齐梅州10-24真图（A2 1:100真比例原生标注）：中心导井Φ标注+各圈环距链+各圈孔距+井径+14列参数表。",
     "default_prompt": "套用「竖井导井扩挖爆破设计图」，按井筒直径、导井直径与进尺参数调整：",
-    "master_dxf": "workspace/cad_templates/14ju/a2_blank_1to100.dxf",
+    "master_dxf": "workspace/cad_templates/14ju/vertical_shaft_blast.dxf",
     "spec_file": "workspace/cad_templates/14ju/a2_blank_1to100.spec.json",
     "title_block_slots": [
       {
@@ -1934,7 +1934,7 @@
         "key": "scaleLabel",
         "label": "比例",
         "index": 39,
-        "default": "见 图"
+        "default": "1:100"
       },
       {
         "key": "date",
@@ -2005,7 +2005,7 @@
     "category": "爆破大样",
     "summary": "对齐梅州11.1-20真图（A2 1:100真比例原生标注）：立面/平面宽/梯段高/超深/孔排距原生标注+3种装药+参数表。",
     "default_prompt": "套用「地下厂房深孔梯段爆破设计图」，按梯段高、孔排距调整：",
-    "master_dxf": "workspace/cad_templates/14ju/a2_blank_1to100.dxf",
+    "master_dxf": "workspace/cad_templates/14ju/cavern_bench_blast.dxf",
     "spec_file": "workspace/cad_templates/14ju/a2_blank_1to100.spec.json",
     "title_block_slots": [
       {
@@ -2048,7 +2048,7 @@
         "key": "scaleLabel",
         "label": "比例",
         "index": 39,
-        "default": "见 图"
+        "default": "1:100"
       },
       {
         "key": "date",
@@ -2128,7 +2128,7 @@
     "category": "纵剖总图",
     "summary": "基于十四局9.2.3-5脱敏真原图：主洞喇叭口咬合/渐变顶板/桩号高程占位/A-A剖面/60-30-15-25cm真键槽 + 动态分仓方量表。",
     "default_prompt": "套用「施工支洞堵头分块分层浇筑图」，按堵头长度/分仓/分层修改：",
-    "master_dxf": "workspace/cad_templates/14ju/a3_blank_1to75.dxf",
+    "master_dxf": "workspace/cad_templates/14ju/tunnel_plug_blocks.dxf",
     "spec_file": "workspace/cad_templates/14ju/a3_blank_1to75.spec.json",
     "title_block_slots": [
       {
@@ -2253,7 +2253,7 @@
     "category": "通用母版",
     "summary": "覆盖方案正文27%文字框图需求（内置7套预设或|分隔自定义）；如需设备管路P&ID请选用「纯压/循环灌浆P&ID(金母版)」。",
     "default_prompt": "套用「万能施工工艺流程框图」，选择工法预设或自定义工序：",
-    "master_dxf": "workspace/cad_templates/14ju/a3_blank_1to75.dxf",
+    "master_dxf": "workspace/cad_templates/14ju/process_flowchart.dxf",
     "spec_file": "workspace/cad_templates/14ju/a3_blank_1to75.spec.json",
     "title_block_slots": [
       {
@@ -2374,7 +2374,7 @@
     "category": "纵剖总图",
     "summary": "基于十四局15-3脱敏真原图（921矢量实体）：纯压式/循环式双工艺原理图 + 双层搅拌筒/三缸泵/阀表/自动记录仪 + 孔内循环灌浆样图，支持一键改图签直出。",
     "default_prompt": "套用「纯压式、循环式灌浆P&ID（15-3金母版）」，按需修改项目名称、图号与日期：",
-    "master_dxf": "workspace/cad_templates/14ju/a3_blank_1to75.dxf",
+    "master_dxf": "workspace/cad_templates/14ju/grouting_pid_diagram.dxf",
     "spec_file": "workspace/cad_templates/14ju/gold/gold_grout_pid_15_3.json",
     "title_block_slots": [
       {

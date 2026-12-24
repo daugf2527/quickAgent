@@ -1006,7 +1006,9 @@ def apply_track_changes(
     # Serialize concurrent writers targeting the same canonical output path and
     # NEVER replace dst_docx unless Accept-All and Reject-All checks both pass.
     lock_key = hashlib.sha256(str(dst_docx.resolve()).encode("utf-8")).hexdigest()[:16]
-    lock_path = dst_docx.parent / f".dtc_{lock_key}.lock"
+    lock_dir = Path(tempfile.gettempdir()) / "dtc_locks"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = lock_dir / f".dtc_{lock_key}.lock"
     with open(lock_path, "a+", encoding="utf-8") as lock_fh:
         fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
         fd, tmp_name = tempfile.mkstemp(

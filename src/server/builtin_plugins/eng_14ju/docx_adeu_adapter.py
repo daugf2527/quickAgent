@@ -1002,7 +1002,9 @@ def apply_track_changes_adeu(
     if not dry_run and checks["verification_ok"]:
         dst_docx.parent.mkdir(parents=True, exist_ok=True)
         lock_key = hashlib.sha256(str(dst_docx.resolve()).encode("utf-8")).hexdigest()[:16]
-        with open(dst_docx.parent / f".adeu_{lock_key}.lock", "a+", encoding="utf-8") as lock_fh:
+        lock_dir = Path(tempfile.gettempdir()) / "adeu_locks"
+        lock_dir.mkdir(parents=True, exist_ok=True)
+        with open(lock_dir / f".adeu_{lock_key}.lock", "a+", encoding="utf-8") as lock_fh:
             fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
             fd, tmp_name = tempfile.mkstemp(prefix=".adeu_", suffix=".docx.tmp", dir=str(dst_docx.parent))
             os.close(fd)
@@ -1013,6 +1015,7 @@ def apply_track_changes_adeu(
                 with zipfile.ZipFile(tmp_path, "r") as zf_chk:
                     if (bad := zf_chk.testzip()) is not None:
                         raise ValueError(f"written zip corrupt member: {bad}")
+                os.chmod(tmp_path, 0o644)
                 report["bytes"] = tmp_path.stat().st_size
                 os.replace(tmp_path, dst_docx)
                 report["written"] = True

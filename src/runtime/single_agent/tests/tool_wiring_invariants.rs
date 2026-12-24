@@ -62,6 +62,9 @@ fn dedicated_dispatch(name: &str) -> bool {
             | "read_program_guide"
             | "list_skills"
             | "read_skill"
+            | "list_agent_roles"
+            | "list_agent_teams"
+            | "spawn_agents"
     )
 }
 

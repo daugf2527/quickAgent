@@ -747,11 +747,11 @@ fn build_arch_support(
     let arc_r = r_out + 950.0;
     ents.push(arc(cx, sy, arc_r, start_deg, end_deg, "标注", 5));
     ents.push(text(
-        cx,
-        sy + arc_r + 340.0,
-        &format!("总角 {:.0}° ({bolt_count}根 梅花形)", end_deg - start_deg),
-        1.75,
-        "MC",
+        cx + 260.0,
+        sy + arc_r + 310.0,
+        &format!("总角 {:.0}°", end_deg - start_deg),
+        1.7,
+        "ML",
         "标注",
         5,
     ));
@@ -873,7 +873,7 @@ fn build_arch_support(
 
     let notes = vec![
         "1. 图中尺寸单位均以 mm 计，高程以 m 计；".to_owned(),
-        format!("2. 全断面喷 C25 砼 {:.0}mm，{bolt_count}Φ{bolt_dia_mm} 锚杆 L={bolt_len_m:.1}m；", shot_mm),
+        format!("2. 拱墙喷 C25 砼 {:.0}mm（底板不喷砼），{bolt_count}Φ{bolt_dia_mm} 锚杆 L={bolt_len_m:.1}m；", shot_mm),
         format!("3. 锚杆纵向排距 {bolt_spacing_m:.1}m，面积/工程量均由 Rust 实算；"),
         "4. 本图为参数化示意模板，须专业工程师签审后执行。".to_owned(),
     ];

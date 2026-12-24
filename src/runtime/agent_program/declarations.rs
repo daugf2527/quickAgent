@@ -304,6 +304,7 @@ pub(crate) fn lazy_contract_library(name: &str) -> bool {
             | "browser"
             | "vision"
             | "host"
+            | "agents"
             | "attachments"
             | "session"
             | "pricing"
@@ -428,6 +429,9 @@ pub fn static_library_header(libraries: &Libraries) -> String {
                 "git_log" => "args?: { repo?: string; rev?: string; limit?: number; paths?: string[] }): { commits: unknown[]; truncated: boolean }",
                 "list_skills" => "args?: {}): Array<{ name: string; description: string }>",
                 "read_skill" => "args: { name: string }): { name: string; content: string }",
+                "list_agent_roles" => "args?: {}): { override_active: boolean; roles: Array<{ id: string; name: string; description: string; permission_mode: string; model: string | null; provider: string | null; reasoning_effort: string | null; skill_sources: string[]; auto_match_dir: string | null; max_matched: number; upstream: string | null }> }",
+                "list_agent_teams" => "args?: {}): { override_active: boolean; teams: Array<{ id: string; name: string; mode: string; description: string; roles: string[]; max_concurrency: number; timeout_secs: number; post_check: string; synthesis_guidance: string }> }",
+                "spawn_agents" => "args: { team?: string; task?: string; agents?: Array<{ role_id?: string; name?: string; task: string; model?: string; provider?: string; reasoning_effort?: string; permission_mode?: 'read_only' | 'workspace_write'; skill_paths?: string[] }>; doc_path?: string; input_docx?: string; as_of_date?: string; max_concurrency?: number; timeout_secs?: number; post_check?: 'none' | 'standards_ledger' }): { team: string | null; completed: number; total: number; wall_s: number; synthesis_guidance: string | null; results: Array<{ agent_id: string; role_id: string; name: string; upstream: string; model: string; permission_mode: string; status: string; elapsed_s: number; tool_count: number; matched_specialized: Array<{ file: string; score: number; hits: string[] }>; report: string; error: string | null }>; standards_ledger_audit: unknown }",
                 "ask_user" => "args: { question: string; options?: Array<{ label: string; description?: string; recommended?: boolean }> }): { code: string; question: string; message: string }",
                 "read_session_history" => "args?: { scope?: 'conversation' | 'project'; view?: 'records' | 'index'; task_id?: string; match_offset?: number; query?: string; role?: string; node_id?: string; turn?: number; include_descendants?: boolean; request_id?: number; before_seq?: number; after_seq?: number; event_seq?: number; snapshot_seq?: number; snapshot_id?: number; new_snapshot?: boolean; audit_history_reads?: boolean; limit?: number; char_offset?: number; max_chars?: number; include_event?: boolean; include_context?: boolean; programs?: boolean; directory?: string; program?: string; start_line?: number; end_line?: number; output?: boolean }): unknown",
                 "list_sessions" => "args?: { query?: string; workspace?: string; date?: string; since?: string; until?: string; limit?: number }): { sessions: Array<{ task_id: string; title: string; workspace: string; status: string; kind: 'chat' | 'code'; created_at: number; updated_at: number; message_count: number; image_count: number; file_count: number }>; total: number }",

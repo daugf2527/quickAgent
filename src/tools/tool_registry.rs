@@ -209,6 +209,9 @@ const SPECS: &[ToolSpec] = tool_specs! {
         host.list_skills;
         host.read_skill;
         host.ask_user;
+        agents.list_roles => list_agent_roles;
+        agents.list_teams => list_agent_teams;
+        agents.spawn => spawn_agents;
     }
 };
 

@@ -1,0 +1,145 @@
+{
+  "schema_version": 1,
+  "note": "默认内置角色表。可通过在 <state_root>/multi_agent/roles.json 放置同名覆盖文件实现免重编热更。所有 vendor_skills/ 文件均原装只读挂载，严禁拼接或改写上游原文。",
+  "roles": [
+    {
+      "id": "cn_redline",
+      "name": "中方红线合规席",
+      "description": "SkillHub breeze-general v1.0.6 原装：建办质〔2024〕63号通用17条 + 2021/2025两批45项禁用/限制工艺 + 2024重大事故隐患 + 审批签字与前置条件。",
+      "permission_mode": "read_only",
+      "model": null,
+      "provider": null,
+      "reasoning_effort": null,
+      "skill_sources": [
+        "vendor_skills/breeze-general/SKILL.md"
+      ],
+      "auto_match_dir": null,
+      "max_matched": 0,
+      "upstream": "skillhub:@user_d9e8cccd/construction-plan-review-general@1.0.6"
+    },
+    {
+      "id": "cn_crosscheck",
+      "name": "中方深核对账席",
+      "description": "SkillHub weida-plan-review v1.2.0 原装：穷举“验算/无图” + 图片锚定 + 正文/材料表/进度表/图纸交叉对账 + 串漏扫描 + 63号文80条。",
+      "permission_mode": "read_only",
+      "model": null,
+      "provider": null,
+      "reasoning_effort": null,
+      "skill_sources": [
+        "vendor_skills/weida-plan-review/references/deep-check-playbook.md",
+        "vendor_skills/weida-plan-review/references/veto-list.md",
+        "vendor_skills/weida-plan-review/references/scope-list.md"
+      ],
+      "auto_match_dir": null,
+      "max_matched": 0,
+      "upstream": "skillhub:@user_f7e7f2db/weida-plan-review@1.2.0"
+    },
+    {
+      "id": "intl_engineering",
+      "name": "外方工程逻辑席",
+      "description": "GitHub constructelligence-lab/construction-agent-skills (CC BY 4.0) 原装：按晚发现代价排序 + 荷载传递路径 sanity check + 未声明偏离与退文结论。",
+      "permission_mode": "read_only",
+      "model": null,
+      "provider": null,
+      "reasoning_effort": null,
+      "skill_sources": [
+        "vendor_skills/construction-agent-skills/skills/constructability-risk-review/SKILL.md",
+        "vendor_skills/construction-agent-skills/skills/load-path-sanity-check/SKILL.md",
+        "vendor_skills/construction-agent-skills/skills/submittal-review/SKILL.md"
+      ],
+      "auto_match_dir": null,
+      "max_matched": 0,
+      "upstream": "github:constructelligence-lab/construction-agent-skills"
+    },
+    {
+      "id": "cn_specialized",
+      "name": "中方专项深核席",
+      "description": "SkillHub construction-scheme-ai-review v1.5.9 原装：按上游专项 YAML keywords 自动挂载最多 4 份专项检查表（如脚手架/有限空间/临时用电/起重吊装），静态过期标准号交由 rag-go 实时拦截。",
+      "permission_mode": "read_only",
+      "model": null,
+      "provider": null,
+      "reasoning_effort": null,
+      "skill_sources": [
+        "vendor_skills/construction-scheme-ai-review/references/grade-calibration.md"
+      ],
+      "auto_match_dir": "vendor_skills/construction-scheme-ai-review/references/specialized",
+      "max_matched": 4,
+      "upstream": "skillhub:@user_1598e354/construction-scheme-ai-review@1.5.9"
+    },
+    {
+      "id": "intl_numeric",
+      "name": "外方数值卡尺席",
+      "description": "GitHub venilanet/electrical-plan-review (MIT) 原装（默认不启用，仅超危大按需加挂）：极简硬数值红线对标。",
+      "permission_mode": "read_only",
+      "model": null,
+      "provider": null,
+      "reasoning_effort": null,
+      "skill_sources": [
+        "vendor_skills/electrical-plan-review/SKILL.md"
+      ],
+      "auto_match_dir": null,
+      "max_matched": 0,
+      "upstream": "github:venilanet/electrical-plan-review"
+    },
+    {
+      "id": "ent_14ju_supplement",
+      "name": "十四局地下洞室企业补充席",
+      "description": "独立于第三方技能的企业补充核查卡：备用电源总负荷核算、运砼通道与错车位/备用通道、工艺试验段闭环、邻近洞室爆破振速、拉筋与清水砼一致性、跨期换版窗口。",
+      "permission_mode": "read_only",
+      "model": null,
+      "provider": null,
+      "reasoning_effort": null,
+      "skill_sources": [
+        "14ju_panel_supplement/SKILL.md"
+      ],
+      "auto_match_dir": null,
+      "max_matched": 0,
+      "upstream": "internal:eng_14ju/14ju_panel_supplement"
+    },
+    {
+      "id": "plan_drafter_org",
+      "name": "方案编制·部署与概况席",
+      "description": "编制模式（workspace_write）：负责工程概况、编制依据、施工组织部署、工期与资源计划草稿，仅写入指定章节文件。",
+      "permission_mode": "workspace_write",
+      "model": null,
+      "provider": null,
+      "reasoning_effort": null,
+      "skill_sources": [
+        "construction-organization/SKILL.md"
+      ],
+      "auto_match_dir": null,
+      "max_matched": 0,
+      "upstream": "internal:eng_14ju/construction-organization"
+    },
+    {
+      "id": "plan_drafter_process",
+      "name": "方案编制·工艺与措施席",
+      "description": "编制模式（workspace_write）：负责核心施工工艺、质量验收、安全环保、应急预案与附图清单草稿，仅写入指定章节文件。",
+      "permission_mode": "workspace_write",
+      "model": null,
+      "provider": null,
+      "reasoning_effort": null,
+      "skill_sources": [
+        "construction-plan-review/SKILL.md"
+      ],
+      "auto_match_dir": null,
+      "max_matched": 0,
+      "upstream": "internal:eng_14ju/construction-plan-review"
+    },
+    {
+      "id": "plan_drafter_briefing",
+      "name": "方案编制·交底与报审席",
+      "description": "编制模式（workspace_write）：负责安全技术交底、报审清单与专家意见闭环回复草稿，仅写入指定输出文件。",
+      "permission_mode": "workspace_write",
+      "model": null,
+      "provider": null,
+      "reasoning_effort": null,
+      "skill_sources": [
+        "technical-briefing/SKILL.md"
+      ],
+      "auto_match_dir": null,
+      "max_matched": 0,
+      "upstream": "internal:eng_14ju/technical-briefing"
+    }
+  ]
+}

@@ -1,0 +1,287 @@
+{
+  "schema_version": 1,
+  "policy": "All third-party skills under vendor_skills/ are stored byte-for-byte unmodified. Do not hand-edit or merge; update by replacing upstream folder and refreshing sha256. Authoritative standard validity is enforced at runtime by rag-go POST /api/v1/standards/check-batch.",
+  "seats": [
+    {
+      "id": "cn_redline",
+      "title": "中方红线合规席",
+      "upstream": "skillhub:@user_d9e8cccd/construction-plan-review-general",
+      "version": "1.0.6",
+      "license": "SkillHub public package",
+      "default_on": true,
+      "files": [
+        "breeze-general/SKILL.md"
+      ],
+      "focus": "63号文通用17条 + 2021/2025两批45项禁用/限制工艺 + 2024重大事故隐患 + 审批签字与前置条件"
+    },
+    {
+      "id": "cn_crosscheck",
+      "title": "中方深核对账席",
+      "upstream": "skillhub:@user_f7e7f2db/weida-plan-review",
+      "version": "1.2.0",
+      "license": "see weida-plan-review/LICENSE.txt",
+      "default_on": true,
+      "files": [
+        "weida-plan-review/references/deep-check-playbook.md",
+        "weida-plan-review/references/veto-list.md",
+        "weida-plan-review/references/scope-list.md"
+      ],
+      "focus": "穷举“验算/无图” + 图片锚定 + 正文/材料表/进度表/图纸交叉对账 + 串漏扫描 + 63号文80条"
+    },
+    {
+      "id": "intl_engineering",
+      "title": "外方工程逻辑席",
+      "upstream": "github:constructelligence-lab/construction-agent-skills",
+      "version": "HEAD-2026-12-24",
+      "license": "CC BY 4.0",
+      "default_on": true,
+      "files": [
+        "construction-agent-skills/skills/constructability-risk-review/SKILL.md",
+        "construction-agent-skills/skills/load-path-sanity-check/SKILL.md",
+        "construction-agent-skills/skills/submittal-review/SKILL.md"
+      ],
+      "focus": "晚发现代价排序 + 荷载传递路径 sanity check + 未声明偏离与退文结论"
+    },
+    {
+      "id": "cn_specialized",
+      "title": "中方专项深核席（自动匹配）",
+      "upstream": "skillhub:@user_1598e354/construction-scheme-ai-review",
+      "version": "1.5.9",
+      "license": "SkillHub public package",
+      "default_on": true,
+      "auto_match_dir": "construction-scheme-ai-review/references/specialized",
+      "max_matched": 3,
+      "files": [
+        "construction-scheme-ai-review/references/grade-calibration.md"
+      ],
+      "focus": "按上游专项文件 YAML keywords 自动挂载最多 2 份匹配专项（如有限空间/暗挖/临时用电），静态过期标准号交由 rag-go 实时拦截"
+    },
+    {
+      "id": "intl_numeric",
+      "title": "外方数值卡尺席",
+      "upstream": "github:venilanet/electrical-plan-review",
+      "version": "HEAD-2026-12-24",
+      "license": "MIT",
+      "default_on": false,
+      "major_only": true,
+      "files": [
+        "electrical-plan-review/SKILL.md"
+      ],
+      "focus": "超危大方案加挂：极简硬数值红线对标（有毒气体浓度、安全电压、温控温差、绿砼附着承重、作业票漏项）"
+    }
+  ],
+  "files": {
+    "breeze-general/SKILL.md": {
+      "sha256": "b06f0c6004ea7f7b07d28a8babc93fe7044ad02870926e5eaba254f3a4112ebf",
+      "bytes": 18456
+    },
+    "breeze-general/_meta.json": {
+      "sha256": "1823309f5135363825e5675e92d2224868a6a9f0086c9d60474fdc4b4e6fb79b",
+      "bytes": 125
+    },
+    "weida-plan-review/SKILL.md": {
+      "sha256": "c63e155f9f0ee2b824ca32ce268ba0efc8d0e78e9d5dbf6d029fb75289dc4395",
+      "bytes": 14951
+    },
+    "weida-plan-review/LICENSE.txt": {
+      "sha256": "3e31384c92925b4f1dc2f8e01114ae9ca4275844a947a157b7c1960711611568",
+      "bytes": 1464
+    },
+    "weida-plan-review/_meta.json": {
+      "sha256": "15b2770b7dd88325dbe370636082dd1e878996b67f9a73a16a8b38c95c6cfcb3",
+      "bytes": 110
+    },
+    "weida-plan-review/_skillhub_meta.json": {
+      "sha256": "e6e663f01e952472bd3bacccc6b9c4471ad5ac4316f3e3e723d89a35d12d4d47",
+      "bytes": 690
+    },
+    "weida-plan-review/references/deep-check-playbook.md": {
+      "sha256": "7f579d98254b9b0473f49a9d387abc86b4d7503b0e13365e89be06cacd58da15",
+      "bytes": 6891
+    },
+    "weida-plan-review/references/review-standard.md": {
+      "sha256": "9d463f7dbfce46a8836503237bb6c27d38d29cf8a8ff4e855228e47da8ff8c8a",
+      "bytes": 52421
+    },
+    "weida-plan-review/references/scope-list.md": {
+      "sha256": "4d769b1708b830986c20cb4eb3ed19255fea0e412b77dd72293b42b94ae926d3",
+      "bytes": 8013
+    },
+    "weida-plan-review/references/veto-list.md": {
+      "sha256": "ea4912b17da1b7dbca81d580aae491cc8a1fdd87ac21f205b93b5c9e917c28e5",
+      "bytes": 9126
+    },
+    "construction-scheme-ai-review/SKILL.md": {
+      "sha256": "0b5a15593466f8c8e479e4edd06b914784f5f6809a5516262df41845e81a4b45",
+      "bytes": 114299
+    },
+    "construction-scheme-ai-review/README.md": {
+      "sha256": "d34aa740de8e8137d287f682826ca5991e42fb44f5a85dcc489a1c94e9c1d744",
+      "bytes": 6367
+    },
+    "construction-scheme-ai-review/_meta.json": {
+      "sha256": "82e07e3e759fefbd2594aa335465b9aed992fe1d251f7667c7b5ccdf5433d1be",
+      "bytes": 122
+    },
+    "construction-scheme-ai-review/references/audit-standards.md": {
+      "sha256": "054ac8c77122c3e4104d31803b79bd88886bc100fa6e6320aaac50f4f4c66e3b",
+      "bytes": 15459
+    },
+    "construction-scheme-ai-review/references/grade-calibration.md": {
+      "sha256": "4c2f53ae1add336eb3db800c7cbfd0e08b4199eeef5dec0953263b5d9218497d",
+      "bytes": 1957
+    },
+    "construction-scheme-ai-review/references/qa-guide.md": {
+      "sha256": "aef104c54f07aa9a68e4505162d323d19143c83ff39a7b23317adf1806d4d5a8",
+      "bytes": 6772
+    },
+    "construction-scheme-ai-review/references/report-template.md": {
+      "sha256": "97d59ff3ae2def225ba4775147c52993a256d88902c6e872ce1d7e43494ed578",
+      "bytes": 15316
+    },
+    "construction-scheme-ai-review/references/serious-defects-list.md": {
+      "sha256": "ac1110796fedff4fe4fafc13749859e5329788f31bb3c6592f5d2cdbe4d93436",
+      "bytes": 10041
+    },
+    "construction-scheme-ai-review/references/专题知识库路由总表.md": {
+      "sha256": "eae75f5d32e01cbd37d11ab36074f8eaa6c7d3cb1f112cfc6b04bd7d0426faef",
+      "bytes": 15497
+    },
+    "construction-scheme-ai-review/references/印尼建筑施工法规依据.md": {
+      "sha256": "c2851557118fcb4f836ba9749ce6dbcfa622a1162708f0e2d34ced927dfb90a8",
+      "bytes": 21869
+    },
+    "construction-scheme-ai-review/references/危大工程编制依据手册.md": {
+      "sha256": "caff6edf2e94ef06bb52d8f8cc7e98ad03fe834b0ffa666ad92ff5ea33260ce6",
+      "bytes": 30210
+    },
+    "construction-scheme-ai-review/references/建筑幕墙规范库台账.md": {
+      "sha256": "f06b147940ed73ad8a7ba4b6204054d63ba8950099e37bb8ec1adb752eeecaaa",
+      "bytes": 5478
+    },
+    "construction-scheme-ai-review/references/拆除工程规范库台账.md": {
+      "sha256": "02cb3692f170ca3fcb738556e03ba89275d521d543004162645ea115ee9f5886",
+      "bytes": 5784
+    },
+    "construction-scheme-ai-review/references/方案文本审核规范库台账.md": {
+      "sha256": "a53ba49a163c96baac01e73802d5dca24eb06ead22256d3007ee7ba8f782a3b8",
+      "bytes": 5203
+    },
+    "construction-scheme-ai-review/references/标准有效性核查路由.md": {
+      "sha256": "7041a9185e3d3dc3a3963b30823d0bdf2bd7ab655ab1f60d231a9d50ca000d49",
+      "bytes": 5761
+    },
+    "construction-scheme-ai-review/references/模板脚手架规范库台账.md": {
+      "sha256": "c64971428a820e00e3c711d69352e78856f48005a2d4743fe56960024769afa5",
+      "bytes": 5116
+    },
+    "construction-scheme-ai-review/references/深基坑高边坡规范库台账.md": {
+      "sha256": "0a0d8713d63ce7f11ed68e8ebfa56a8ca941b8ed590d48a54c670f5accb010af",
+      "bytes": 5594
+    },
+    "construction-scheme-ai-review/references/起重吊装规范库台账.md": {
+      "sha256": "dd412209bd2ad065a0a3e8d1e6535a379a3469fb4e16b18815118ae33c68fd5a",
+      "bytes": 15239
+    },
+    "construction-scheme-ai-review/references/通规后强制性条文汇编.md": {
+      "sha256": "c22d61e0c8b2657d7a9bfa86185a8754b278bf6d4ce2fedd5c8d40c97ea19729",
+      "bytes": 29402
+    },
+    "construction-scheme-ai-review/references/钢结构规范库台账.md": {
+      "sha256": "406c8151f254afa0b1d6d2bf8afbc8c65ac61cd7b632132f6d8b918035b376bd",
+      "bytes": 5530
+    },
+    "construction-scheme-ai-review/references/specialized/_README.md": {
+      "sha256": "7c13806fc6144ffdd5d48b7b813ef3e7f91490d4288e341751991c38c6753a99",
+      "bytes": 3270
+    },
+    "construction-scheme-ai-review/references/specialized/临时用电工程.md": {
+      "sha256": "4a07df8ad8b1ac56a5265de71bd043924bad446bd82cd2f9f96edddc19403938",
+      "bytes": 4717
+    },
+    "construction-scheme-ai-review/references/specialized/人工挖孔桩工程.md": {
+      "sha256": "361119309a72a363322f60a02cdbc73d656058f85dd33e24474542538a5edece",
+      "bytes": 4154
+    },
+    "construction-scheme-ai-review/references/specialized/卸料平台工程.md": {
+      "sha256": "e26a1359e5577f3453a1135d77aeebc8e188c52440c692cdc8a53e7c47286ef3",
+      "bytes": 18035
+    },
+    "construction-scheme-ai-review/references/specialized/塔吊基础工程.md": {
+      "sha256": "523936dd4293e5600d592e1874a27021edaa0e6222a169f2bf8c0d247058d30e",
+      "bytes": 18326
+    },
+    "construction-scheme-ai-review/references/specialized/塔吊安装拆卸工程.md": {
+      "sha256": "1052acc3f69456389ba51d8db8ac1963a23e69dbc7730d0a76fccb841cf4310e",
+      "bytes": 19462
+    },
+    "construction-scheme-ai-review/references/specialized/建筑幕墙安装工程.md": {
+      "sha256": "776b578161f9000dda8386a8e619d52f688273ba7f973379dfc64c4a8f1cfc61",
+      "bytes": 4827
+    },
+    "construction-scheme-ai-review/references/specialized/拆除工程.md": {
+      "sha256": "3afb3121f9714233189e3a3567a28eb7880b3c53f3b2336ef547fdead441dcfd",
+      "bytes": 3738
+    },
+    "construction-scheme-ai-review/references/specialized/暗挖工程.md": {
+      "sha256": "124875f1c3c353b4e49f3e435280568a3ff7d7b0635cc04995cebab0f15c9e3a",
+      "bytes": 4416
+    },
+    "construction-scheme-ai-review/references/specialized/有限空间作业.md": {
+      "sha256": "5c9043fee56065723050e6262b8ba6429940c21fb8b5f280cfbd9a0bef0f6b7e",
+      "bytes": 15251
+    },
+    "construction-scheme-ai-review/references/specialized/深基坑工程.md": {
+      "sha256": "c7d1ee1de7293068a56c6df1776ec7c75b6c92ebdaf065f1fca1b8aaccd4274d",
+      "bytes": 5787
+    },
+    "construction-scheme-ai-review/references/specialized/脚手架工程.md": {
+      "sha256": "a51095be3df158a0e46bd32aef121a11f38cd8b285b5d9ddd0a302d988bde269",
+      "bytes": 5305
+    },
+    "construction-scheme-ai-review/references/specialized/装配式建筑预制构件安装工程.md": {
+      "sha256": "d510ac2249d30a46392f6ff7d9ccd12f20d6bda2e6a6f7d97dfc5c54eed2721b",
+      "bytes": 4517
+    },
+    "construction-scheme-ai-review/references/specialized/起重吊装工程.md": {
+      "sha256": "250b6eb82c1cd5d7acab3036e537be57c43f6b871570f63dbad7a785ba31cd6f",
+      "bytes": 9905
+    },
+    "construction-scheme-ai-review/references/specialized/钢结构安装工程.md": {
+      "sha256": "c882ce1bf9322cb114e8f943957744a5f23936794f7444348b30229c5ff630d8",
+      "bytes": 5841
+    },
+    "construction-scheme-ai-review/references/specialized/高处作业吊篮工程.md": {
+      "sha256": "26582db7f02986fc489e26a9ee97d9a5ac77713b281c38fcdbf513f7c8f57b97",
+      "bytes": 11905
+    },
+    "construction-scheme-ai-review/references/specialized/高大模板工程.md": {
+      "sha256": "3162031534b31c4ba1d3b6e72320b88df6321b5e8942cab061b5674c5e0443c3",
+      "bytes": 5529
+    },
+    "construction-agent-skills/LICENSE": {
+      "sha256": "9ba9550ad48438d0836ddab3da480b3b69ffa0aac7b7878b5a0039e7ab429411",
+      "bytes": 18657
+    },
+    "construction-agent-skills/skills/constructability-risk-review/SKILL.md": {
+      "sha256": "98dde844b89d437980ab7399d0147ee1510deab9bb555ef1ad47c4cef708db72",
+      "bytes": 3748
+    },
+    "construction-agent-skills/skills/load-path-sanity-check/SKILL.md": {
+      "sha256": "f71cd87e4a0c1a3b425da807c70025b14dd34dec5ab4b2742f37f3d619d9a0c5",
+      "bytes": 3856
+    },
+    "construction-agent-skills/skills/submittal-review/SKILL.md": {
+      "sha256": "cb1bc049c8659a49774381c3f04dfe47d776125a9c44f87166787b5438e88c3f",
+      "bytes": 3887
+    },
+    "electrical-plan-review/LICENSE": {
+      "sha256": "828f411d93098bc5c3ebb73a7b2c27c081ad9ece360323c6deb4e2013b17fa7d",
+      "bytes": 1546
+    },
+    "electrical-plan-review/SKILL.md": {
+      "sha256": "fa664b18dcc3f360ab78a8e3ceb14aaf19f86ec1186bd622fbdf9e39bb14afaa",
+      "bytes": 21076
+    }
+  }
+}

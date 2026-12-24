@@ -69,7 +69,7 @@
         "selected_libraries": {
           "type": "array",
           "items": { "type": "string" },
-          "description": "目标知识库列表。action=search 时与 doc_ids 二选一必填（禁止全局兜底）；action=standard/catalog/explore 省略时默认展开全部授权库，但显式传 [] 或越权库会被拒绝。常用库名示例：[\"现行规范库\", \"红线安全库\", \"企业工法库\", \"计算模板库\", \"项目私有库\"]。"
+          "description": "目标知识库列表。action=search 时与 doc_ids 二选一必填（禁止全局兜底）；action=standard/catalog/explore 省略时默认展开全部授权库，但显式传 [] 或越权库会被拒绝。查规范原文务必把 action=libraries 返回的 controlled_libraries 全部带上（避免漏查分库原件）：通常包括 [\"现行规范库\", \"红线安全库\", \"富民水电与机电规范原件\", \"富民公路规范原件\"]；按需叠加 \"企业工法库\"、\"计算模板库\"、\"施工图纸库\"、\"项目私有库\"。若返回 available_in_other_libraries，必须按提示补查对应库，不得误报未收录。"
         },
         "doc_id": {
           "type": "string",
@@ -439,7 +439,7 @@
   },
   {
     "name": "读取Word文档",
-    "description": "只读结构化读取工程施工方案 .docx（零审批、零落盘、严禁自写 /tmp 提取脚本或调用 word.*）。按接受态（Accept-All 视角）读取正文段落、合并单元格表格、页眉页脚、脚注尾注、文本框、批注与图片/图形/SmartArt 统计，并默认把全部文本一次性送交 rag-go 单一真源接口（POST /api/v1/standards/check-batch）返回 standard_ledger（extracted_codes / lifecycle_records / abolished_alerts / redline_override_notices / upcoming_notices / kb_matches / unmatched_codes），从结构上杜绝漏查标准和猜书名。",
+    "description": "只读结构化读取工程施工方案 .docx（零审批、零落盘、严禁自写 /tmp 提取脚本或调用 word.*）。推荐长方案首调传 mode:\"overview\" 一键看全貌（章节目录+核心章节定位+表格索引+全量 standard_ledger 含直引废止/同族参考/前缀错配/行政令/重引冲突），再按 search 或 offset/limit 精读核心章节。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -471,6 +471,12 @@
           "type": "boolean",
           "default": true,
           "description": "是否返回正文段落（默认 true；仅看统计和标准台账时可设 false）。"
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["overview", "detail"],
+          "default": "detail",
+          "description": "overview=一键看全貌（推荐长方案首调！1 次返回章节目录 outline、核心章节定位 key_sections、表格索引 table_index、修订/图片统计与精简版 standard_ledger，避免盲翻十几页）；detail=分页读正文/表格原文（默认，配合 offset/limit/search 精读）。"
         },
         "check_standards": {
           "type": "boolean",

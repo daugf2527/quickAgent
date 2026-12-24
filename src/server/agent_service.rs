@@ -24,6 +24,7 @@ mod workspace_editor;
 pub(crate) mod project_archive;
 pub(crate) mod project_review;
 pub(crate) mod engineering_skills;
+pub(crate) mod multi_agent;
 
 pub use db::acquire_service_lock_and_recover;
 pub(crate) use db::{ServiceLock, schedule_terminal_maintenance};

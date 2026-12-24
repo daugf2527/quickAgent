@@ -121,7 +121,7 @@ pub(crate) fn build_steel_arch_pipe_shed(
     }
     ents.push(dim_x(cx - r_out, by, cx + r_out, by, -920.0));
     ents.push(dim_y(cx + r_out, by, cx + r_out, sy + r_out, 1180.0));
-    push_shelf_leader_f(&mut ents, f, [cx - r_out - 130.0, sy + r_out * 0.72], [cx - r_out - 850.0, sy + r_out + 1650.0], 2200.0, &format!("超前管棚 {pipe_count}根"), Some(&format!("L={pipe_len_m:.1}m 外插{pipe_dip_deg:.0}°")));
+    push_shelf_leader_f(&mut ents, f, [cx - r_out - 130.0, sy + r_out * 0.72], [cx - r_out - 850.0, sy + r_out + 1650.0], 2650.0, &format!("超前管棚 {pipe_count}根"), Some(&format!("L={pipe_len_m:.1}m 外插{pipe_dip_deg:.0}°")));
     push_shelf_leader_f(&mut ents, f, [cx - r_out - 620.0, sy - 760.0], [cx - r_out - 920.0, by + 1750.0], 2200.0, "锁脚锚杆 45°", Some("4Φ25/榀 L=3.5m"));
     push_section_caption_f(&mut ents, f, cx, by - 1950.0, "超前支护与钢拱架立面图", Some("拱墙喷砼，底板不喷(设钢垫板)"), 2600.0);
 
@@ -810,6 +810,26 @@ pub(crate) fn build_concrete_lining_stage(
         ("drawer", "CAD金母版".to_owned()),
     ];
     let (mut spec, mut ents) = load_gold_master(tpl_dir, "gold_lining_jumbo_11_2_9.json", &defaults, fields, today_cn)?;
+
+    // Keep gold master note #2 and elevation length callout strictly consistent with `seg_len_m`.
+    for e in &mut ents {
+        if e.get("type").and_then(Value::as_str) != Some("text") {
+            continue;
+        }
+        let val = e.get("value").and_then(Value::as_str).unwrap_or("");
+        if val.contains("钢模台车有效长度") {
+            e["value"] = Value::String(format!(
+                "2、隧洞边顶拱混凝土采用简易钢模台车施工，钢模台车有效长度{seg_len_m:.1}m。"
+            ));
+        } else if val == "900(cm)" {
+            let lbl = if (seg_len_m - 9.0).abs() > 0.05 {
+                format!("{:.0}(cm)(示意)", seg_len_m * 100.0)
+            } else {
+                "900(cm)".to_owned()
+            };
+            e["value"] = Value::String(lbl);
+        }
+    }
 
     let r_in = span_mm * 0.5;
     let r_out = r_in + lining_t_mm;

@@ -92,15 +92,15 @@ export function buildTemplateDirective(tpl: CadTemplateItem, userText: string, t
   const today = todayStr()
   const scaleNum = Number(tpl.scale.split(':')[1]) || 75
   const marginModel = 4 * scaleNum
-  const sessionScope = taskId && /^task_[a-zA-Z0-9_-]+$/.test(taskId) ? taskId : 'draft_new'
-  const outDir = `workspace/cad_out/${sessionScope}`
+  const hasRealTask = Boolean(taskId && /^task_[a-zA-Z0-9_-]+$/.test(taskId))
+  const outDir = hasRealTask ? `workspace/cad_out/${taskId}/` : 'workspace/cad_out/<后端分配的本会话task_id目录>/'
   const header = [
-    `【套用十四局 CAD 模板：${tpl.title}（${tpl.paper} ${tpl.scale}）| 日期：${today} | cad_eval 路径：${tpl.master_dxf} | 宿主工具路径：${hostPath} | 本会话输出目录：${outDir}/】`,
+    `【套用十四局 CAD 模板：${tpl.title}（${tpl.paper} ${tpl.scale}）| 日期：${today} | cad_eval 路径：${tpl.master_dxf} | 宿主工具路径：${hostPath} | 本会话输出目录：${outDir}】`,
     `请直接调用 cad_eval 打开 cad.open("${tpl.master_dxf}", { layout: "Model", auto_rotate: false })（注意路径根差异：cad_eval 必须带 workspace/ 前缀，而 stat_paths/list_dir/read_file 等宿主工具省略 workspace/；不要多次反复翻 cad.dts()，参考母版图层直接一次出图），在一个脚本里完成：`,
     `1) 用 beginEdit().protect({ layers: ["z外框","z内框","图框及标题栏","LOGO_BLUE","LOGO_RED"] }) 锁死十四局图框、标题栏固定网格与红蓝双色电建徽标；`,
     `2) 标题栏可变字段在「图签填写」层（日期填 ${today}，严禁写 1970-01-01），空白引导框在「占位引导」层；修改任何已有说明文字/表项前必须先删除旧实体句柄再重绘，防止双层压字；`,
     `3) 避障排版（强制）：仅对主视图构件/炮孔/锚杆文字标注调 cad.layoutLabels(labels, obstacles, { mode: "boundary", margin: ${marginModel} })（严禁对标题栏「图签填写」或表格单元格调用 mode:"boundary"！），按返回的 placement.pos 与 leader 绘制无交叉折线引线；`,
-    `4) 【删图红线】所有 DXF/DWG/JPG 一律只写入本会话专属目录 ${outDir}/ 并使用带版本后缀的文件名（如 _r1.dxf/_r2.dxf）；严禁调用 io.list("cad_out") 后批量删除，严禁删除或覆盖公共 cad_out/ 根目录、模板目录或其他会话子目录文件（后端已硬拦截）；`,
+    `4) 【删图红线】所有 DXF/DWG/JPG 一律只写入本会话专属目录 ${outDir}（新建会话首轮先按后端权限提示的本会话 task_id 目录落盘，严禁写入 cad_out/draft_new/ 或创建 _probe_* 等无法自删的临时文件！）并使用带版本后缀的文件名（如 _r1.dxf/_r2.dxf）；严禁调用 io.list("cad_out") 后批量删除，严禁删除或覆盖公共 cad_out/ 根目录、模板目录或其他会话子目录文件（后端已硬拦截）；`,
     `5) 保存后用 cad.open(outDxf).texts() 检测 bbox 重叠（返回 text_overlaps），确认重叠为 0 后再 doc.saveAs() 转 DWG → cad.render() 出 JPG 预览 → doc.audit() 校验并汇报。`,
   ].join('\n')
   return userText ? `${header}\n具体需求：${userText}` : `${header}\n具体需求：${tpl.default_prompt}`

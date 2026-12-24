@@ -17,6 +17,53 @@ description: 工程 CAD 图纸（.dwg/.dxf/.pdf）在线矢量预览、新建绘
   4. **工程 PDF 施工图优先分流**：遇到施工蓝图/布置图/剖面图/节点详图 PDF，**不要用通用 `pdf__search` 反复盲搜**——先调 `十四局工程.识别扫描蓝图`（原生文字页 `0.065s` 秒级提取，扫描页走百炼 VLM / 内网 `glm-ocr`）；若需精确矢量坐标/比例尺/图层或转为可编辑 CAD，调 `cad.importPdf(pdfPath, outDxf, { page: 1, mode: "recover" })` 恢复为 `AC1027` `.dxf`/`.dwg`；
   5. **严禁直接手搓 `.svg` 充当工程图纸**（除非用户明确点名只要网页 SVG 示意图）。
 
+## 审图「一键看全貌」标准脚本（防 64MB 堆爆 + 防漏嵌图）
+
+审查已有 `.dwg`/`.dxf` 时，**禁止**在同一脚本里同时保留 `doc.entities({expand_blocks:true})` 和 `doc.entities({expand_blocks:false})` 两个大数组（易触发 `64MB HEAP_LIMIT_EXCEEDED`），**优先用下面单次 `cad_eval` 一次拿齐全景体检**：
+
+```js
+const doc = cad.open("<path>", { layout: "Model", auto_rotate: false });
+const s = doc.summary({ include_frames: true });
+const txtEnts = doc.entities({ expand_blocks: true, types: ["TEXT","MTEXT","ATTDEF","ATTRIB"] });
+const texts = []; const eqRe = /(?:机|车|钻|泵|吊|平台|台车|风机|喷射|凿岩|出渣|运输|开挖|支护)/;
+const riskRe = /(?:湿式|降尘|粉尘|瓦斯|气体|监测|废水|沉淀|噪声|逃生|应急|栏杆|验收|安全|防护)/;
+const eqHits = []; let riskCnt = 0; const drawNos = new Set();
+for (const e of txtEnts) {
+  const t = String(e.text || e.contents || "").replace(/\s+/g, " ").trim();
+  if (!t) continue;
+  if (eqRe.test(t) && eqHits.length < 50) eqHits.push({ t: t.slice(0,80), layer: e.layer, h: e.handle });
+  if (riskRe.test(t)) riskCnt++;
+  const m = t.match(/[A-Z]{2,6}\d{2,4}\/[A-Z0-9-]+-\d+/); if (m) drawNos.add(m[0]);
+  if (texts.length < 60 && t.length <= 40) texts.push(t);
+}
+const rawTypes = {}; let oleCnt = 0;
+for (const e of doc.entities({ expand_blocks: false, types: ["OLE2FRAME","IMAGE","PDFUNDERLAY","WIPEOUT"] })) {
+  rawTypes[e.type] = (rawTypes[e.type] || 0) + 1;
+  if (e.type === "OLE2FRAME" || e.type === "IMAGE") oleCnt++;
+}
+const badLayers = (s.layers || []).filter(l => l.raw_top_level_count > 0 && l.visible_count === 0).map(l => ({ name: l.name, raw: l.raw_top_level_count }));
+const dims = doc.dimensions({ include_hidden: true });
+// 按图层把“显示数值/实测值”聚类为精确比例桶，按对数偏离度 |ln(r/多数派)| 降序输出前 15（零魔法阈值）
+const ratioBuckets = {};
+for (const d of dims) if (d.is_overridden && d.actual_measurement > 0 && Number.isFinite(d.numeric_text) && d.numeric_text > 0) {
+  const r = Number((d.numeric_text / d.actual_measurement).toFixed(2));
+  const bk = (ratioBuckets[d.layer] ||= {});
+  (bk[r] ||= []).push({ h: d.handle, disp: d.display_text, meas: Number(d.actual_measurement.toFixed(3)), exact_r: d.numeric_text / d.actual_measurement });
+}
+const dimAnomalies = [];
+for (const [layer, bk] of Object.entries(ratioBuckets)) {
+  const groups = Object.entries(bk).sort((a,b) => b[1].length - a[1].length);
+  if (groups.length <= 1) continue;
+  const maj = Number(groups[0][0]) || groups[0][1][0].exact_r;
+  for (const [, items] of groups.slice(1)) {
+    const r = items[0].exact_r;
+    dimAnomalies.push({ layer, majority_ratio: Number(maj.toFixed(3)), ratio: Number(r.toFixed(4)), log_dev: Number(Math.abs(Math.log(r / maj)).toFixed(3)), count: items.length, samples: items.slice(0,3).map(({exact_r, ...rest}) => rest) });
+  }
+}
+dimAnomalies.sort((a,b) => b.log_dev - a.log_dev);
+return { vis: s.visible_entity_count, raw: s.raw_top_level_entity_count, hidden: s.hidden_layer_entity_count, frame_count: s.frame_count, drawing_nos: [...drawNos], special_entities: rawTypes, ole_image_warning: oleCnt > 0 ? "含嵌图/OLE，必须联动 PDF/渲染图做 VLM 视觉复核（纯文字扫看不到图面图形）" : null, anomalous_layers: badLayers, equipment_process_hits: eqHits, safety_env_text_hits: riskCnt, dim_total: dims.length, dim_anomaly_top15: dimAnomalies.slice(0,15), sample_texts: texts.slice(0,30) };
+```
+
 ## 核心能力
 
 1. **纯 Rust 原生矢量看图（`cadpeek-rs`）**

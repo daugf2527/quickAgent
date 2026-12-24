@@ -644,7 +644,11 @@ pub(crate) fn build_monitoring_layout(
     }
 
     // 3 Multipoint extensometers M-1 (crown 90°), M-2 (left shoulder 135°), M-3 (right shoulder 45°)
-    let ext_draw = (ext_depth_m * 750.0).clamp(2000.0, 3400.0);
+    // Clamp vertical reach strictly below the graphic scale bar (`y <= 16900`) at max tunnel height.
+    let ext_max_y = 16900.0;
+    let ext_draw = (ext_depth_m * 750.0)
+        .clamp(1600.0, 3200.0)
+        .min((ext_max_y - sy - r_out).max(900.0));
     for deg in [90.0_f64, 135.0, 45.0] {
         let a = deg.to_radians();
         let p0 = [cx + r_in * a.cos(), sy + r_in * a.sin()];
@@ -670,10 +674,12 @@ pub(crate) fn build_monitoring_layout(
     ents.push(dim_y(cx - r_in, by, cx - r_in, sy + r_in, -1250.0));
     push_section_caption_f(&mut ents, f, cx, by - 2200.0, "监控量测典型断面 (1:75)", None, 2900.0);
 
-    // Leaders
-    push_shelf_leader_f(&mut ents, f, [cx, sy + r_out + ext_draw], [15000.0, sy + r_out + ext_draw + 150.0], 19000.0, "M-1 多点位移计", Some(&format!("3点深度 {ext_depth_m:.1}m")));
-    push_shelf_leader_f(&mut ents, f, [cx - (r_out + ext_draw) * 0.707, sy + (r_out + ext_draw) * 0.707], [4600.0, sy + r_out + ext_draw - 300.0], 2350.0, "M-2 左拱位移计", Some("3点测锚"));
-    push_shelf_leader_f(&mut ents, f, [cx + (r_out + ext_draw) * 0.707, sy + (r_out + ext_draw) * 0.707], [15200.0, sy + r_out + ext_draw * 0.55], 19000.0, "M-3 右拱位移计", Some("3点测锚"));
+    // Leaders (keep M-1 shelf neatly below graphic scale bar)
+    let m1_tip_y = sy + r_out + ext_draw;
+    let m1_shelf_y = m1_tip_y.min(16850.0);
+    push_shelf_leader_f(&mut ents, f, [cx, m1_tip_y], [15000.0, m1_shelf_y], 19000.0, "M-1 多点位移计", Some(&format!("3点深度 {ext_depth_m:.1}m")));
+    push_shelf_leader_f(&mut ents, f, [cx - (r_out + ext_draw) * 0.707, sy + (r_out + ext_draw) * 0.707], [4600.0, (sy + r_out + ext_draw - 300.0).min(16700.0)], 2350.0, "M-2 左拱位移计", Some("3点测锚"));
+    push_shelf_leader_f(&mut ents, f, [cx + (r_out + ext_draw) * 0.707, sy + (r_out + ext_draw) * 0.707], [15200.0, (sy + r_out + ext_draw * 0.55).min(14800.0)], 19000.0, "M-3 右拱位移计", Some("3点测锚"));
     push_shelf_leader_f(&mut ents, f, [cx, crown_y - 180.0], [15200.0, sy + 1800.0], 19000.0, "GJ 拱顶沉降点", Some("每日采集 1 次"));
 
     let tx0 = 20500.0;

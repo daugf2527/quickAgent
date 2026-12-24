@@ -327,6 +327,13 @@ async fn execute_docx_inspect(
         input_docx.display()
     );
 
+    let mode = args["mode"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("detail")
+        .to_ascii_lowercase();
+    let is_overview = mode == "overview";
     let offset = args["offset"].as_u64().unwrap_or(0);
     let limit = args["limit"]
         .as_u64()
@@ -335,9 +342,11 @@ async fn execute_docx_inspect(
     let search = args["search"].as_str().unwrap_or("").trim().to_owned();
     let include_tables = args["include_tables"]
         .as_bool()
-        .unwrap_or(offset == 0 || !search.is_empty());
-    let include_text = args["include_text"].as_bool().unwrap_or(true);
-    let check_standards = args["check_standards"].as_bool().unwrap_or(offset == 0);
+        .unwrap_or(!is_overview && (offset == 0 || !search.is_empty()));
+    let include_text = args["include_text"].as_bool().unwrap_or(!is_overview);
+    let check_standards = args["check_standards"]
+        .as_bool()
+        .unwrap_or(is_overview || offset == 0);
     let timeout_secs = args["timeout_secs"]
         .as_u64()
         .unwrap_or(DOCX_INSPECT_DEFAULT_TIMEOUT_SECS)
@@ -351,6 +360,8 @@ async fn execute_docx_inspect(
     configure_subprocess(&mut cmd);
     cmd.arg(&script)
         .arg(&input_docx)
+        .arg("--mode")
+        .arg(if is_overview { "overview" } else { "detail" })
         .arg("--offset")
         .arg(offset.to_string())
         .arg("--limit")
@@ -449,6 +460,14 @@ async fn execute_docx_inspect(
                 report["standard_ledger_ok"] = json!(false);
                 report["standard_ledger_error"] = json!(err.to_string());
             }
+        }
+    }
+    if !is_overview && offset == 0 && search.is_empty() {
+        let total_p = report["stats"]["paragraphs"].as_u64().unwrap_or(0);
+        if total_p > 600 {
+            report["navigation_hint"] = json!(format!(
+                "文档共 {total_p} 段，建议先调 mode=\"overview\" 拿章节目录/核心章节定位/表格索引，再用 search=\"关键词\" 或 offset/limit 精读核心段，勿逐页盲翻。"
+            ));
         }
     }
     tracing::info!(
@@ -604,6 +623,109 @@ fn extract_lifecycle_violations(ledger: &Value) -> Vec<(String, Value)> {
     out
 }
 
+fn norm_std_title(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_whitespace() && !"《》“”\"'()（）·—–-_:：,，;；、".contains(*c))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Split an optional trailing `<YYYY>年版` marker so omitting the parenthetical
+/// revision-year suffix on a standard's canonical title does not cause a false
+/// mismatch (while an explicit *different* revision year still gets flagged).
+fn split_title_edition_year(norm: &str) -> (&str, Option<&str>) {
+    if let Some(stem) = norm.strip_suffix("年版")
+        && stem.len() >= 4
+    {
+        let split_at = stem.len() - 4;
+        if stem.is_char_boundary(split_at) {
+            let year = &stem[split_at..];
+            if year.bytes().all(|b| b.is_ascii_digit()) {
+                return (&stem[..split_at], Some(year));
+            }
+        }
+    }
+    (norm, None)
+}
+
+/// Generic SSOT invariant check: when a revision writes `《title》（code）` or
+/// `code《title》`, verify `title` matches `lifecycle_records[].standard_name`
+/// from rag-go (catches cross-edition title swaps such as putting a 2026 title
+/// on a 2011 standard code, with zero hardcoded standard numbers).
+fn extract_title_code_mismatches(text: &str, ledger: &Value) -> Vec<(String, Value)> {
+    use standard_retrieval::standard_edition::key as std_key;
+    use std::sync::LazyLock;
+    static TITLE_THEN_CODE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"《([^》]{2,60})》\s*[（(]\s*([A-Z]{2,6}(?:/[A-Z])?\s*\d+(?:\.\d+)?[-－—]\d{2,4})\s*[)）]",
+        )
+        .unwrap()
+    });
+    static CODE_THEN_TITLE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"([A-Z]{2,6}(?:/[A-Z])?\s*\d+(?:\.\d+)?[-－—]\d{2,4})\s*《([^》]{2,60})》",
+        )
+        .unwrap()
+    });
+    let mut name_by_code = std::collections::BTreeMap::<String, (String, String)>::new();
+    if let Some(records) = ledger["lifecycle_records"].as_array() {
+        for rec in records {
+            let code = rec["standard_code"].as_str().unwrap_or("").trim();
+            let name = rec["standard_name"].as_str().unwrap_or("").trim();
+            if !code.is_empty() && !name.is_empty() {
+                name_by_code
+                    .entry(std_key(code))
+                    .or_insert_with(|| (code.to_owned(), name.to_owned()));
+            }
+        }
+    }
+    if name_by_code.is_empty() {
+        return Vec::new();
+    }
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    let mut check_pair = |raw_title: &str, raw_code: &str| {
+        let key = std_key(raw_code);
+        let Some((canon_code, expected_name)) = name_by_code.get(&key) else {
+            return;
+        };
+        let norm_actual = norm_std_title(raw_title);
+        let norm_expected = norm_std_title(expected_name);
+        let (base_actual, year_actual) = split_title_edition_year(&norm_actual);
+        let (base_expected, year_expected) = split_title_edition_year(&norm_expected);
+        if base_actual.is_empty() || base_expected.is_empty() {
+            return;
+        }
+        let year_conflict = match (year_actual, year_expected) {
+            (Some(a), Some(e)) => a != e,
+            _ => false,
+        };
+        if base_actual == base_expected && !year_conflict {
+            return;
+        }
+        let dedup = format!("title_code_mismatch|{key}|{norm_actual}");
+        if seen.insert(dedup.clone()) {
+            out.push((
+                dedup,
+                json!({
+                    "kind": "title_code_mismatch",
+                    "standard_code": canon_code,
+                    "actual_title": raw_title.trim(),
+                    "expected_title": expected_name,
+                    "message": format!("标准编号 {canon_code} 对应的权威书名为《{expected_name}》，与修订文本所写《{}》不符（疑串用相邻版次书名）。", raw_title.trim()),
+                }),
+            ));
+        }
+    };
+    for cap in TITLE_THEN_CODE.captures_iter(text) {
+        check_pair(&cap[1], &cap[2]);
+    }
+    for cap in CODE_THEN_TITLE.captures_iter(text) {
+        check_pair(&cap[2], &cap[1]);
+    }
+    out
+}
+
 async fn check_batch_texts(
     http: &reqwest::Client,
     base_url: &str,
@@ -655,7 +777,11 @@ async fn check_revisions_lifecycle(
         Ok(v) => v,
         Err(err) => return LifecycleGateOutcome::Skipped(err.to_string()),
     };
-    if extract_lifecycle_violations(&batch_ledger).is_empty() {
+    if extract_lifecycle_violations(&batch_ledger).is_empty()
+        && edits
+            .iter()
+            .all(|(_, _, n)| extract_title_code_mismatches(n, &batch_ledger).is_empty())
+    {
         return LifecycleGateOutcome::Clean;
     }
 
@@ -664,11 +790,12 @@ async fn check_revisions_lifecycle(
     let mut introduced = Vec::new();
     for (idx, old_text, new_text) in edits {
         let rev_new_ledger =
-            match check_batch_texts(http, &base_url, &[new_text], as_of_date).await {
+            match check_batch_texts(http, &base_url, &[new_text.clone()], as_of_date).await {
                 Ok(v) => v,
                 Err(err) => return LifecycleGateOutcome::Skipped(err.to_string()),
             };
-        let rev_new_violations = extract_lifecycle_violations(&rev_new_ledger);
+        let mut rev_new_violations = extract_lifecycle_violations(&rev_new_ledger);
+        rev_new_violations.extend(extract_title_code_mismatches(&new_text, &rev_new_ledger));
         if rev_new_violations.is_empty() {
             continue;
         }
@@ -676,14 +803,13 @@ async fn check_revisions_lifecycle(
             BTreeSet::new()
         } else {
             let rev_old_ledger =
-                match check_batch_texts(http, &base_url, &[old_text], as_of_date).await {
+                match check_batch_texts(http, &base_url, &[old_text.clone()], as_of_date).await {
                     Ok(v) => v,
                     Err(err) => return LifecycleGateOutcome::Skipped(err.to_string()),
                 };
-            extract_lifecycle_violations(&rev_old_ledger)
-                .into_iter()
-                .map(|(k, _)| k)
-                .collect()
+            let mut old_v = extract_lifecycle_violations(&rev_old_ledger);
+            old_v.extend(extract_title_code_mismatches(&old_text, &rev_old_ledger));
+            old_v.into_iter().map(|(k, _)| k).collect()
         };
         for (key, mut alert) in rev_new_violations {
             if !old_keys.contains(&key) {
@@ -781,7 +907,24 @@ async fn execute_docx_track_changes(
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("scheme");
-    let clean_stem = stem.strip_suffix("_修订审稿版").unwrap_or(stem);
+    let allow_derived_input = args["allow_derived_input"].as_bool().unwrap_or(false);
+    if !allow_derived_input
+        && (stem.ends_with("_专家审稿版") || stem.ends_with("_修订审稿版"))
+    {
+        bail!(
+            "{}",
+            json!({
+                "ok": false,
+                "code": "DERIVED_DOCX_INPUT_REJECTED",
+                "message": "严禁将中间审稿版（_专家审稿版 / _修订审稿版）再次叠加传入 修订Word文档，请直接传入原始干净 .docx，确保只产出唯一 <原文件名>_修订审稿版.docx（确需链式修订请显式传 allow_derived_input: true）。",
+                "input_docx": raw_input,
+            })
+        );
+    }
+    let clean_stem = stem
+        .strip_suffix("_修订审稿版")
+        .or_else(|| stem.strip_suffix("_专家审稿版"))
+        .unwrap_or(stem);
     let canonical_name = format!("{clean_stem}_修订审稿版.docx");
     let out_dir = match args["output_dir"]
         .as_str()
@@ -1606,7 +1749,8 @@ async fn execute_shield_v3_review(workspace: Arc<Workspace>, args: Value) -> Res
     cmd.arg(&script)
         .arg(&input_docx)
         .arg("--out-dir")
-        .arg(&out_dir);
+        .arg(&out_dir)
+        .arg("--no-backup");
     pass_project_scope(&mut cmd, &args)?;
 
     if let Some(ref cfg_path) = token_cfg {
@@ -4501,6 +4645,91 @@ print(json.dumps({
         );
         assert!(val.contains("422"), "{val}");
         assert!(val.contains("at least 1 character"), "{val}");
+    }
+
+    #[test]
+    fn title_code_mismatch_catches_swapped_edition_and_respects_edition_suffix() {
+        let ledger = json!({
+            "lifecycle_records": [
+                {
+                    "standard_code": "DL/T 5099-2011",
+                    "standard_name": "水工建筑物地下开挖工程施工技术规范"
+                },
+                {
+                    "standard_code": "DL/T 5099-2026",
+                    "standard_name": "水工建筑物地下工程开挖施工技术规范"
+                },
+                {
+                    "standard_code": "GB 50213-2010",
+                    "standard_name": "煤矿井巷工程质量验收规范（2022年版）"
+                }
+            ]
+        });
+        // 2026 title wrongly pasted onto 2011 code -> blocked.
+        let swapped = extract_title_code_mismatches(
+            "依据《水工建筑物地下工程开挖施工技术规范》（DL/T 5099-2011）执行",
+            &ledger,
+        );
+        assert_eq!(swapped.len(), 1, "{swapped:?}");
+        assert_eq!(swapped[0].1["kind"], "title_code_mismatch");
+        assert_eq!(swapped[0].1["standard_code"], "DL/T 5099-2011");
+
+        // Code-then-title form also caught.
+        let swapped_rev = extract_title_code_mismatches(
+            "DL/T 5099-2011《水工建筑物地下工程开挖施工技术规范》",
+            &ledger,
+        );
+        assert_eq!(swapped_rev.len(), 1, "{swapped_rev:?}");
+
+        // Exact matches (both 2011 and 2026) -> clean.
+        assert!(extract_title_code_mismatches(
+            "《水工建筑物地下开挖工程施工技术规范》（DL/T 5099-2011）和《水工建筑物地下工程开挖施工技术规范》（DL/T 5099-2026）",
+            &ledger,
+        )
+        .is_empty());
+
+        // Core title without optional （2022年版） suffix -> clean; wrong year -> blocked.
+        assert!(extract_title_code_mismatches(
+            "《煤矿井巷工程质量验收规范》（GB 50213-2010）",
+            &ledger,
+        )
+        .is_empty());
+        let bad_year = extract_title_code_mismatches(
+            "《煤矿井巷工程质量验收规范（2025年版）》（GB 50213-2010）",
+            &ledger,
+        );
+        assert_eq!(bad_year.len(), 1, "{bad_year:?}");
+    }
+
+    #[tokio::test]
+    async fn docx_track_changes_rejects_derived_review_input_unless_allowed() {
+        let ws_root = env::temp_dir().join(format!(
+            "eng14ju_derived_guard_{}",
+            crate::server::agent_service::uuid_like()
+        ));
+        std::fs::create_dir_all(&ws_root).unwrap();
+        std::fs::write(ws_root.join("plan_专家审稿版.docx"), b"stub").unwrap();
+        std::fs::write(ws_root.join("plan_修订审稿版.docx"), b"stub").unwrap();
+        let ws = Arc::new(Workspace::new(ws_root.clone()).unwrap());
+        let client = reqwest::Client::new();
+
+        for bad_name in ["plan_专家审稿版.docx", "plan_修订审稿版.docx"] {
+            let err = execute_docx_track_changes(
+                ws.clone(),
+                client.clone(),
+                json!({
+                    "input_docx": bad_name,
+                    "dry_run": true,
+                    "revisions": [{"old": "a", "new": "b", "comment": "c"}]
+                }),
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+            let err_json: Value = serde_json::from_str(&err).unwrap();
+            assert_eq!(err_json["code"], "DERIVED_DOCX_INPUT_REJECTED", "{bad_name}: {err_json}");
+        }
+        let _ = std::fs::remove_dir_all(&ws_root);
     }
 
     #[tokio::test]

@@ -111,9 +111,8 @@ pub(super) async fn proxy_rust_tool(
                     && !raw_c.is_empty()
                 {
                     let mut comment = raw_c.to_owned();
-                    super::question_evidence::expand_citations(&mut comment, &checks);
                     let bad =
-                        super::question_evidence::sanitize_unverified_citations(&mut comment, &checks);
+                        super::question_evidence::render_human_citations(&mut comment, &checks);
                     if !bad.is_empty() {
                         tracing::warn!(
                             task = %s.task,
@@ -299,6 +298,18 @@ pub(super) async fn proxy_rust_tool(
         }
         "list_skills" => handle_list_skills(s),
         "read_skill" => handle_read_skill(s, &args),
+        "list_agent_roles" => match crate::server::agent_service::multi_agent::handle_list_roles(s.state.workspace.root()) {
+            Ok(val) => (val, false),
+            Err(err) => (json!({"error": format!("{err:#}")}), true),
+        },
+        "list_agent_teams" => match crate::server::agent_service::multi_agent::handle_list_teams(s.state.workspace.root()) {
+            Ok(val) => (val, false),
+            Err(err) => (json!({"error": format!("{err:#}")}), true),
+        },
+        "spawn_agents" => match crate::server::agent_service::multi_agent::handle_spawn_agents(s.state, s.task, s.cancel, &args).await {
+            Ok(val) => (val, false),
+            Err(err) => (json!({"error": format!("{err:#}")}), true),
+        },
         "read_tool_contracts" => handle_read_tool_contracts_with_defs(libs, &args, || {
             {
                 let mut definitions = crate::server::agent_service::local_tools(&s.state.workspace, s.state.tool_catalog.as_deref(), s.ban_execution);

@@ -458,6 +458,9 @@ pub(super) fn pinned_system_prompt(s: &Session<'_>, libs: &Libraries) -> String 
                 agent_service::engineering_skills::append_instructions(
                     &mut text, s.state.engineering.current(s.task, s.turn), read_only,
                 );
+                if libs.get("agents").is_some_and(|methods| methods.contains_key("spawn")) {
+                    text.push_str("\n\nMulti-agent collaboration: call `agents.list_teams()` / `agents.list_roles()` to see intact role presets (for read-only multi-expert review panels like `plan_review_panel` and parallel authoring teams like `plan_authoring_team`). Call `agents.spawn({ team, task, doc_path?, as_of_date? })` or `agents.spawn({ agents: [{ role_id?, name?, task, model?, permission_mode?, skill_paths? }] })` to run independent sub-agents in parallel with live UI progress cards and optional `rag-go` `standards_ledger` post-check.\n");
+                }
             }
             if is_blueprint {
                 if let Some(skill_body) = s

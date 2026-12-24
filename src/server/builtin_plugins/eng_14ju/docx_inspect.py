@@ -46,6 +46,78 @@ _FOOTER_RE = re.compile(r"^word/footer\d*\.xml$")
 _COMMENTS_RE = re.compile(r"^word/comments\d*\.xml$")
 _REVISION_PREVIEW_LIMIT = 10
 _REVISION_PREVIEW_TEXT_MAX = 120
+_HEADING_NUM_RE = re.compile(r"^(?:第[一二三四五六七八九十\d]+[章部分节]|[1-9]\d*(?:\.\d+){0,2}[\.\s])\s*\S")
+_KEY_SECTION_RULES: list[tuple[str, tuple[str, ...]]] = [
+    ("工程概况", ("工程概况", "施工条件", "工程地质", "周边环境")),
+    ("编制依据", ("编制依据", "规范", "法规", "技术标准")),
+    ("施工计划", ("进度计划", "施工计划", "工期", "关键线路")),
+    ("施工工艺", ("施工工艺", "施工方法", "施工程序", "浇筑", "开挖", "支护")),
+    ("脚手架与模板", ("脚手架", "模板", "承重架", "作业架", "连墙件", "三角架")),
+    ("资源与设备", ("机械设备", "设备配置", "人员配置", "劳动力", "备用电源", "发电机")),
+    ("质量与验收", ("质量保证", "验收标准", "质量控制", "检测", "试验段", "保护层")),
+    ("安全与应急", ("安全保证", "安全措施", "风险辨识", "应急预案", "应急处置", "有限空间")),
+    ("强制性条文", ("强制性条文", "强条")),
+    ("计算书与附件", ("计算书", "附件", "受力计算", "附图")),
+]
+
+
+def _build_overview_index(
+    body_paras: list[dict[str, Any]],
+    tables: list[dict[str, Any]],
+    max_outline: int = 120,
+) -> dict[str, Any]:
+    """Build a compact chapter/section/table map for single-shot Chief Engineer navigation."""
+    outline: list[dict[str, Any]] = []
+    key_sections: dict[str, list[dict[str, Any]]] = {}
+    has_styled_headings = any(
+        (str(p.get("style") or "").lower().startswith(("heading", "标题")) or str(p.get("style") or "") in ("1", "2", "3", "4"))
+        for p in body_paras
+    )
+    for offset_idx, p in enumerate(body_paras):
+        txt = (p.get("text") or "").strip()
+        if not txt or len(txt) > 90:
+            continue
+        style = str(p.get("style") or "")
+        is_heading_style = style.lower().startswith(("heading", "标题")) or style in ("1", "2", "3", "4")
+        is_num_heading = bool(_HEADING_NUM_RE.match(txt)) and not txt.endswith(("。", "；", ";"))
+        # Skip TOC lines that contain trailing tab + page number
+        if "\t" in txt and txt.split("\t")[-1].strip().isdigit():
+            continue
+        matched_heading = is_heading_style if has_styled_headings else (is_heading_style or is_num_heading)
+        if matched_heading:
+            if len(outline) < max_outline:
+                outline.append({
+                    "offset": offset_idx,
+                    "style": style,
+                    "title": txt[:80],
+                })
+            for label, kws in _KEY_SECTION_RULES:
+                if any(k in txt for k in kws):
+                    bucket = key_sections.setdefault(label, [])
+                    if len(bucket) < 5:
+                        bucket.append({"offset": offset_idx, "title": txt[:60]})
+
+    table_index: list[dict[str, Any]] = []
+    for t in tables:
+        rows = t.get("rows") or []
+        header_preview = ""
+        for r in rows[:2]:
+            joined = " | ".join(str(c).strip() for c in r if str(c).strip())
+            if joined:
+                header_preview = joined[:100]
+                break
+        table_index.append({
+            "table_idx": t.get("table_idx"),
+            "rows_total": t.get("rows_total"),
+            "cols_max": t.get("cols_max"),
+            "header_preview": header_preview,
+        })
+    return {
+        "outline_count": len(outline),
+        "outline": outline,
+        "key_sections": key_sections,
+        "table_index": table_index,
+    }
 
 
 def _build_revision_summary(
@@ -177,7 +249,12 @@ def _body_paragraphs_only(body_el: etree._Element) -> list[dict[str, Any]]:
         has_ins = child.find(f".//{W}ins") is not None
         has_del = child.find(f".//{W}del") is not None
         has_cmt = child.find(f".//{W}commentRangeStart") is not None
+        ppr = child.find(f"{W}pPr")
+        pstyle_el = ppr.find(f"{W}pStyle") if ppr is not None else None
+        pstyle = (pstyle_el.get(f"{W}val") or "").strip() if pstyle_el is not None else ""
         entry: dict[str, Any] = {"idx": idx, "text": txt}
+        if pstyle:
+            entry["style"] = pstyle
         if has_ins or has_del:
             entry["has_revisions"] = True
         if has_cmt:
@@ -187,7 +264,7 @@ def _body_paragraphs_only(body_el: etree._Element) -> list[dict[str, Any]]:
 
 
 def _has_code_chars(text: str) -> bool:
-    """True if text contains both an ASCII/fullwidth letter and digit (NFKC-normalized)."""
+    """True if text contains a technical standard code OR a cited law/decree."""
     norm = unicodedata.normalize("NFKC", text)
     has_alpha = False
     has_digit = False
@@ -198,6 +275,8 @@ def _has_code_chars(text: str) -> bool:
             has_digit = True
         if has_alpha and has_digit:
             return True
+    if "《" in text and has_digit and any(k in text for k in ("令", "号", "条例", "规定", "办法", "法", "施行", "执行")):
+        return True
     return False
 
 
@@ -209,6 +288,7 @@ def inspect_docx(
     include_tables: bool = True,
     include_text: bool = True,
     with_std_texts: bool = False,
+    mode: str = "detail",
 ) -> dict[str, Any]:
     raw_bytes = docx_path.read_bytes()
     sha256_hex = hashlib.sha256(raw_bytes).hexdigest()
@@ -293,6 +373,7 @@ def inspect_docx(
 
         result: dict[str, Any] = {
             "ok": True,
+            "mode": mode,
             "bytes": len(raw_bytes),
             "sha256": sha256_hex,
             "stats": stats,
@@ -305,6 +386,8 @@ def inspect_docx(
             "embeddings": embedding_entries[:20],
             "zip_entry_count": len(names),
         }
+        if mode == "overview" or offset == 0:
+            result.update(_build_overview_index(body_paras, tables))
         if footnotes:
             result["footnotes"] = footnotes[:50]
         if endnotes:
@@ -399,6 +482,7 @@ def main() -> int:
     parser.add_argument("--include-tables", default="true")
     parser.add_argument("--include-text", default="true")
     parser.add_argument("--with-std-texts", action="store_true")
+    parser.add_argument("--mode", choices=("detail", "overview"), default="detail")
     args = parser.parse_args()
 
     path = Path(args.docx_path)
@@ -418,6 +502,7 @@ def main() -> int:
             include_tables=include_tables,
             include_text=include_text,
             with_std_texts=args.with_std_texts,
+            mode=args.mode,
         )
     except Exception as exc:
         elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)

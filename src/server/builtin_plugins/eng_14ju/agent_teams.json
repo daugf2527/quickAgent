@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "note": "默认内置多 Agent 团队预设。可通过在 <state_root>/multi_agent/teams.json 放置同名覆盖文件实现免重编热更。支持只读审查会审与并行方案编制。",
+  "teams": [
+    {
+      "id": "plan_review_panel",
+      "name": "五席原装专家会审团（默认推荐）",
+      "mode": "review",
+      "description": "5 个独立原装专席并行盲审（中方红线 + 中方对账 + 外方工程逻辑 + 中方专项自动匹配 + 十四局地下洞室补充席），自动过 rag-go 实时台账拦截过期规范号。3-10 实测 28/30（BN 12/12, EX 8/9, SC 8/9）。",
+      "roles": [
+        "cn_redline",
+        "cn_crosscheck",
+        "intl_engineering",
+        "cn_specialized",
+        "ent_14ju_supplement"
+      ],
+      "max_concurrency": 3,
+      "timeout_secs": 480,
+      "post_check": "standards_ledger",
+      "synthesis_guidance": "只做汇总、去重、标注来源专席与冲突校验，严禁新增各专席未提到的缺陷或编造条号。按“晚发现代价/安全致命度”排序给出「不过会必改清单」、多席共识缺陷、单席独抓高危缺陷、编制依据全量复核表（以 rag-go 实时台账为唯一口径）及被台账拦截的上游过期标准号。"
+    },
+    {
+      "id": "plan_review_panel_full",
+      "name": "六席原装会审团（含外方数值卡尺）",
+      "mode": "review",
+      "description": "在五席默认会审团基础上加挂 venilanet 数值卡尺席（耗时较长，仅建议超危大重大方案按需选用）。",
+      "roles": [
+        "cn_redline",
+        "cn_crosscheck",
+        "intl_engineering",
+        "cn_specialized",
+        "intl_numeric",
+        "ent_14ju_supplement"
+      ],
+      "max_concurrency": 3,
+      "timeout_secs": 480,
+      "post_check": "standards_ledger",
+      "synthesis_guidance": "同五席会审口径，若某一专席超时无输出须在报告开头显式注明覆盖缺口。"
+    },
+    {
+      "id": "plan_authoring_team",
+      "name": "施工方案协同编制组",
+      "mode": "author",
+      "description": "支持后续施工方案并行编制：部署概况席与工艺措施席各自写入独立草稿章节（workspace_write），同步由中方红线合规席做前置强标与禁用工艺提醒，并自动过 rag-go 核验全部引用标准号。",
+      "roles": [
+        "plan_drafter_org",
+        "plan_drafter_process",
+        "cn_redline"
+      ],
+      "max_concurrency": 3,
+      "timeout_secs": 480,
+      "post_check": "standards_ledger",
+      "synthesis_guidance": "整合各编制席独立草稿路径、冲突参数清单、红线席前置预警及 rag-go 核验出的失效/过渡期标准号，交总工确认后再进入正式 Word 排版交付。"
+    }
+  ]
+}

@@ -1561,7 +1561,7 @@ pub(crate) async fn run_blueprint_archivist_child(
     anyhow::bail!("archivist child timed out")
 }
 
-fn spawn_supervised_task(
+pub(super) fn spawn_supervised_task(
     state: AgentServiceState,
     task_id: String,
     run_id: String,
