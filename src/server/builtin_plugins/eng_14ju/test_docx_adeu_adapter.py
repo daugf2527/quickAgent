@@ -5,12 +5,16 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
@@ -27,7 +31,10 @@ import docx_track_changes as dtc  # noqa: E402
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 W = f"{{{W_NS}}}"
 REAL_DOC01 = Path(
-    "/home/sunsun/work/v2-landing/outputs/bench50/01_支护结构应力监测施工工法_修订审稿版.docx"
+    os.environ.get(
+        "ENG14JU_REAL_DOC01",
+        str(SCRIPT_DIR.parents[4] / "outputs/bench50/01_支护结构应力监测施工工法_修订审稿版.docx"),
+    )
 )
 
 
@@ -956,6 +963,87 @@ class TestDocxAdeuAdapter(unittest.TestCase):
                 self.assertEqual(dtc._accept_text_recursive(paras[0]), "9.2 环保控制措施")
                 self.assertEqual(dtc._accept_text_recursive(paras[2]), "16.试验结束")
                 self.assertEqual(dtc._accept_text_recursive(paras[4]), "正文GB 175-2023")
+
+    def test_docx_inspect_media_ocr_and_closed_port_skip(self) -> None:
+        img_bytes = b"\x89PNG\r\n\x1a\n" + (b"\x01" * 4500)
+        img_sha = hashlib.sha256(img_bytes).hexdigest()
+
+        class _OcrHandler(BaseHTTPRequestHandler):
+            def log_message(self, fmt: str, *args: object) -> None:
+                return
+
+            def do_GET(self) -> None:
+                if self.path == "/health":
+                    body = b'{"status":"ok","pdf_backend":"glm_ocr"}'
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+            def do_POST(self) -> None:
+                ln = int(self.headers.get("Content-Length") or "0")
+                raw = self.rfile.read(ln)
+                sha = hashlib.sha256(raw).hexdigest()
+                if "backend=glm_ocr" in self.path:
+                    resp = json.dumps(
+                        {
+                            "backend": "glm_ocr",
+                            "text": "截图依据：JGJ 46-2005 临时用电规范",
+                            "image": {"sha256": sha},
+                        },
+                        ensure_ascii=False,
+                    ).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(resp)))
+                    self.end_headers()
+                    self.wfile.write(resp)
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _OcrHandler)
+        port = srv.server_address[1]
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                tmp = Path(td)
+                src = tmp / "with_img.docx"
+                _write_custom_docx(src, body_xml="<w:p><w:r><w:t>正文无标准号</w:t></w:r></w:p>")
+                with zipfile.ZipFile(src, "a") as zf:
+                    zf.writestr("word/media/image1.png", img_bytes)
+                env_ok = {
+                    "STD_ANYDOC_URL": f"http://127.0.0.1:{port}",
+                    "DOCX_OCR_CACHE_DIR": str(tmp / "cache"),
+                    "DOCX_MEDIA_OCR": "1",
+                }
+                with mock.patch.dict(os.environ, env_ok, clear=False):
+                    out = docx_inspect.inspect_docx(src, with_std_texts=True)
+                self.assertEqual(out["stats"]["media_ocr_count"], 1)
+                self.assertEqual(out["media_ocr"][0]["sha256"], img_sha)
+                self.assertTrue(any("JGJ 46-2005" in t for t in out["standard_scan_texts"]))
+
+                sock = socket.socket()
+                sock.bind(("127.0.0.1", 0))
+                closed_port = sock.getsockname()[1]
+                sock.close()
+                env_closed = {
+                    "STD_ANYDOC_URL": f"http://127.0.0.1:{closed_port}",
+                    "DOCX_OCR_CACHE_DIR": str(tmp / "cache2"),
+                    "DOCX_MEDIA_OCR": "1",
+                }
+                with mock.patch.dict(os.environ, env_closed, clear=False):
+                    out_skip = docx_inspect.inspect_docx(src, with_std_texts=True)
+                self.assertEqual(out_skip["stats"]["media_ocr_count"], 0)
+                self.assertNotIn("media_ocr", out_skip)
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 def _write_custom_docx(

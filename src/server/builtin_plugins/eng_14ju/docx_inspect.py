@@ -10,12 +10,19 @@ for Rust to forward to rag-go's POST /api/v1/standards/check-batch (std_code_gra
 from __future__ import annotations
 
 import argparse
+import base64
+import concurrent.futures
+import datetime
 import hashlib
 import json
+import os
 import re
 import sys
+import tempfile
 import time
 import unicodedata
+import urllib.error
+import urllib.request
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -46,6 +53,174 @@ _FOOTER_RE = re.compile(r"^word/footer\d*\.xml$")
 _COMMENTS_RE = re.compile(r"^word/comments\d*\.xml$")
 _REVISION_PREVIEW_LIMIT = 10
 _REVISION_PREVIEW_TEXT_MAX = 120
+_MEDIA_RASTER_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff")
+_MEDIA_MIME_MAP = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".bmp": "image/bmp",
+    ".tif": "image/tiff",
+    ".tiff": "image/tiff",
+}
+
+
+def _detect_media_mime(data: bytes) -> str:
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data[:2] == b"BM":
+        return "image/bmp"
+    if data[:4] in (b"II*\x00", b"MM\x00*"):
+        return "image/tiff"
+    return ""
+
+
+def _ocr_docx_media_images(
+    zf: zipfile.ZipFile,
+    media_entries: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    if os.environ.get("DOCX_MEDIA_OCR", "1").strip().lower() in ("0", "false", "no", "off"):
+        return []
+    targets = [
+        m for m in media_entries
+        if str(m.get("name") or "").lower().endswith(_MEDIA_RASTER_EXTS)
+        and int(m.get("bytes") or 0) >= 4096
+    ][:16]
+    if not targets:
+        return []
+    anydoc_url = (
+        os.environ.get("STD_ANYDOC_URL")
+        or os.environ.get("ANYDOC_BASE_URL")
+        or "http://127.0.0.1:18011"
+    ).strip().rstrip("/")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(urllib.request.Request(anydoc_url + "/health", method="GET"), timeout=0.4) as resp:
+            if resp.status != 200:
+                return []
+    except Exception:
+        return []
+
+    api_key = (os.environ.get("ANYDOC_INTERNAL_API_KEY") or "").strip()
+    cache_dir = Path(
+        os.environ.get("DOCX_OCR_CACHE_DIR")
+        or (Path(tempfile.gettempdir()) / "eng14ju_docx_glm_ocr_cache")
+    )
+    deadline = time.monotonic() + 12.0
+
+    def _read_cache(sha: str) -> str | None:
+        cp = cache_dir / (sha + ".txt")
+        try:
+            if cp.is_file():
+                return cp.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            pass
+        return None
+
+    def _write_cache(sha: str, text: str) -> None:
+        try:
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            (cache_dir / (sha + ".txt")).write_text(text, encoding="utf-8")
+        except OSError:
+            pass
+
+    def _post_image(data: bytes, fname: str, mime: str, sha: str, backend: str) -> tuple[int, str, str]:
+        url = f"{anydoc_url}/v1/ocr/images?backend={backend}"
+        headers = {
+            "Content-Type": mime,
+            "X-Document-Filename-B64": base64.b64encode(fname.encode("utf-8")).decode("ascii"),
+        }
+        if api_key:
+            headers["X-AnyDoc-Internal-Key"] = api_key
+        req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+        rem = max(0.5, min(8.0, deadline - time.monotonic()))
+        try:
+            with opener.open(req, timeout=rem) as resp:
+                raw = resp.read(2 * 1024 * 1024).decode("utf-8", errors="replace")
+                if resp.status != 200:
+                    return resp.status, "", raw
+        except urllib.error.HTTPError as e:
+            try:
+                err_raw = e.read(65536).decode("utf-8", errors="replace")
+            except Exception:
+                err_raw = ""
+            return e.code, "", err_raw
+        except Exception:
+            return 0, "", ""
+        try:
+            obj = json.loads(raw)
+        except Exception:
+            return 502, "", ""
+        if not isinstance(obj, dict) or obj.get("backend") != backend:
+            return 502, "", ""
+        if str((obj.get("image") or {}).get("sha256") or "") != sha:
+            return 502, "", ""
+        return 200, str(obj.get("text") or "").strip(), ""
+
+    jobs: list[tuple[str, int, str, str, bytes]] = []
+    for m in targets:
+        name = str(m["name"])
+        try:
+            data = zf.read(name)
+        except Exception:
+            continue
+        if len(data) < 4096:
+            continue
+        mime = _detect_media_mime(data) or _MEDIA_MIME_MAP.get(Path(name).suffix.lower(), "")
+        if not mime:
+            continue
+        jobs.append((name, len(data), hashlib.sha256(data).hexdigest(), mime, data))
+    if not jobs:
+        return []
+
+    def _run_one(item: tuple[str, int, str, str, bytes]) -> dict[str, Any] | None:
+        name, sz, sha, mime, data = item
+        if time.monotonic() >= deadline:
+            return None
+        cached = _read_cache(sha)
+        if cached is not None:
+            return {"name": name, "bytes": sz, "sha256": sha, "text": cached} if cached else None
+        fname = Path(name).name
+        st, txt, err_raw = _post_image(data, fname, mime, sha, "glm_ocr")
+        if st == 200:
+            _write_cache(sha, txt)
+            return {"name": name, "bytes": sz, "sha256": sha, "text": txt} if txt else None
+        if st == 422:
+            err_obj: dict[str, Any] = {}
+            try:
+                parsed = json.loads(err_raw) if err_raw else {}
+                if isinstance(parsed, dict):
+                    err_obj = parsed
+            except Exception:
+                err_obj = {}
+            detail = err_obj.get("detail") if isinstance(err_obj.get("detail"), dict) else {}
+            code = str(err_obj.get("code") or detail.get("code") or "")
+            if code == "ImageOCRNoText" or "ImageOCRNoText" in err_raw:
+                _write_cache(sha, "")
+                return None
+            if (err_obj.get("truncated") or detail.get("truncated")) and time.monotonic() < deadline:
+                st2, txt2, _ = _post_image(data, fname, mime, sha, "rapidocr")
+                if st2 == 200:
+                    _write_cache(sha, txt2)
+                    return {"name": name, "bytes": sz, "sha256": sha, "text": txt2} if txt2 else None
+        return None
+
+    results: list[dict[str, Any]] = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        futs = [pool.submit(_run_one, item) for item in jobs]
+        for fut in futs:
+            rem = max(0.0, deadline - time.monotonic())
+            try:
+                res = fut.result(timeout=rem)
+                if res:
+                    results.append(res)
+            except Exception:
+                continue
+    return results
 _HEADING_NUM_RE = re.compile(r"^(?:第[一二三四五六七八九十\d]+[章部分节]|[1-9]\d*(?:\.\d+){0,2}[\.\s])\s*\S")
 _KEY_SECTION_RULES: list[tuple[str, tuple[str, ...]]] = [
     ("工程概况", ("工程概况", "施工条件", "工程地质", "周边环境")),
@@ -59,6 +234,261 @@ _KEY_SECTION_RULES: list[tuple[str, tuple[str, ...]]] = [
     ("强制性条文", ("强制性条文", "强条")),
     ("计算书与附件", ("计算书", "附件", "受力计算", "附图")),
 ]
+
+# China 31 provincial-level divisions: (canonical_full_name, short_label_only_after_explicit_key)
+_CHINA_PROVINCES: tuple[tuple[str, str], ...] = (
+    ("黑龙江省", "黑龙江"),
+    ("内蒙古自治区", "内蒙古"),
+    ("广西壮族自治区", "广西"),
+    ("西藏自治区", "西藏"),
+    ("宁夏回族自治区", "宁夏"),
+    ("新疆维吾尔自治区", "新疆"),
+    ("北京市", "北京"),
+    ("天津市", "天津"),
+    ("上海市", "上海"),
+    ("重庆市", "重庆"),
+    ("河北省", "河北"),
+    ("山西省", "山西"),
+    ("辽宁省", "辽宁"),
+    ("吉林省", "吉林"),
+    ("江苏省", "江苏"),
+    ("浙江省", "浙江"),
+    ("安徽省", "安徽"),
+    ("福建省", "福建"),
+    ("江西省", "江西"),
+    ("山东省", "山东"),
+    ("河南省", "河南"),
+    ("湖北省", "湖北"),
+    ("湖南省", "湖南"),
+    ("广东省", "广东"),
+    ("海南省", "海南"),
+    ("四川省", "四川"),
+    ("贵州省", "贵州"),
+    ("云南省", "云南"),
+    ("陕西省", "陕西"),
+    ("甘肃省", "甘肃"),
+    ("青海省", "青海"),
+)
+
+_PROVINCE_LABEL_RE = re.compile(
+    r"(?:工程地点|建设地点|项目地点|施工地点|工程位置|建设位置|所在省份|所在省区|所属省份|项目地址|工程地址)\s*[:：|]?\s*([^\n。；;]{2,80})"
+)
+_QUOTED_TITLE_STRIP_RE = re.compile(r"《[^《》]*》")
+_LOCAL_STD_CODE_STRIP_RE = re.compile(r"(?i)\bDB\d{2,4}(?:\s*[/／]\s*T)?\s*[-—–－]?\s*\d[\d.\-/—–－]*")
+_COMPANY_NAME_STRIP_RE = re.compile(r"[\u4e00-\u9fff]{2,20}(?:有限公司|集团公司|股份公司|工程局|勘测设计院|设计研究院|监理公司|建设集团)")
+_SPECIAL_ZONE_RE = re.compile(
+    r"(?:中国[（(][\u4e00-\u9fff]{2,6}[)）])?自由贸易试验区|海南自由贸易港|浦东新区|雄安新区|横琴粤澳深度合作区|前海深港现代服务业合作区|临港新片区|自贸区|自贸港"
+)
+_SECTOR_LABEL_RE = re.compile(
+    r"(?:工程类别|工程类型|专业类别|项目类型|所属行业|行业类别|工程性质)\s*[:：|]?\s*([^\n。；;]{2,60})"
+)
+_SECTOR_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("railway", ("高速铁路", "普速铁路", "客运专线", "铁路工程", "铁路桥梁", "铁路隧道", "铁路站房", "城际铁路", "国家铁路")),
+    ("highway_waterway", ("高速公路", "公路工程", "水运工程", "港口工程", "航道工程", "船闸工程", "公路桥梁", "公路隧道", "国省干线")),
+    ("electric_power", ("抽水蓄能", "水电工程", "水力发电", "电力工程", "变电站", "输电线路", "特高压", "风电工程", "光伏发电", "火力发电", "核电工程", "新能源发电")),
+    ("water_resources", ("水利工程", "水利枢纽", "水库工程", "堤防工程", "引调水", "灌区工程", "河道治理", "防洪排涝", "泵站工程")),
+    ("housing_municipal", ("房屋建筑", "房建工程", "住宅工程", "市政公用", "市政工程", "城市轨道交通", "地铁工程", "综合管廊", "污水处理", "给排水工程", "城市道路", "工业与民用建筑")),
+)
+_ISO_DATE_BODY = r"((?:19|20)\d{2})\s*[-年/.]\s*(\d{1,2})\s*[-月/.]\s*(\d{1,2})\s*日?"
+_START_DATE_RE = re.compile(r"(?:计划开工(?:日期|时间)?|开工日期|开工时间)\s*[:：|]?\s*" + _ISO_DATE_BODY)
+_END_DATE_RE = re.compile(r"(?:计划竣工(?:日期|时间)?|计划完工(?:日期|时间)?|竣工日期|竣工时间|完工日期)\s*[:：|]?\s*" + _ISO_DATE_BODY)
+_RANGE_DATE_RE = re.compile(
+    r"(?:工期|施工期|计划工期)\s*(?:自|为|从|:|：)?\s*" + _ISO_DATE_BODY + r"\s*(?:至|到|~|—|–|－|-)\s*" + _ISO_DATE_BODY
+)
+_CTX_EXCLUDED_HEADINGS = ("编制依据", "引用标准", "技术标准", "规范清单", "标准规范", "法律法规", "参考标准")
+_CTX_TARGET_HEADINGS = ("工程概况", "项目概况", "施工计划", "进度计划", "工程地点", "建设地点", "工期安排")
+_CTX_TABLE_KEYS = ("工程地点", "建设地点", "项目地点", "所在省份", "工程类型", "工程类别", "专业类别", "计划开工", "计划竣工", "工期", "开工日期", "竣工日期")
+_CTX_TABLE_EXCLUDED_KEYS = ("编制依据", "标准号", "标准编号", "规范名称", "图集编号", "法规名称")
+_PRIORITY_STD_LINE_KWS = (
+    "工程概况", "施工条件", "工程地质", "周边环境",
+    "编制依据", "规范", "法规", "技术标准",
+    "进度计划", "施工计划", "工期", "关键线路", "开工", "竣工",
+    "施工工艺", "施工方法", "施工程序", "浇筑", "开挖", "支护",
+    "脚手架", "模板", "承重架", "作业架", "连墙件", "三角架",
+    "机械设备", "设备配置", "人员配置", "劳动力", "备用电源", "发电机",
+    "强制性条文", "强条",
+    "淘汰", "禁用", "禁止使用", "限制使用", "工法", "定额", "图集",
+    "工程地点", "建设地点", "自贸", "会议纪要", "请示", "批复", "联系函", "复函", "函〔", "函[",
+)
+
+
+def _format_iso_date(y_s: str, m_s: str, d_s: str) -> str:
+    try:
+        return datetime.date(int(y_s), int(m_s), int(d_s)).isoformat()
+    except ValueError:
+        return ""
+
+
+def _match_province_full(text: str) -> str:
+    for full, _ in _CHINA_PROVINCES:
+        if full in text:
+            return full
+    return ""
+
+
+def _match_province_after_label(text: str) -> str:
+    full = _match_province_full(text)
+    if full:
+        return full
+    for full, short in _CHINA_PROVINCES:
+        if re.match(r"^\s*" + re.escape(short) + r"(?:省|市|自治区|回族|维吾尔|壮族|[\u4e00-\u9fff]{1,6}(?:市|县|区|州|盟)|$)", text):
+            return full
+    return ""
+
+
+def _match_sector(text: str) -> str:
+    hits: list[str] = []
+    for sector_code, kws in _SECTOR_KEYWORDS:
+        if any(k in text for k in kws):
+            hits.append(sector_code)
+    if len(hits) == 1:
+        return hits[0]
+    return ""
+
+
+def _sanitize_context_line(text: str) -> str:
+    cleaned = _QUOTED_TITLE_STRIP_RE.sub(" ", text)
+    cleaned = _LOCAL_STD_CODE_STRIP_RE.sub(" ", cleaned)
+    return cleaned
+
+
+def _extract_project_context(
+    body_paras: list[dict[str, Any]],
+    tables: list[dict[str, Any]],
+) -> dict[str, str]:
+    """Deterministically extract project identity metadata without inferring from 编制依据 or local codes."""
+    ctx_lines: list[str] = []
+    in_excluded = False
+    in_target = False
+    for idx, p in enumerate(body_paras):
+        txt = (p.get("text") or "").strip()
+        if not txt:
+            continue
+        style = str(p.get("style") or "")
+        is_heading = (
+            style.lower().startswith(("heading", "标题"))
+            or style in ("1", "2", "3", "4")
+            or (
+                len(txt) <= 60
+                and not txt.endswith(("。", "；", ";"))
+                and bool(
+                    _HEADING_NUM_RE.match(txt)
+                    or re.match(r"^(?:[一二三四五六七八九十]+[、.]|[（(][一二三四五六七八九十]+[)）])\s*\S", txt)
+                )
+            )
+        )
+        if is_heading and len(txt) <= 60:
+            if any(k in txt for k in _CTX_EXCLUDED_HEADINGS):
+                in_excluded = True
+                in_target = False
+                continue
+            if any(k in txt for k in _CTX_TARGET_HEADINGS):
+                in_target = True
+                in_excluded = False
+                continue
+            if in_target or in_excluded:
+                in_target = False
+                in_excluded = False
+        if in_excluded:
+            continue
+        if idx < 60 or in_target:
+            ctx_lines.append(txt)
+
+    # Also collect structured key-value lines from front tables (first 3) and overview/schedule tables.
+    for t_pos, tbl in enumerate(tables):
+        rows = tbl.get("rows") or []
+        if not rows:
+            continue
+        head_blob = " ".join(" ".join(str(c) for c in r) for r in rows[:3])
+        if any(ek in head_blob for ek in _CTX_TABLE_EXCLUDED_KEYS):
+            continue
+        if t_pos >= 3 and not any(tk in head_blob for tk in _CTX_TABLE_KEYS):
+            continue
+        for row in rows[:40]:
+            cells = [str(c).strip() for c in row if str(c).strip()]
+            if not cells:
+                continue
+            for ci in range(len(cells)):
+                if ci + 1 < len(cells) and any(tk in cells[ci] for tk in _CTX_TABLE_KEYS) and len(cells[ci]) <= 24:
+                    ctx_lines.append(f"{cells[ci]}：{cells[ci + 1]}")
+            ctx_lines.append(" | ".join(cells))
+
+    province = ""
+    special_zone = ""
+    sector = ""
+    planned_start = ""
+    planned_end = ""
+
+    # Pass 1: explicit labeled fields win (highest precision).
+    for raw in ctx_lines:
+        clean = _sanitize_context_line(raw)
+        if not province:
+            for m in _PROVINCE_LABEL_RE.finditer(clean):
+                p = _match_province_after_label(m.group(1))
+                if p:
+                    province = p
+                    break
+        if not special_zone:
+            zm = _SPECIAL_ZONE_RE.search(clean)
+            if zm:
+                special_zone = zm.group(0)
+        if not sector:
+            for m in _SECTOR_LABEL_RE.finditer(clean):
+                val = _COMPANY_NAME_STRIP_RE.sub(" ", m.group(1))
+                sec = _match_sector(val)
+                if sec:
+                    sector = sec
+                    break
+        if not planned_start:
+            sm = _START_DATE_RE.search(clean)
+            if sm:
+                planned_start = _format_iso_date(sm.group(1), sm.group(2), sm.group(3))
+        if not planned_end:
+            em = _END_DATE_RE.search(clean)
+            if em:
+                planned_end = _format_iso_date(em.group(1), em.group(2), em.group(3))
+        if not (planned_start and planned_end):
+            rm = _RANGE_DATE_RE.search(clean)
+            if rm:
+                if not planned_start:
+                    planned_start = _format_iso_date(rm.group(1), rm.group(2), rm.group(3))
+                if not planned_end:
+                    planned_end = _format_iso_date(rm.group(4), rm.group(5), rm.group(6))
+
+    # Pass 2: conservative full-name fallback for province & unambiguous sector from overview prose.
+    if not province or not sector:
+        for raw in ctx_lines:
+            clean = _sanitize_context_line(raw)
+            no_company = _COMPANY_NAME_STRIP_RE.sub(" ", clean)
+            if not province and not any(bad in clean for bad in ("标准", "图集", "定额", "规范", "规程")):
+                p = _match_province_full(no_company)
+                if p:
+                    province = p
+            if not sector:
+                sec = _match_sector(no_company)
+                if sec:
+                    sector = sec
+            if province and sector:
+                break
+
+    out: dict[str, str] = {}
+    if province:
+        out["province"] = province
+    if special_zone:
+        out["special_zone"] = special_zone
+    if sector:
+        out["sector"] = sector
+    if planned_start:
+        out["planned_start_date"] = planned_start
+    if planned_end:
+        out["planned_end_date"] = planned_end
+    return out
+
+
+def _is_priority_std_text(text: str) -> bool:
+    if _has_code_chars(text):
+        return True
+    return any(kw in text for kw in _PRIORITY_STD_LINE_KWS)
 
 
 def _build_overview_index(
@@ -275,9 +705,7 @@ def _has_code_chars(text: str) -> bool:
             has_digit = True
         if has_alpha and has_digit:
             return True
-    if "《" in text and has_digit and any(k in text for k in ("令", "号", "条例", "规定", "办法", "法", "施行", "执行")):
-        return True
-    return False
+    return bool("《" in text and has_digit and any(k in text for k in ("令", "号", "条例", "规定", "办法", "法", "施行", "执行")))
 
 
 def inspect_docx(
@@ -332,6 +760,7 @@ def inspect_docx(
             for n in sorted(names)
             if n.startswith("word/media/")
         ]
+        media_ocr = _ocr_docx_media_images(zf, media_entries)
         embedding_entries = [
             {"name": n, "bytes": zf.getinfo(n).file_size}
             for n in sorted(names)
@@ -365,17 +794,20 @@ def inspect_docx(
             "wps_shapes": len(doc_root.findall(f".//{WPS}wsp")),
             "images_blip": len(doc_root.findall(f".//{A}blip")),
             "media_files": len(media_entries),
+            "media_ocr_count": len(media_ocr),
             "embeddings": len(embedding_entries),
             "existing_ins": existing_ins,
             "existing_del": existing_del,
             "track_revisions_enabled": track_revisions_enabled,
         }
 
+        project_context = _extract_project_context(body_paras, tables)
         result: dict[str, Any] = {
             "ok": True,
             "mode": mode,
             "bytes": len(raw_bytes),
             "sha256": sha256_hex,
+            "project_context": project_context,
             "stats": stats,
             "revision_summary": _build_revision_summary(
                 doc_root, existing_del, existing_ins, existing_comments, comment_names
@@ -398,6 +830,10 @@ def inspect_docx(
             result["existing_comment_texts"] = comments[:50]
 
         q = search.strip()
+        if media_ocr:
+            result["media_ocr"] = (
+                [m for m in media_ocr if q in m["text"]] if q else media_ocr
+            )
         if include_text:
             filtered = (
                 [p for p in body_paras if q in p["text"]] if q else body_paras
@@ -465,9 +901,17 @@ def inspect_docx(
                 _push(line)
             for line in comments:
                 _push(line)
+            for item in media_ocr:
+                for line in str(item.get("text") or "").splitlines():
+                    _push(line)
 
             if len(all_texts) > 2000:
-                all_texts = [t for t in all_texts if _has_code_chars(t)]
+                all_texts = [t for t in all_texts if _is_priority_std_text(t)]
+            if project_context:
+                ctx_marker = "[PROJECT_CONTEXT_JSON]" + json.dumps(
+                    project_context, ensure_ascii=False, separators=(",", ":")
+                )
+                all_texts.insert(0, ctx_marker)
             result["standard_scan_texts"] = all_texts
 
         return result

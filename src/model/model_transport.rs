@@ -311,6 +311,8 @@ pub async fn consume_response(
 
 struct Progress {
     phase: &'static str,
+    queue_wait_ms: Option<u64>,
+    send_started_at: Option<Instant>,
     headers_ms: Option<u64>,
     first_byte_ms: Option<u64>,
     first_delta_ms: Option<u64>,
@@ -375,6 +377,8 @@ impl ModelRequestLog {
             record_endpoint: url.is_some(),
             progress: Mutex::new(Progress {
                 phase: "prepared",
+                queue_wait_ms: None,
+                send_started_at: None,
                 headers_ms: None,
                 first_byte_ms: None,
                 first_delta_ms: None,
@@ -433,14 +437,30 @@ impl ModelRequestLog {
         self.started.elapsed().as_millis() as u64
     }
 
+    fn net_elapsed_with(&self, progress: &Progress) -> u64 {
+        progress
+            .send_started_at
+            .unwrap_or(self.started)
+            .elapsed()
+            .as_millis() as u64
+    }
+
     pub fn phase(&self, phase: &'static str) {
         self.progress.lock().unwrap().phase = phase;
     }
 
     /// Record the same normalized usage and price as the session event.
     pub fn completed(&self, mut telemetry: Value) {
-        self.phase("completed");
+        let (queue_wait_ms, net_total_ms) = {
+            let mut progress = self.progress.lock().unwrap();
+            progress.phase = "completed";
+            (progress.queue_wait_ms, self.net_elapsed_with(&progress))
+        };
         telemetry["total_ms"] = json!(self.elapsed());
+        if let Some(qw) = queue_wait_ms {
+            telemetry["queue_wait_ms"] = json!(qw);
+            telemetry["net_total_ms"] = json!(net_total_ms);
+        }
         // Retain the historical log field as an alias for total input.
         telemetry["input_tokens"] = telemetry["estimated_input_tokens"].clone();
         self.event("completed", telemetry);
@@ -448,13 +468,14 @@ impl ModelRequestLog {
 
     fn deadline(&self, policy: TimeoutPolicy) -> (Instant, &'static str, Duration) {
         let p = self.progress.lock().unwrap();
+        let base = p.send_started_at.unwrap_or(self.started);
         let (since, phase, limit) = match (p.headers_ms, p.last_progress_ms) {
             (None, _) => (0, "awaiting_headers", policy.headers),
             (Some(headers), None) => (headers, "first_output", policy.first_output),
             (Some(_), Some(last)) => (last, "output_idle", policy.idle),
         };
         (
-            self.started + Duration::from_millis(since) + limit,
+            base + Duration::from_millis(since) + limit,
             phase,
             limit,
         )
@@ -493,7 +514,12 @@ impl ModelRequestLog {
     }
 
     pub fn sending(&self) {
-        self.phase("awaiting_headers");
+        {
+            let mut progress = self.progress.lock().unwrap();
+            progress.phase = "awaiting_headers";
+            progress.queue_wait_ms = Some(self.elapsed());
+            progress.send_started_at = Some(Instant::now());
+        }
         // send() covers DNS, connect, TLS, request upload, and response headers.
         // This event does not assert that the gateway received the request.
         self.event("send_started", json!({}));
@@ -501,7 +527,7 @@ impl ModelRequestLog {
 
     pub fn headers(&self, response: &reqwest::Response) {
         let mut progress = self.progress.lock().unwrap();
-        progress.headers_ms = Some(self.elapsed());
+        progress.headers_ms = Some(self.net_elapsed_with(&progress));
         progress.phase = if response.status().is_success() {
             "stream_read"
         } else {
@@ -555,7 +581,7 @@ impl ModelRequestLog {
         }
         let mut progress = self.progress.lock().unwrap();
         let first = progress.first_byte_ms.is_none();
-        let elapsed = self.elapsed();
+        let elapsed = self.net_elapsed_with(&progress);
         progress.first_byte_ms.get_or_insert(elapsed);
         progress.last_byte_ms = Some(elapsed);
         progress.bytes += size;
@@ -572,7 +598,7 @@ impl ModelRequestLog {
         }
         let mut progress = self.progress.lock().unwrap();
         let first = progress.first_delta_ms.is_none();
-        let elapsed = self.elapsed();
+        let elapsed = self.net_elapsed_with(&progress);
         progress.first_delta_ms.get_or_insert(elapsed);
         progress.last_progress_ms = Some(elapsed);
         drop(progress);
@@ -611,7 +637,7 @@ impl ModelRequestLog {
             && stats["received_bytes"].as_u64().unwrap_or(0)
                 > progress.decoder["received_bytes"].as_u64().unwrap_or(0)
         {
-            progress.last_progress_ms = Some(self.elapsed());
+            progress.last_progress_ms = Some(self.net_elapsed_with(&progress));
         }
         progress.decoder = Value::Object(summary);
     }
@@ -639,8 +665,11 @@ impl ModelRequestLog {
 
     fn snapshot(&self) -> Value {
         let progress = self.progress.lock().unwrap();
+        let net_elapsed = self.net_elapsed_with(&progress);
         json!({
-            "phase":progress.phase,"elapsed_ms":self.elapsed(),"headers_ms":progress.headers_ms,
+            "phase":progress.phase,"elapsed_ms":self.elapsed(),
+            "queue_wait_ms":progress.queue_wait_ms,"net_elapsed_ms":net_elapsed,
+            "headers_ms":progress.headers_ms,
             "first_byte_ms":progress.first_byte_ms,"first_delta_ms":progress.first_delta_ms,
             "last_byte_ms":progress.last_byte_ms,"received_bytes":progress.bytes,
             "last_progress_ms":progress.last_progress_ms,
@@ -1021,6 +1050,30 @@ mod tests {
         .unwrap();
         assert!(log.snapshot()["first_delta_ms"].is_null());
         assert_eq!(log.snapshot()["last_progress_ms"], 360_000);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn queue_wait_is_separated_from_headers_and_first_delta_timings() {
+        let (root, log) = watchdog_log();
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        log.sending();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        {
+            let mut progress = log.progress.lock().unwrap();
+            progress.headers_ms = Some(log.net_elapsed_with(&progress));
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        log.delta(&crate::model::model_stream::Delta {
+            text: "ok".into(),
+            ..Default::default()
+        });
+        let snap = log.snapshot();
+        assert_eq!(snap["queue_wait_ms"], 5_000);
+        assert_eq!(snap["headers_ms"], 1_000);
+        assert_eq!(snap["first_delta_ms"], 3_000);
+        assert_eq!(snap["net_elapsed_ms"], 3_000);
+        assert_eq!(snap["elapsed_ms"], 8_000);
         std::fs::remove_dir_all(root).unwrap();
     }
 }
