@@ -28,8 +28,11 @@ fn is_mutating_tool(name: &str) -> bool {
     matches!(
         name,
         "soulsmod__param_diff_merge"
+            | "soulsmod__edit_param_row"
+            | "soulsmod__param_csv"
             | "soulsmod__hks_merge_function"
             | "soulsmod__container_io"
+            | "soulsmod__extract_flver_to_studio3d"
             | "soulsmod__generate_weapon_list_lua"
             | "soulsmod__build_pack"
     )
@@ -155,7 +158,89 @@ pub(crate) async fn execute_tool(
                     obj.insert("path".into(), json!(p));
                 }
             }
-            tokio::task::spawn_blocking(move || ws.apply_action(payload)).await?
+            let res = tokio::task::spawn_blocking(move || ws.apply_action(payload)).await??;
+            notify_ui("sync_state", true, json!({ "source": name }));
+            Ok(res)
+        }
+        "soulsmod__edit_param_row" => {
+            let op = args["op"].as_str().unwrap_or("edit").to_owned();
+            let save_after = args["save_after"].as_bool().unwrap_or(false);
+            let write_to = resolve_opt(&root, &args, "write_to");
+            let mut payload = args.clone();
+            if let Some(obj) = payload.as_object_mut() {
+                let action_name = match op.as_str() {
+                    "clone" => "param_clone_row",
+                    "delete" => "param_delete_row",
+                    "apply_side" => "param_apply_side",
+                    "save" => "param_save",
+                    _ => "param_edit_row",
+                };
+                obj.insert("action".into(), json!(action_name));
+                if let Some(ref wt) = write_to {
+                    obj.insert("write_to".into(), json!(wt));
+                }
+            }
+            let res = tokio::task::spawn_blocking(move || {
+                let mut r = ws.apply_action(payload)?;
+                if save_after && op != "save" {
+                    let save_res = ws.apply_action(json!({
+                        "action": "param_save",
+                        "write_to": write_to,
+                    }))?;
+                    if let Some(obj) = r.as_object_mut() {
+                        obj.insert("saved".into(), save_res);
+                    }
+                }
+                Ok::<Value, anyhow::Error>(r)
+            })
+            .await??;
+            notify_ui("sync_state", true, json!({ "source": name }));
+            Ok(res)
+        }
+        "soulsmod__param_csv" => {
+            let op = args["op"].as_str().unwrap_or("export");
+            let mut payload = args.clone();
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert(
+                    "action".into(),
+                    json!(if op == "import" { "param_import_csv" } else { "param_export_csv" }),
+                );
+                if let Some(p) = resolve_opt(&root, &args, "path") {
+                    obj.insert("path".into(), json!(p));
+                }
+            }
+            let res = tokio::task::spawn_blocking(move || ws.apply_action(payload)).await??;
+            notify_ui("sync_state", true, json!({ "source": name }));
+            Ok(res)
+        }
+        "soulsmod__extract_flver_to_studio3d" => {
+            let open_3d = args["open_in_studio3d"].as_bool().unwrap_or(true);
+            let mut payload = args.clone();
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("action".into(), json!("flver_export_obj"));
+                if let Some(p) = resolve_opt(&root, &args, "container_path") {
+                    obj.insert("container_path".into(), json!(p));
+                }
+                if let Some(p) = resolve_opt(&root, &args, "out_obj_path") {
+                    obj.insert("out_obj_path".into(), json!(p));
+                }
+            }
+            let res = tokio::task::spawn_blocking(move || ws.apply_action(payload)).await??;
+            notify_ui("sync_state", false, json!({ "source": name }));
+            if open_3d {
+                if let Some(obj_path) = res["output_obj_path"].as_str() {
+                    push_studio_action(
+                        "studio3d",
+                        "import_asset",
+                        json!({
+                            "path": obj_path,
+                            "focus": true,
+                            "source": "soulsmod_flver",
+                        }),
+                    );
+                }
+            }
+            Ok(res)
         }
         "soulsmod__param_diff_merge" => {
             let mut payload = args.clone();

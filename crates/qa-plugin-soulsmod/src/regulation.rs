@@ -560,6 +560,18 @@ pub fn parse_paramdef_xml(xml: &str) -> Result<ParamDefLayout> {
     Ok(ParamDefLayout { param_type, fields })
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DecodedParamField {
+    pub name: String,
+    pub field_type: String,
+    pub byte_offset: usize,
+    pub bit_offset: Option<u8>,
+    pub bit_width: Option<u8>,
+    pub value: Value,
+    pub value_str: String,
+    pub is_zero: bool,
+}
+
 impl ParamDefLayout {
     pub fn decode_row(&self, row: &ParamRow, max_fields: usize) -> Map<String, Value> {
         let mut out = Map::new();
@@ -572,6 +584,68 @@ impl ParamDefLayout {
             }
         }
         out
+    }
+
+    /// Decode ALL scalar & bitfield Paramdex fields of a row with full type metadata
+    /// for Smithbox-grade field-by-field editing.
+    pub fn decode_row_full(&self, row: &ParamRow) -> Vec<DecodedParamField> {
+        let mut out = Vec::with_capacity(self.fields.len());
+        for f in &self.fields {
+            if f.field_type == "dummy8" || f.array_len.is_some() {
+                continue;
+            }
+            if let Some(val) = decode_field(&row.data, f) {
+                let is_zero = match &val {
+                    Value::Number(n) => {
+                        n.as_i64() == Some(0)
+                            || n.as_u64() == Some(0)
+                            || n.as_f64().map(|x| x.abs() < 1e-6).unwrap_or(false)
+                    }
+                    Value::Bool(false) | Value::Null => true,
+                    Value::String(s) => s.is_empty(),
+                    _ => false,
+                };
+                let value_str = match &val {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                };
+                let ty_label = if let Some(bw) = f.bit_width {
+                    format!("{}:{bw}", f.field_type)
+                } else {
+                    f.field_type.clone()
+                };
+                out.push(DecodedParamField {
+                    name: f.name.clone(),
+                    field_type: ty_label,
+                    byte_offset: f.byte_offset,
+                    bit_offset: f.bit_offset,
+                    bit_width: f.bit_width,
+                    value: val,
+                    value_str,
+                    is_zero,
+                });
+            }
+        }
+        out
+    }
+
+    /// Write edited field values (numbers or numeric strings) directly back into `row.data`.
+    pub fn apply_field_edits(
+        &self,
+        row: &mut ParamRow,
+        edits: &Map<String, Value>,
+    ) -> Result<usize> {
+        let mut applied = 0usize;
+        for (fname, val) in edits {
+            let f = self
+                .fields
+                .iter()
+                .find(|fd| fd.name == *fname)
+                .ok_or_else(|| anyhow!("Field `{fname}` not found in ParamDef `{}`", self.param_type))?;
+            encode_field(&mut row.data, f, val)?;
+            applied += 1;
+        }
+        Ok(applied)
     }
 
     pub fn diff_rows(&self, a: &ParamRow, b: &ParamRow) -> Vec<FieldDiff> {
@@ -592,6 +666,122 @@ impl ParamDefLayout {
         }
         diffs
     }
+}
+
+fn value_as_f64(v: &Value) -> Result<f64> {
+    match v {
+        Value::Number(n) => n
+            .as_f64()
+            .ok_or_else(|| anyhow!("non-numeric JSON number: {v}")),
+        Value::String(s) => s
+            .trim()
+            .parse::<f64>()
+            .with_context(|| format!("invalid numeric value '{s}'")),
+        Value::Bool(b) => Ok(if *b { 1.0 } else { 0.0 }),
+        other => bail!("unsupported field value: {other}"),
+    }
+}
+
+fn value_as_i64(v: &Value) -> Result<i64> {
+    match v {
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                Ok(i)
+            } else if let Some(u) = n.as_u64() {
+                Ok(u as i64)
+            } else if let Some(f) = n.as_f64() {
+                Ok(f.round() as i64)
+            } else {
+                bail!("invalid integer: {v}")
+            }
+        }
+        Value::String(s) => {
+            let t = s.trim();
+            if let Ok(i) = t.parse::<i64>() {
+                Ok(i)
+            } else {
+                Ok(t.parse::<f64>()
+                    .with_context(|| format!("invalid integer '{t}'"))?
+                    .round() as i64)
+            }
+        }
+        Value::Bool(b) => Ok(if *b { 1 } else { 0 }),
+        other => bail!("unsupported integer value: {other}"),
+    }
+}
+
+pub fn encode_field(data: &mut [u8], f: &ParamFieldDef, val: &Value) -> Result<()> {
+    if f.array_len.is_some() {
+        bail!("editing array field `{}` is not supported yet", f.name);
+    }
+    let o = f.byte_offset;
+    if let (Some(bo), Some(bw)) = (f.bit_offset, f.bit_width) {
+        let v = value_as_i64(val)? as u32;
+        let mask = if bw >= 32 { u32::MAX } else { (1u32 << bw) - 1 };
+        let shifted_mask = mask << bo;
+        let bits = (v & mask) << bo;
+        match f.field_type.as_str() {
+            "u8" | "s8" => {
+                let slot = data.get_mut(o).ok_or_else(|| anyhow!("offset {o} out of bounds"))?;
+                *slot = ((*slot as u32 & !shifted_mask) | bits) as u8;
+            }
+            "u16" | "s16" => {
+                let slice = data.get_mut(o..o + 2).ok_or_else(|| anyhow!("offset {o} out of bounds"))?;
+                let cur = u16::from_le_bytes([slice[0], slice[1]]) as u32;
+                let next = ((cur & !shifted_mask) | bits) as u16;
+                slice.copy_from_slice(&next.to_le_bytes());
+            }
+            _ => {
+                let slice = data.get_mut(o..o + 4).ok_or_else(|| anyhow!("offset {o} out of bounds"))?;
+                let cur = u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]);
+                let next = (cur & !shifted_mask) | bits;
+                slice.copy_from_slice(&next.to_le_bytes());
+            }
+        }
+        return Ok(());
+    }
+    match f.field_type.as_str() {
+        "u8" => {
+            let v = value_as_i64(val)?.clamp(0, u8::MAX as i64) as u8;
+            *data.get_mut(o).ok_or_else(|| anyhow!("offset {o} out of bounds"))? = v;
+        }
+        "s8" => {
+            let v = value_as_i64(val)?.clamp(i8::MIN as i64, i8::MAX as i64) as i8;
+            *data.get_mut(o).ok_or_else(|| anyhow!("offset {o} out of bounds"))? = v as u8;
+        }
+        "u16" => {
+            let v = value_as_i64(val)?.clamp(0, u16::MAX as i64) as u16;
+            data.get_mut(o..o + 2)
+                .ok_or_else(|| anyhow!("offset {o} out of bounds"))?
+                .copy_from_slice(&v.to_le_bytes());
+        }
+        "s16" => {
+            let v = value_as_i64(val)?.clamp(i16::MIN as i64, i16::MAX as i64) as i16;
+            data.get_mut(o..o + 2)
+                .ok_or_else(|| anyhow!("offset {o} out of bounds"))?
+                .copy_from_slice(&v.to_le_bytes());
+        }
+        "u32" | "b32" => {
+            let v = value_as_i64(val)?.clamp(0, u32::MAX as i64) as u32;
+            data.get_mut(o..o + 4)
+                .ok_or_else(|| anyhow!("offset {o} out of bounds"))?
+                .copy_from_slice(&v.to_le_bytes());
+        }
+        "s32" => {
+            let v = value_as_i64(val)?.clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+            data.get_mut(o..o + 4)
+                .ok_or_else(|| anyhow!("offset {o} out of bounds"))?
+                .copy_from_slice(&v.to_le_bytes());
+        }
+        "f32" => {
+            let v = value_as_f64(val)? as f32;
+            data.get_mut(o..o + 4)
+                .ok_or_else(|| anyhow!("offset {o} out of bounds"))?
+                .copy_from_slice(&v.to_le_bytes());
+        }
+        other => bail!("unsupported ParamDef field type `{other}`"),
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -624,7 +814,12 @@ fn decode_field(data: &[u8], f: &ParamFieldDef) -> Option<Value> {
         "s32" => Some(json!(i32::from_le_bytes(data.get(o..o + 4)?.try_into().ok()?))),
         "f32" => {
             let v = f32::from_le_bytes(data.get(o..o + 4)?.try_into().ok()?);
-            Some(if v.is_finite() { json!((v * 10000.0).round() / 10000.0) } else { json!(0.0) })
+            Some(if v.is_finite() {
+                let rounded = ((v as f64) * 10000.0).round() / 10000.0;
+                json!(if rounded == -0.0 { 0.0 } else { rounded })
+            } else {
+                json!(0.0)
+            })
         }
         _ => None,
     }
@@ -909,6 +1104,109 @@ pub fn parse_param_csv(path: &Path) -> Result<CsvParamSummary> {
         row_count,
         sample_ids,
     })
+}
+
+/// Export a PARAM table (or subset of row IDs) to Smithbox-compatible semicolon CSV (`ID;Name;field1;...`).
+pub fn export_table_csv(
+    table: &ParamTable,
+    layout: &ParamDefLayout,
+    row_ids: Option<&[i64]>,
+) -> String {
+    let scalar_fields: Vec<&ParamFieldDef> = layout
+        .fields
+        .iter()
+        .filter(|f| f.field_type != "dummy8" && f.array_len.is_none())
+        .collect();
+    let mut out = String::with_capacity(table.rows.len() * 64 + 256);
+    out.push_str("ID;Name");
+    for f in &scalar_fields {
+        out.push(';');
+        out.push_str(&f.name);
+    }
+    out.push('\n');
+
+    let id_filter: Option<BTreeSet<i64>> = row_ids.map(|s| s.iter().copied().collect());
+    for row in table.rows.values() {
+        if let Some(ref set) = id_filter {
+            if !set.contains(&row.id) {
+                continue;
+            }
+        }
+        out.push_str(&row.id.to_string());
+        out.push(';');
+        out.push_str(&row.name.replace([';', '\r', '\n'], " "));
+        for f in &scalar_fields {
+            out.push(';');
+            if let Some(v) = decode_field(&row.data, f) {
+                match v {
+                    Value::String(s) => out.push_str(&s),
+                    other => out.push_str(&other.to_string()),
+                }
+            }
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// Import a Smithbox-compatible CSV (`ID;Name;field1;...` or comma-separated) into a PARAM table.
+/// Updates existing rows in-place and inserts new rows (zero-initialized then populated).
+/// Returns `(updated_rows, inserted_rows)`.
+pub fn import_table_csv(
+    table: &mut ParamTable,
+    layout: &ParamDefLayout,
+    csv_text: &str,
+) -> Result<(usize, usize)> {
+    let mut lines = csv_text.lines().filter(|l| !l.trim().is_empty());
+    let header_line = lines.next().ok_or_else(|| anyhow!("CSV file is empty"))?;
+    let sep = if header_line.matches(';').count() >= header_line.matches(',').count() {
+        ';'
+    } else {
+        ','
+    };
+    let headers: Vec<String> = header_line
+        .trim_start_matches('\u{feff}')
+        .split(sep)
+        .map(|s| s.trim().to_owned())
+        .collect();
+    let field_map: BTreeMap<String, &ParamFieldDef> = layout
+        .fields
+        .iter()
+        .map(|f| (f.name.clone(), f))
+        .collect();
+    let mut updated = 0usize;
+    let mut inserted = 0usize;
+
+    for line in lines {
+        let cols: Vec<&str> = line.split(sep).collect();
+        let Some(id_str) = cols.first() else { continue };
+        let Ok(id) = id_str.trim().parse::<i64>() else { continue };
+        let existed = table.rows.contains_key(&id);
+        let row = table.rows.entry(id).or_insert_with(|| ParamRow {
+            id,
+            name: String::new(),
+            data: vec![0u8; table.row_size],
+        });
+        for (ci, col_val) in cols.iter().enumerate().skip(1) {
+            let Some(h) = headers.get(ci) else { continue };
+            if h.eq_ignore_ascii_case("name") {
+                row.name = col_val.trim().to_owned();
+                continue;
+            }
+            if let Some(fd) = field_map.get(h) {
+                let raw = col_val.trim();
+                if !raw.is_empty() {
+                    let _ = encode_field(&mut row.data, fd, &Value::String(raw.to_owned()));
+                }
+            }
+        }
+        if existed {
+            updated += 1;
+        } else {
+            inserted += 1;
+        }
+    }
+    Ok((updated, inserted))
 }
 
 /// Auto-generate a VIZZO Deflection `WeaponIDList.lua` table directly from a `regulation.bin`'s

@@ -323,12 +323,13 @@ pub fn inspect_container_file(
     let bnd = Bnd4Archive::parse(&decompressed)?;
     let all = bnd.summaries();
     let count = all.len();
+    let limit = if source == "direct" { 200 } else { 24 };
     Ok(ContainerManifest {
         rel_path: rel_path.to_owned(),
         source: source.to_owned(),
         codec: format!("{codec:?}"),
         entry_count: count,
-        sample_entries: all.into_iter().take(24).collect(),
+        sample_entries: all.into_iter().take(limit).collect(),
     })
 }
 

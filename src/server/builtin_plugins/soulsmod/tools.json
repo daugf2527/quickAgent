@@ -123,6 +123,53 @@
     }
   },
   {
+    "name": "soulsmod__edit_param_row",
+    "description": "Edit, clone/create, delete, or apply Mod A / Mod B values on a specific row in the active regulation.bin (and optionally save/re-encrypt to disk), while auto-focusing that exact table and row in SoulsMod Studio UI.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "op": { "type": "string", "enum": ["edit", "clone", "delete", "apply_side", "save"], "description": "Operation to perform (default `edit`)." },
+        "table": { "type": "string", "description": "PARAM table name, e.g. SpEffectParam, EquipParamWeapon, EquipParamGoods." },
+        "row_id": { "type": "integer", "description": "Target row ID." },
+        "source_row_id": { "type": "integer", "description": "For `clone`: source row ID to copy from." },
+        "new_row_id": { "type": "integer", "description": "For `clone`: destination row ID." },
+        "new_name": { "type": "string", "description": "Optional updated row name." },
+        "fields": { "type": "object", "description": "For `edit`: map of Paramdex field_name -> new value (number, string, or bool)." },
+        "side": { "type": "string", "enum": ["a", "b"], "description": "For `apply_side`: copy from Mod A or Mod B." },
+        "field": { "type": "string", "description": "For `apply_side`: optional single field name (omit to copy entire row)." },
+        "write_to": { "type": "string", "description": "Optional regulation.bin path to persist immediately when op=`save` or `save_after=true`." },
+        "save_after": { "type": "boolean", "description": "If true, also re-encrypt and save regulation.bin to disk after editing." }
+      }
+    }
+  },
+  {
+    "name": "soulsmod__param_csv",
+    "description": "Export or import a Smithbox-compatible semicolon CSV (`ID;Name;field1;...`) for any regulation.bin PARAM table.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "op": { "type": "string", "enum": ["export", "import"] },
+        "table": { "type": "string", "description": "PARAM table name, e.g. EquipParamWeapon." },
+        "path": { "type": "string", "description": "Optional CSV file path (defaults to <output_dir>/csv/<table>.csv)." }
+      },
+      "required": ["op", "table"]
+    }
+  },
+  {
+    "name": "soulsmod__extract_flver_to_studio3d",
+    "description": "Extract a FromSoftware FLVER2 3D model from a `.partsbnd.dcx`, `.chrbnd.dcx`, or `.flver` file into Wavefront `.obj` and open it directly inside QuickAgent Studio3D's live WGPU PBR 3D viewport.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "container_path": { "type": "string", "description": "Path to .partsbnd.dcx, .chrbnd.dcx, or .flver file." },
+        "entry_index": { "type": "integer", "description": "Optional BND4 entry index if the container holds multiple FLVERs." },
+        "out_obj_path": { "type": "string", "description": "Optional destination .obj path." },
+        "open_in_studio3d": { "type": "boolean", "description": "Default true: auto-open the extracted .obj in QuickAgent Studio3D." }
+      },
+      "required": ["container_path"]
+    }
+  },
+  {
     "name": "soulsmod__build_pack",
     "description": "Assemble the final runnable ModEngine2 merged mod folder (`mod/regulation.bin`, `mod/action/script/c0000.hks`, materials/VFX/audio assets, and `config_eldenring.toml`).",
     "inputSchema": {

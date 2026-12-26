@@ -6,6 +6,7 @@
 
 pub mod bnd4;
 pub mod dcx;
+pub mod flver;
 pub mod hks_audit;
 pub mod pipeline;
 pub mod regulation;
@@ -345,6 +346,114 @@ end"#;
             for w in ha.redline_warnings.iter().take(8) {
                 println!("  [REDLINE] [{}] {}: {}", w.category, w.title, w.detail);
             }
+        }
+    }
+
+    #[test]
+    fn param_field_edit_bitfields_and_csv_roundtrip() {
+        let xml = r#"<PARAMDEF>
+            <ParamType>TEST_PARAM_ST</ParamType>
+            <Fields>
+                <Field Def="s32 atk = 100" />
+                <Field Def="f32 scale = 1.5" />
+                <Field Def="u8 flagA:1" />
+                <Field Def="u8 flagB:3" />
+                <Field Def="u8 flagC:4" />
+                <Field Def="u16 stamina = 40" />
+            </Fields>
+        </PARAMDEF>"#;
+        let layout = regulation::parse_paramdef_xml(xml).unwrap();
+        let mut table = regulation::ParamTable {
+            param_name: "TestParam".into(),
+            param_type: "TEST_PARAM_ST".into(),
+            format2d: 0x06,
+            format2e: 0x01,
+            paramdef_data_version: 1,
+            paramdef_format_version: 0,
+            row_size: 11,
+            rows: BTreeMap::new(),
+            raw_header_tail: vec![0u8; 0x40],
+        };
+        table.rows.insert(
+            1000,
+            regulation::ParamRow {
+                id: 1000,
+                name: "Moonveil".into(),
+                data: vec![0u8; 11],
+            },
+        );
+        let mut edits = serde_json::Map::new();
+        edits.insert("atk".into(), serde_json::json!(250));
+        edits.insert("scale".into(), serde_json::json!(2.25));
+        edits.insert("flagA".into(), serde_json::json!(1));
+        edits.insert("flagB".into(), serde_json::json!(5));
+        edits.insert("flagC".into(), serde_json::json!(9));
+        edits.insert("stamina".into(), serde_json::json!(75));
+
+        let applied = layout
+            .apply_field_edits(table.rows.get_mut(&1000).unwrap(), &edits)
+            .unwrap();
+        assert_eq!(applied, 6);
+
+        let full = layout.decode_row_full(&table.rows[&1000]);
+        let map: BTreeMap<String, String> = full
+            .into_iter()
+            .map(|f| (f.name, f.value_str))
+            .collect();
+        assert_eq!(map["atk"], "250");
+        assert_eq!(map["scale"], "2.25");
+        assert_eq!(map["flagA"], "1");
+        assert_eq!(map["flagB"], "5");
+        assert_eq!(map["flagC"], "9");
+        assert_eq!(map["stamina"], "75");
+
+        // CSV export + import into a brand new row
+        let csv = regulation::export_table_csv(&table, &layout, None);
+        assert!(csv.contains("ID;Name;atk;scale;flagA;flagB;flagC;stamina"));
+        assert!(csv.contains("1000;Moonveil;250;2.25;1;5;9;75"));
+        let csv_with_new = format!("{csv}2000;RiversOfBlood;310;1.5;0;3;7;90\n");
+        let (upd, ins) = regulation::import_table_csv(&mut table, &layout, &csv_with_new).unwrap();
+        assert_eq!(upd, 1);
+        assert_eq!(ins, 1);
+        let full2 = layout.decode_row_full(&table.rows[&2000]);
+        let map2: BTreeMap<String, String> = full2.into_iter().map(|f| (f.name, f.value_str)).collect();
+        assert_eq!(map2["atk"], "310");
+        assert_eq!(map2["flagB"], "3");
+        assert_eq!(map2["stamina"], "90");
+    }
+
+    #[test]
+    fn flver2_extract_real_convergence_weapon_to_obj() {
+        let wp = std::path::Path::new(r"D:\downloads\ConvergenceER-3.0.4\ConvergenceER\mod\parts\wp_a_0104.partsbnd.dcx");
+        if !wp.is_file() {
+            return;
+        }
+        let tc = dcx::discover_toolchain(&[
+            std::path::PathBuf::from(r"E:\SteamLibrary\steamapps\common\ELDEN RING\Game"),
+            std::path::PathBuf::from(r"D:\downloads"),
+        ]);
+        let out = std::env::temp_dir().join("qa_soulsmod_test_wp_a_0104.obj");
+        let rep = flver::extract_flver_to_obj(wp, None, &out, &tc).expect("extract FLVER2 weapon");
+        println!(
+            "FLVER2 EXTRACT OK: {} -> {} verts, {} tris, {} meshes, {} bones, bbox={:?}..{:?}",
+            rep.entry_name, rep.vertex_count, rep.triangle_count, rep.mesh_count, rep.bone_count, rep.bbox_min, rep.bbox_max
+        );
+        assert!(rep.vertex_count > 50);
+        assert!(rep.triangle_count > 50 && rep.triangle_count < rep.vertex_count * 10);
+        assert!(out.is_file());
+        let _ = std::fs::remove_file(&out);
+
+        let chr = std::path::Path::new(r"D:\downloads\ConvergenceER-3.0.4\ConvergenceER\mod\chr\c2030.chrbnd.dcx");
+        if chr.is_file() {
+            let out_c = std::env::temp_dir().join("qa_soulsmod_test_c2030.obj");
+            let rep_c = flver::extract_flver_to_obj(chr, None, &out_c, &tc).expect("extract FLVER2 character");
+            println!(
+                "FLVER2 CHR OK: {} -> {} verts, {} tris, {} meshes, {} bones",
+                rep_c.entry_name, rep_c.vertex_count, rep_c.triangle_count, rep_c.mesh_count, rep_c.bone_count
+            );
+            assert!(rep_c.vertex_count > 500);
+            assert!(rep_c.triangle_count > 500 && rep_c.triangle_count < rep_c.vertex_count * 10);
+            let _ = std::fs::remove_file(&out_c);
         }
     }
 }

@@ -162,7 +162,7 @@ impl QuickAgentApp {
                 let poll_studio3d = !self.state.studio3d.action_polling
                     && should_poll_studio(self.state.active_dock == ActiveDock::Studio3D, "studio3d__", true);
                 let poll_soulsmod = !self.state.soulsmod_studio.action_polling
-                    && should_poll_studio(self.state.active_dock == ActiveDock::SoulsMod, "soulsmod__", false);
+                    && should_poll_studio(self.state.active_dock == ActiveDock::SoulsMod, "soulsmod__", true);
                 if poll_db {
                     self.state.db.action_polling = true;
                     let action_client = client.clone();

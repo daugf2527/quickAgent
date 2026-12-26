@@ -11,9 +11,12 @@
     "soulsmod__scan_registry",
     "soulsmod__inspect_regulation",
     "soulsmod__param_diff_merge",
+    "soulsmod__edit_param_row",
+    "soulsmod__param_csv",
     "soulsmod__hks_audit",
     "soulsmod__hks_merge_function",
     "soulsmod__container_io",
+    "soulsmod__extract_flver_to_studio3d",
     "soulsmod__generate_weapon_list_lua",
     "soulsmod__build_pack"
   ]

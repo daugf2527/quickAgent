@@ -1104,6 +1104,22 @@ impl QuickAgentApp {
                         if should_focus {
                             self.state.active_dock = ActiveDock::Studio3D;
                             self.state.last_office_dock = Some(ActiveDock::Studio3D);
+                            self.state.studio_home_slot = None;
+                        }
+                        if let Some(import_path) = actions.iter().rev().find_map(|a| {
+                            (a["action"].as_str() == Some("import_asset"))
+                                .then(|| a["params"]["path"].as_str().map(ToOwned::to_owned))
+                                .flatten()
+                        }) {
+                            let state = &mut self.state.studio3d;
+                            state.import_asset_request = state.import_asset_request.wrapping_add(1);
+                            let request = state.import_asset_request;
+                            let doc_gen = state.document_generation;
+                            return self.update_studio3d(Studio3DMessage::ImportAssetPath {
+                                request,
+                                doc_gen,
+                                path: Some(import_path),
+                            });
                         }
                         return self.update_studio3d(Studio3DMessage::RefreshFromKernel);
                     }
