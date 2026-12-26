@@ -6,6 +6,7 @@
 
 pub mod bnd4;
 pub mod dcx;
+pub mod diagnose;
 pub mod flver;
 pub mod hks_audit;
 pub mod pipeline;
@@ -182,6 +183,7 @@ end"#;
                 files: vec![],
             },
             tables: BTreeMap::from([("SpEffectParam".into(), mk_table(rows))]),
+            dirty_tables: BTreeSet::new(),
         };
 
         let mut remaps = BTreeMap::new();
@@ -455,5 +457,167 @@ end"#;
             assert!(rep_c.triangle_count > 500 && rep_c.triangle_count < rep_c.vertex_count * 10);
             let _ = std::fs::remove_file(&out_c);
         }
+    }
+
+    #[test]
+    fn bnd4_extended_4_hash_table_matches_fromsoft_spec() {
+        assert_eq!(bnd4::from_path_hash("a"), 0x0000_072C);
+        assert_eq!(bnd4::from_path_hash("ab"), 0x0001_09BE);
+        assert_eq!(
+            bnd4::from_path_hash(r"N:\GR\data\INTERROOT_win64\chr\c0000\hkx\Behaviors\c0000.hkx"),
+            0xA423_FD81
+        );
+        assert_eq!(
+            bnd4::from_path_hash(r"N:\GR\data\INTERROOT_win64\param\GameParam\SpEffectParam.param"),
+            0x38FF_FB4D
+        );
+        assert_eq!(
+            bnd4::from_path_hash(r"N:\GR\data\INTERROOT_win64\param\GameParam\EquipParamWeapon.param"),
+            0x68BD_2727
+        );
+        assert_eq!(bnd4::from_path_hash("SpEffectParam.param"), 0xE34C_3817);
+
+        let archive = bnd4::Bnd4Archive {
+            version: "07D7R6".into(),
+            format: 0x2E,
+            extended: 4,
+            unicode: true,
+            big_endian: false,
+            bit_big_endian: true,
+            files: vec![
+                bnd4::Bnd4Entry {
+                    id: 0,
+                    flags: 0x40,
+                    name: r"N:\GR\data\INTERROOT_win64\param\GameParam\SpEffectParam.param".into(),
+                    data: vec![1, 2, 3, 4],
+                },
+                bnd4::Bnd4Entry {
+                    id: 1,
+                    flags: 0x40,
+                    name: r"N:\GR\data\INTERROOT_win64\param\GameParam\EquipParamWeapon.param".into(),
+                    data: vec![5, 6, 7, 8, 9],
+                },
+            ],
+        };
+        let bytes = archive.write();
+        assert_eq!(bytes[0x32], 4, "BND4 header Extended byte must be 4");
+        let reparsed = bnd4::Bnd4Archive::parse(&bytes).unwrap();
+        assert_eq!(reparsed.extended, 4);
+        assert_eq!(reparsed.files.len(), 2);
+        assert_eq!(reparsed.files[1].data, vec![5, 6, 7, 8, 9]);
+    }
+
+    #[test]
+    fn diagnose_catches_bad_dcx_mid_bom_corrupt_float_and_dummy_trap() {
+        let tmp = std::env::temp_dir().join(format!(
+            "qa_soulsmod_diag_synth_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let mod_dir = tmp.join("mod");
+        std::fs::create_dir_all(mod_dir.join("action/script/modules/modding/deflection/tables"))
+            .unwrap();
+        std::fs::create_dir_all(mod_dir.join("chr")).unwrap();
+
+        // 1. Mid-file UTF-8 BOM in c9997.hks (freezes all enemies!)
+        let mut c9997 = b"-- injected header\r\n".to_vec();
+        c9997.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+        c9997.extend_from_slice(b"function Update()\nend\n");
+        std::fs::write(mod_dir.join("action/script/c9997.hks"), &c9997).unwrap();
+
+        // 2. Corrupt -1.7e38 float in EquipParamWeapon.hks
+        std::fs::write(
+            mod_dir.join("action/script/modules/modding/deflection/tables/EquipParamWeapon.hks"),
+            "EquipParamWeapon = { [100] = { LIGHTNING = -170141183460469231731687303715884105728 } }\n",
+        )
+        .unwrap();
+
+        // 3. _G dummy metatable trap (`DelayCount == nil`) in DeflectionHelpers.hks
+        std::fs::write(
+            mod_dir.join("action/script/modules/modding/deflection/DeflectionHelpers.hks"),
+            "function DelayCall()\n    if DelayCount == nil then DelayCount = 0 end\nend\n",
+        )
+        .unwrap();
+
+        // 4. Bad DCX_ZSTD container with 0x40..0x44 = 0x00000000 instead of 0x00010100
+        let mut bad_dcx = vec![0u8; 0x58];
+        bad_dcx[0..4].copy_from_slice(b"DCX\0");
+        bad_dcx[0x24..0x28].copy_from_slice(b"ZSTD");
+        // leave 0x40..0x44 as 0 (broken magic!)
+        std::fs::write(mod_dir.join("chr/c0000.behbnd.dcx"), &bad_dcx).unwrap();
+
+        let tc = dcx::ExternalToolchain::default();
+        let report = diagnose::diagnose_mod_pack(&tmp, None, None, &tc);
+
+        let container_check = report
+            .checks
+            .iter()
+            .find(|c| c.id == "container_integrity")
+            .unwrap();
+        assert_eq!(
+            container_check.severity, "error",
+            "expected bad DCX ZSTD 0x40 magic to be flagged as error: {container_check:?}"
+        );
+
+        let hks_check = report
+            .checks
+            .iter()
+            .find(|c| c.id == "hks_lua_hygiene")
+            .unwrap();
+        assert_eq!(
+            hks_check.severity, "error",
+            "expected mid-file BOM + corrupt float to be flagged as error: {hks_check:?}"
+        );
+        let joined = hks_check.details.join("\n");
+        assert!(joined.contains("BOM"), "should mention mid-file BOM: {joined}");
+        assert!(
+            joined.contains("17014118") || joined.contains("浮点") || joined.contains("corrupt") || joined.contains("1e38"),
+            "should mention corrupt float: {joined}"
+        );
+        assert!(
+            joined.contains("DelayCount") || joined.contains("dummy") || joined.contains("nil"),
+            "should mention _G dummy metatable trap: {joined}"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn diagnose_real_merged_pack_when_present() {
+        let pack = std::path::Path::new(r"D:\downloads\Convergence304-Deflection114-Merged");
+        if !pack.is_dir() {
+            return;
+        }
+        let vanilla = std::path::Path::new(r"E:\SteamLibrary\steamapps\common\ELDEN RING\Game");
+        let mod_a = std::path::Path::new(r"D:\downloads\ConvergenceER-3.0.4\ConvergenceER");
+        let tc = dcx::discover_toolchain(&[
+            vanilla.to_path_buf(),
+            std::path::PathBuf::from(r"D:\downloads"),
+        ]);
+        let report = diagnose::diagnose_mod_pack(
+            pack,
+            vanilla.is_dir().then_some(vanilla),
+            mod_a.is_dir().then_some(mod_a),
+            &tc,
+        );
+        println!(
+            "LIVE DIAGNOSE: overall={}, err={}, warn={}, ok={}, exe={:?}",
+            report.overall_status,
+            report.error_count,
+            report.warning_count,
+            report.passed_count,
+            report.game_exe_info
+        );
+        for c in &report.checks {
+            println!("  [{}] {}: {}", c.severity, c.title, c.summary);
+            for d in c.details.iter().take(4) {
+                println!("      - {d}");
+            }
+        }
+        assert_eq!(
+            report.error_count, 0,
+            "verified playable merged pack should have 0 blocking errors: {:#?}",
+            report.checks
+        );
     }
 }

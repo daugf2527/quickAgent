@@ -17,3 +17,10 @@ description: Pure-Rust FromSoftware / Elden Ring Mod Studio — native regulatio
 4. **HKS 函数级精准合并**：对每处冲突函数调 `soulsmod__hks_audit(inspect_function=...)` 读取 Mod A / Mod B 源码，确认内存槽位与骑马/下马 `Fire()` 信号无冲突后，用 `soulsmod__hks_merge_function` 通过 Lua 块平衡校验后落盘。
 5. **自动生成弹刀武器表**：合并 Convergence（法魂）+ VIZZO 弹刀时，直接调 `soulsmod__generate_weapon_list_lua` 从合并后的 `regulation.bin` 50ms 自动生成全量 `WeaponIDList.lua`。
 6. **一键产出 ModEngine2 整合包**：调 `soulsmod__build_pack` 生成可直接启动测试的 `mod/` 与自动去重 `external_dlls` 的 `config_eldenring.toml`。
+7. **出包体检与闪退诊断（必跑/报错首选）**：完成合并或用户反馈启动/进图闪退、怪物僵直、弹刀/翻滚失效时，立即调用 `soulsmod__diagnose_pack`（自动聚焦 UI「⑤ 体检与闪退诊断」页签），一次性完成 6 维体检：
+   - `regulation.bin` 原厂 `DCX_ZSTD 0x00010100`、`BND4 Extended=4`、`format2D` 与原版行宽/版本对齐
+   - `.behbnd.dcx` / `.anibnd.dcx` / `.ffxbnd.dcx` 的 Oodle Kraken 256KB 分块头（`seekChunkReset=1`）巡检
+   - `Behaviors/c0000.hkx` Havok `TAG0` 结构与 VBS 节点膨胀检测
+   - 原生 DLL PE 编译时间戳与 `eldenring.exe` 跨版本兼容体检（标记老版本 DX12 Hook）
+   - HKS/Lua 卫生体检（文件中段 BOM、块平衡、`_G.__index = dummy` 陷阱、`-1.7e38` 脏浮点、`hks_diag.log` 运行态回读）
+   - ME3 日志 + Windows Application 事件日志 `Event 1000` 闪退偏移量与最后加载资产自动关联归因

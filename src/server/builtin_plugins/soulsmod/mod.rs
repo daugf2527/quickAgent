@@ -330,6 +330,20 @@ pub(crate) async fn execute_tool(
             notify_ui("sync_state", true, json!({ "source": name }));
             Ok(res)
         }
+        "soulsmod__diagnose_pack" => {
+            let mut payload = args.clone();
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("action".into(), json!("diagnose_pack"));
+                for k in ["pack_dir", "vanilla_dir", "mod_a_dir"] {
+                    if let Some(p) = resolve_opt(&root, &args, k) {
+                        obj.insert(k.into(), json!(p));
+                    }
+                }
+            }
+            let res = tokio::task::spawn_blocking(move || ws.apply_action(payload)).await??;
+            notify_ui("sync_state", true, json!({ "source": name }));
+            Ok(res)
+        }
         other => anyhow::bail!("Unknown soulsmod tool: {other}"),
     }
 }

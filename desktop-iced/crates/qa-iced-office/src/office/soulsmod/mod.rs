@@ -6,6 +6,7 @@
 //! 4. `containers` — BND4/DCX Container Explorer, FLVER2 → Studio3D Bridge & Live AI Timeline
 
 mod containers;
+mod diagnose;
 mod hks;
 mod params;
 mod radar;
@@ -186,6 +187,23 @@ pub fn view_soulsmod_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, 
         )
         .push(
             button(
+                text("一键体检")
+                    .size(11.5)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink1),
+            )
+            .padding([6, 12])
+            .style(flat_button(
+                p.bg_tint_solid,
+                p.bg_tint_hover,
+                ink1,
+                capsule_cut_radius(),
+            ))
+            .on_press(Message::SoulsMod(SoulsModMessage::RunDiagnose)),
+        )
+        .push(
+            button(
                 text("生成整合包")
                     .size(11.5)
                     .font(semibold_font())
@@ -269,6 +287,7 @@ pub fn view_soulsmod_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, 
             tab_btn("params", "② 参数编辑器 (Smithbox)"),
             tab_btn("hks", "③ HKS 脚本与槽位对比"),
             tab_btn("containers", "④ 容器 / FLVER → Studio3D"),
+            tab_btn("diagnose", "⑤ 体检与闪退诊断"),
             space::horizontal(),
             status_line,
         ]
@@ -284,6 +303,7 @@ pub fn view_soulsmod_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, 
         "params" => params::view_params_tab(st, scan, p),
         "hks" => hks::view_hks_tab(st, scan, p),
         "containers" | "pipeline" => containers::view_containers_tab(st, snap, scan, p),
+        "diagnose" => diagnose::view_diagnose_tab(st, p),
         _ => radar::view_radar_tab(st, scan, p),
     };
 

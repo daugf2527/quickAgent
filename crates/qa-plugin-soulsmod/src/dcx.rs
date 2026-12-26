@@ -178,6 +178,89 @@ fn scan_dir_for_tools(
     }
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DcxHeaderAudit {
+    pub is_dcx: bool,
+    pub codec: String,
+    pub level: u8,
+    pub uncompressed_size: u32,
+    pub compressed_size: u32,
+    pub dcp_magic_0x40: u32,
+    pub dcp_magic_valid: bool,
+    pub krak_seek_chunks: usize,
+    pub expected_min_seek_chunks: usize,
+}
+
+/// Strictly validate a FromSoftware `DCX\0` container header without failing silently.
+/// Catches missing `0x00010100` magic at 0x40 (fatal for Elden Ring ZSTD/KRAK) and missing
+/// Oodle Kraken 256 KB seek-chunk reset markers (`0x8C 0x06`, fatal for large `.behbnd.dcx`).
+pub fn audit_dcx_header(data: &[u8]) -> Result<DcxHeaderAudit> {
+    if !is_dcx(data) {
+        return Ok(DcxHeaderAudit {
+            is_dcx: false,
+            codec: "NONE".into(),
+            level: 0,
+            uncompressed_size: data.len() as u32,
+            compressed_size: data.len() as u32,
+            dcp_magic_0x40: 0,
+            dcp_magic_valid: true,
+            krak_seek_chunks: 0,
+            expected_min_seek_chunks: 0,
+        });
+    }
+    let dcs_off = read_be_u32(data, 8)? as usize;
+    let dcp_off = read_be_u32(data, 12)? as usize;
+    if data.get(dcs_off..dcs_off + 4) != Some(b"DCS\0") {
+        bail!("DCX missing DCS header at 0x{dcs_off:x}");
+    }
+    let uncompressed_size = read_be_u32(data, dcs_off + 4)?;
+    let compressed_size = read_be_u32(data, dcs_off + 8)?;
+    if data.get(dcp_off..dcp_off + 4) != Some(b"DCP\0") {
+        bail!("DCX missing DCP header at 0x{dcp_off:x}");
+    }
+    let codec_tag = data
+        .get(dcp_off + 4..dcp_off + 8)
+        .ok_or_else(|| anyhow!("DCX truncated at codec tag"))?;
+    let codec = String::from_utf8_lossy(codec_tag).into_owned();
+    let dcp_size = read_be_u32(data, dcp_off + 8)? as usize;
+    let level = data.get(dcp_off + 12).copied().unwrap_or(0);
+    let dcp_magic_0x40 = if dcp_size >= 0x20 && dcp_off + 0x20 <= data.len() {
+        read_be_u32(data, dcp_off + 0x1C)?
+    } else {
+        0
+    };
+    let dcp_magic_valid = dcp_magic_0x40 == 0x0001_0100;
+    let dca_off = dcp_off + dcp_size;
+    let payload_off = if data.get(dca_off..dca_off + 4) == Some(b"DCA\0") {
+        dca_off + read_be_u32(data, dca_off + 4)? as usize
+    } else {
+        76
+    };
+    let (krak_seek_chunks, expected_min_seek_chunks) = if codec == "KRAK" && payload_off < data.len() {
+        let payload = &data[payload_off..];
+        let count = payload.windows(2).filter(|w| w == &[0x8C, 0x06]).count();
+        let expected = if uncompressed_size >= 512 * 1024 {
+            ((uncompressed_size as usize) / (512 * 1024)).max(2)
+        } else {
+            1
+        };
+        (count, expected)
+    } else {
+        (0, 0)
+    };
+    Ok(DcxHeaderAudit {
+        is_dcx: true,
+        codec,
+        level,
+        uncompressed_size,
+        compressed_size,
+        dcp_magic_0x40,
+        dcp_magic_valid,
+        krak_seek_chunks,
+        expected_min_seek_chunks,
+    })
+}
+
 pub fn is_dcx(data: &[u8]) -> bool {
     data.len() >= 76 && &data[0..4] == b"DCX\0"
 }
@@ -321,7 +404,8 @@ fn build_dcx_frame(
     out.extend_from_slice(&(0x0000_0020u32).to_be_bytes()); // dcp_size = 32
     if is_zstd {
         out.extend_from_slice(&[level, 0, 0, 0]);
-        out.extend_from_slice(&[0u8; 16]);
+        out.extend_from_slice(&[0u8; 12]);
+        out.extend_from_slice(&(0x0001_0100u32).to_be_bytes());
     } else if codec == b"KRAK" {
         out.extend_from_slice(&[level, 0, 0, 0]);
         out.extend_from_slice(&[0u8; 12]);
@@ -391,7 +475,25 @@ fn oodle_decompress(dll_path: &str, src: &[u8], uncompressed_size: usize) -> Res
     Ok(out)
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct OodleLZCompressOptions {
+    verbosity: u32,
+    min_match_len: i32,
+    seek_chunk_reset: i32,
+    seek_chunk_len: i32,
+    profile: i32,
+    dictionary_size: i32,
+    space_speed_tradeoff_bytes: i32,
+    max_huffmans_per_chunk: i32,
+    send_quantum_crcs: i32,
+    max_local_dictionary_size: i32,
+    make_long_range_matcher: i32,
+    match_table_size_log2: i32,
+}
+
 fn oodle_compress(dll_path: &str, src: &[u8], level: i32) -> Result<Vec<u8>> {
+    type OodleGetDefaultOptsFn = unsafe extern "C" fn(i32, i32) -> *const OodleLZCompressOptions;
     type OodleCompressFn = unsafe extern "C" fn(
         i32,
         *const u8,
@@ -404,19 +506,34 @@ fn oodle_compress(dll_path: &str, src: &[u8], level: i32) -> Result<Vec<u8>> {
         *mut c_void,
         isize,
     ) -> isize;
-    // Kraken compressor id = 8
+    // Kraken compressor id = 8; FromSoftware ER requires seekChunkReset = 1, seekChunkLen = 0x40000
     let bound = src.len() + 274 * ((src.len() + 0x3FFFF) / 0x40000) + 64;
     let mut out = vec![0u8; bound];
     unsafe {
         let lib = libloading::Library::new(dll_path)?;
         let func: libloading::Symbol<OodleCompressFn> = lib.get(b"OodleLZ_Compress\0")?;
+        let mut custom_opts: Option<OodleLZCompressOptions> = None;
+        if let Ok(get_def) = lib.get::<OodleGetDefaultOptsFn>(b"OodleLZ_CompressOptions_GetDefault\0")
+        {
+            let ptr = get_def(8, level);
+            if !ptr.is_null() {
+                let mut opts = *ptr;
+                opts.seek_chunk_reset = 1;
+                opts.seek_chunk_len = 0x40000;
+                custom_opts = Some(opts);
+            }
+        }
+        let opts_ptr = custom_opts
+            .as_ref()
+            .map(|o| (o as *const OodleLZCompressOptions).cast::<c_void>())
+            .unwrap_or(std::ptr::null());
         let ret = func(
             8, // Kraken
             src.as_ptr(),
             src.len() as isize,
             out.as_mut_ptr(),
             level,
-            std::ptr::null(),
+            opts_ptr,
             std::ptr::null(),
             std::ptr::null(),
             std::ptr::null_mut(),

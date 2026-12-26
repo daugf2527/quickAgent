@@ -326,14 +326,14 @@ impl ParamTable {
         if let Some(pt_off) = param_type_off {
             out[0x0C..0x10].copy_from_slice(&[0; 4]);
             out[0x10..0x18].copy_from_slice(&(pt_off as i64).to_le_bytes());
-            out[0x2D] = self.format2d | 0x80 | 0x06;
+            out[0x2D] = (self.format2d & !0x02) | 0x80 | 0x04;
         } else {
             let mut tb = [0u8; 32];
             let pb = self.param_type.as_bytes();
             let n = pb.len().min(32);
             tb[..n].copy_from_slice(&pb[..n]);
             out[0x0C..0x2C].copy_from_slice(&tb);
-            out[0x2D] = (self.format2d & !0x80) | 0x06;
+            out[0x2D] = (self.format2d & !0x82) | 0x04;
         }
         out[0x2E] = self.format2e;
         out[0x2F] = self.paramdef_format_version;
@@ -834,6 +834,9 @@ pub struct RegulationFile {
     pub codec: DcxCodec,
     pub bnd4: Bnd4Archive,
     pub tables: BTreeMap<String, ParamTable>,
+    /// Tables modified in memory; untouched tables are written verbatim from `bnd4.files`
+    /// so legitimate duplicate row IDs (e.g. `ItemLotParam_enemy`, `RandomAppearParam`) are preserved 100%.
+    pub dirty_tables: BTreeSet<String>,
 }
 
 impl RegulationFile {
@@ -857,7 +860,12 @@ impl RegulationFile {
                 tables.insert(stem, table);
             }
         }
-        Ok(Self { codec, bnd4, tables })
+        Ok(Self {
+            codec,
+            bnd4,
+            tables,
+            dirty_tables: BTreeSet::new(),
+        })
     }
 
     pub fn save(&self, path: &Path, tc: &ExternalToolchain) -> Result<()> {
@@ -867,8 +875,10 @@ impl RegulationFile {
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .unwrap_or(&entry.name);
-            if let Some(table) = self.tables.get(stem) {
-                entry.data = table.write();
+            if self.dirty_tables.contains(stem) {
+                if let Some(table) = self.tables.get(stem) {
+                    entry.data = table.write();
+                }
             }
         }
         let bnd_bytes = out_bnd.write();
@@ -1047,6 +1057,11 @@ pub fn merge_regulations(
             }
         }
 
+        let has_conflicts = !conflicts.is_empty();
+        let has_remaps = id_remaps
+            .get(tname.as_str())
+            .map(|m| !m.is_empty())
+            .unwrap_or(false);
         conflict_rows += conflicts.len();
         if added_a + added_b + mod_a_only + mod_b_only + conflicts.len() > 0 {
             report_tables.push(ParamTableConflict {
@@ -1059,6 +1074,13 @@ pub fn merge_regulations(
                 conflicting_row_ids: conflicts,
                 sample_field_diffs: samples,
             });
+        }
+        let table_changed = added_b > 0
+            || mod_b_only > 0
+            || has_remaps
+            || (has_conflicts && prefer.eq_ignore_ascii_case("b"));
+        if table_changed {
+            merged.dirty_tables.insert(tname.clone());
         }
         merged.tables.insert(tname.clone(), out_table);
     }

@@ -220,17 +220,21 @@ impl Bnd4Archive {
         })
     }
 
-    /// Serialize this BND4 archive back into standard uncompressed-entry BND4 bytes
-    /// (compatible with Elden Ring `regulation.bin` and all `.bnd4` / `.dcx` containers).
+    /// Serialize this BND4 archive back into standard Elden Ring BND4 bytes with
+    /// FromSoftware `Extended = 4` bucket hash table (`Format = IDs|Names1|Names2|Compression`,
+    /// 32-bit offsets when < 4 GiB, 64-bit offsets otherwise).
     pub fn write(&self) -> Vec<u8> {
         let be = self.big_endian;
-        // Canonical clean format: IDs + Names1 + LongOffsets (0x02 | 0x04 | 0x10 = 0x16)
-        // No per-entry compression (outer DCX compresses the whole BND4 much better).
-        let format: u8 = 0x16;
+        let total_raw: usize = self.files.iter().map(|f| align16(f.data.len())).sum();
+        let long_offsets = total_raw > (u32::MAX as usize - 64 * 1024 * 1024);
+        // Canonical ER format: IDs(0x02) | Names1(0x04) | Names2(0x08) | Compression(0x20)
+        // (+ LongOffsets(0x10) only if archive > ~4GB).
+        let format: u8 = if long_offsets { 0x3E } else { 0x2E };
         let has_ids = true;
         let has_names = true;
-        let long_offsets = true;
-        let entry_header_size: usize = 8 + 8 + 8 + 4 + 4; // 32 bytes
+        let has_compression = true;
+        // flags+pad+minus1 (8) + comp_size (8) + uncomp_size (8) + data_off (4|8) + id (4) + name_off (4)
+        let entry_header_size: usize = 8 + 8 + 8 + (if long_offsets { 8 } else { 4 }) + 4 + 4;
 
         let names_start = 64 + self.files.len() * entry_header_size;
         let mut name_blob = Vec::new();
@@ -251,8 +255,13 @@ impl Bnd4Archive {
                 name_blob.push(0);
             }
         }
+
+        // Build FromSoftware Extended = 4 bucket hash table (aligned to 8 bytes after names)
+        let hash_table_offset = align8(names_start + name_blob.len());
+        let hash_table_blob = build_bnd4_hash_table(&self.files, hash_table_offset, be);
+
         // Pad data section start to 16-byte alignment
-        let data_start = align16(names_start + name_blob.len());
+        let data_start = align16(hash_table_offset + hash_table_blob.len());
         let mut data_offsets = Vec::with_capacity(self.files.len());
         let mut data_blob = Vec::new();
         for f in &self.files {
@@ -280,10 +289,10 @@ impl Bnd4Archive {
         push_u64(&mut out, data_start as u64, be);
         out.push(if self.unicode { 1 } else { 0 });
         out.push(if self.bit_big_endian { reverse_bits(format) } else { format });
-        out.push(0); // extended = 0 (no hash table needed for ER regulation/BND4)
+        out.push(4); // extended = 4 (FromSoftware bucket hash table!)
         out.push(0);
         push_u32(&mut out, 0, be);
-        push_u64(&mut out, 0, be); // hash table offset = 0
+        push_u64(&mut out, hash_table_offset as u64, be);
 
         // Entry headers
         for (i, f) in self.files.iter().enumerate() {
@@ -296,8 +305,13 @@ impl Bnd4Archive {
             out.extend_from_slice(&[0, 0, 0]);
             push_i32(&mut out, -1, be);
             push_u64(&mut out, f.data.len() as u64, be);
+            if has_compression {
+                push_u64(&mut out, f.data.len() as u64, be);
+            }
             if long_offsets {
                 push_u64(&mut out, data_offsets[i], be);
+            } else {
+                push_u32(&mut out, data_offsets[i] as u32, be);
             }
             if has_ids {
                 push_i32(&mut out, f.id, be);
@@ -308,6 +322,8 @@ impl Bnd4Archive {
         }
 
         out.extend_from_slice(&name_blob);
+        out.resize(hash_table_offset, 0);
+        out.extend_from_slice(&hash_table_blob);
         out.resize(data_start, 0);
         out.extend_from_slice(&data_blob);
         out
@@ -346,8 +362,91 @@ impl Bnd4Archive {
     }
 }
 
+fn align8(n: usize) -> usize {
+    (n + 7) & !7
+}
+
 fn align16(n: usize) -> usize {
     (n + 15) & !15
+}
+
+/// Exact FromSoftware `SFUtil.FromPathHash` (37-multiplier over `/`-prefixed lowercase POSIX path).
+pub fn from_path_hash(path: &str) -> u32 {
+    let norm = path.trim().replace('\\', "/").to_ascii_lowercase();
+    let with_slash = if norm.starts_with('/') {
+        norm
+    } else {
+        format!("/{norm}")
+    };
+    with_slash
+        .bytes()
+        .fold(0u32, |h, b| h.wrapping_mul(37).wrapping_add(b as u32))
+}
+
+fn is_prime(n: usize) -> bool {
+    if n < 2 {
+        return false;
+    }
+    if n == 2 || n == 3 {
+        return true;
+    }
+    if n % 2 == 0 || n % 3 == 0 {
+        return false;
+    }
+    let mut i = 5usize;
+    while i * i <= n {
+        if n % i == 0 || n % (i + 2) == 0 {
+            return false;
+        }
+        i += 6;
+    }
+    true
+}
+
+fn bnd4_bucket_count(file_count: usize) -> usize {
+    let mut c = (file_count / 7).max(2);
+    while !is_prime(c) {
+        c += 1;
+    }
+    c
+}
+
+/// Build FromSoftware `Extended = 4` BND4 bucket hash table bytes.
+fn build_bnd4_hash_table(files: &[Bnd4Entry], hash_table_offset: usize, be: bool) -> Vec<u8> {
+    let bucket_count = bnd4_bucket_count(files.len());
+    let mut buckets: Vec<Vec<(u32, u32)>> = vec![Vec::new(); bucket_count];
+    for (idx, f) in files.iter().enumerate() {
+        let h = from_path_hash(&f.name);
+        let b = (h as usize) % bucket_count;
+        buckets[b].push((h, idx as u32));
+    }
+
+    let hashes_offset = hash_table_offset + 16 + bucket_count * 8;
+    let mut out = Vec::with_capacity(16 + bucket_count * 8 + files.len() * 8);
+    // 16-byte hash table header
+    push_u64(&mut out, hashes_offset as u64, be);
+    push_u32(&mut out, bucket_count as u32, be);
+    out.push(0x10); // header_size
+    out.push(0x08); // bucket_size
+    out.push(0x08); // hash_size
+    out.push(0x00);
+
+    // Bucket descriptors: (count: u32, start_index: u32)
+    let mut flat_hashes: Vec<(u32, u32)> = Vec::with_capacity(files.len());
+    for group in buckets {
+        let start = flat_hashes.len() as u32;
+        let count = group.len() as u32;
+        push_u32(&mut out, count, be);
+        push_u32(&mut out, start, be);
+        flat_hashes.extend(group);
+    }
+
+    // Path hash entries: (hash: u32, file_index: u32)
+    for (h, file_idx) in flat_hashes {
+        push_u32(&mut out, h, be);
+        push_u32(&mut out, file_idx, be);
+    }
+    out
 }
 
 fn push_u32(out: &mut Vec<u8>, v: u32, be: bool) {

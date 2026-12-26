@@ -18,6 +18,7 @@
     "soulsmod__container_io",
     "soulsmod__extract_flver_to_studio3d",
     "soulsmod__generate_weapon_list_lua",
-    "soulsmod__build_pack"
+    "soulsmod__build_pack",
+    "soulsmod__diagnose_pack"
   ]
 }

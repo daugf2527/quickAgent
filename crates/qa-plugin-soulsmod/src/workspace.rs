@@ -16,6 +16,7 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     dcx::{clean_path_display, discover_toolchain},
+    diagnose::{DiagnoseReport, diagnose_mod_pack},
     flver::extract_flver_to_obj,
     hks_audit::{audit_and_merge_hks, parse_hks, replace_hks_function},
     pipeline::{
@@ -43,6 +44,7 @@ pub struct SoulsModSnapshot {
     pub focus_row_id: Option<i64>,
     pub activity_log: Vec<String>,
     pub last_exported_obj: Option<String>,
+    pub last_diagnosis: Option<DiagnoseReport>,
 }
 
 #[derive(Default)]
@@ -71,6 +73,7 @@ struct InnerState {
     focus_row_id: Option<i64>,
     activity_log: Vec<String>,
     last_exported_obj: Option<String>,
+    last_diagnosis: Option<DiagnoseReport>,
 }
 
 impl InnerState {
@@ -747,10 +750,11 @@ impl SoulsModWorkspace {
                 self.ensure_regulations_loaded()?;
                 let (reg_clone, tc, out_path) = {
                     let g = self.inner.read().unwrap();
-                    let reg = g
+                    let mut reg = g
                         .active_reg
                         .clone()
                         .ok_or_else(|| anyhow!("当前无已加载的 regulation.bin"))?;
+                    reg.dirty_tables.extend(g.dirty_tables.iter().cloned());
                     let dst = payload["write_to"]
                         .as_str()
                         .filter(|s| !s.trim().is_empty())
@@ -1181,6 +1185,46 @@ impl SoulsModWorkspace {
                 g.revision += 1;
                 Ok(res)
             }
+            "diagnose_pack" => {
+                let (cfg, target_dir) = {
+                    let g = self.inner.read().unwrap();
+                    let raw = payload["pack_dir"]
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty())
+                        .map(PathBuf::from)
+                        .or_else(|| g.config.output_dir.as_deref().map(PathBuf::from))
+                        .or_else(|| g.config.mod_a_dir.as_deref().map(PathBuf::from))
+                        .ok_or_else(|| anyhow!("请先配置输出整合目录或提供 pack_dir 路径"))?;
+                    (g.config.clone(), raw)
+                };
+                let vanilla_pb = payload["vanilla_dir"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(PathBuf::from)
+                    .or_else(|| cfg.vanilla_dir.as_deref().map(PathBuf::from));
+                let mod_a_pb = payload["mod_a_dir"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(PathBuf::from)
+                    .or_else(|| cfg.mod_a_dir.as_deref().map(PathBuf::from));
+                let report = diagnose_mod_pack(
+                    &target_dir,
+                    vanilla_pb.as_deref(),
+                    mod_a_pb.as_deref(),
+                    &cfg.toolchain,
+                );
+                let val = serde_json::to_value(&report)?;
+                let mut g = self.inner.write().unwrap();
+                let summary = format!(
+                    "深度体检完成：{} 项阻断 · {} 项警告 · {} 项通过（状态：{}）",
+                    report.error_count, report.warning_count, report.passed_count, report.overall_status
+                );
+                g.last_diagnosis = Some(report);
+                g.active_tab = "diagnose".into();
+                g.log_activity(summary);
+                g.revision += 1;
+                Ok(val)
+            }
             other => Err(anyhow!("Unknown soulsmod action: {other}")),
         }
     }
@@ -1204,6 +1248,7 @@ impl SoulsModWorkspace {
             focus_row_id: g.focus_row_id,
             activity_log: g.activity_log.clone(),
             last_exported_obj: g.last_exported_obj.clone(),
+            last_diagnosis: g.last_diagnosis.clone(),
         }
     }
 }

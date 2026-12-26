@@ -651,6 +651,52 @@ impl QuickAgentApp {
                 }
                 Task::none()
             }
+            SoulsModMessage::RunDiagnose => {
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                let st = &mut self.state.soulsmod_studio;
+                st.busy = true;
+                st.last_error = None;
+                st.active_tab = "diagnose".into();
+                st.status_text = "正在执行 6 维整合包体检（容器/Oodle/Havok/DLL/HKS/ME3崩溃日志）…".into();
+                let payload = json!({
+                    "action": "diagnose_pack",
+                    "pack_dir": st.output_dir,
+                    "vanilla_dir": st.vanilla_dir,
+                    "mod_a_dir": st.mod_a_dir,
+                });
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client.soulsmod_action(payload).map_err(|e| e.to_string())
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()))
+                    },
+                    |r| Message::SoulsMod(SoulsModMessage::DiagnoseDone(r)),
+                )
+            }
+            SoulsModMessage::DiagnoseDone(res) => {
+                self.state.soulsmod_studio.busy = false;
+                match res {
+                    Ok(v) => {
+                        self.state.soulsmod_studio.last_error = None;
+                        let errs = v["error_count"].as_u64().unwrap_or(0);
+                        let warns = v["warning_count"].as_u64().unwrap_or(0);
+                        let oks = v["passed_count"].as_u64().unwrap_or(0);
+                        self.state.soulsmod_studio.status_text =
+                            format!("深度体检完成：{errs} 阻断 · {warns} 警告 · {oks} 通过");
+                        self.state.soulsmod_studio.last_diagnosis = Some(v);
+                        self.state.soulsmod_studio.active_tab = "diagnose".into();
+                        return self.update_soulsmod(SoulsModMessage::RefreshState);
+                    }
+                    Err(e) => {
+                        self.state.soulsmod_studio.last_error = Some(e);
+                    }
+                }
+                Task::none()
+            }
         }
     }
 

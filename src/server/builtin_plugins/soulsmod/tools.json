@@ -179,5 +179,17 @@
         "id_remaps": { "type": "object" }
       }
     }
+  },
+  {
+    "name": "soulsmod__diagnose_pack",
+    "description": "Run the 6-dimension Elden Ring Mod Pack Pre-Flight & Crash Diagnostics engine: validates regulation.bin (DCX 0x00010100 magic, BND4 Extended=4 hash table, vanilla row-size alignment), DCX/BND4 containers & Oodle Kraken 256KB seek-chunk cadence, Havok c0000.hkx TAG0/VBS bloat, native DLL PE timestamps vs eldenring.exe (detecting outdated DX12 hooks & duplicates), HKS/Lua hygiene (mid-file UTF-8 BOM, block balance, _G dummy metatable traps, corrupt floats, hks_diag.log), and correlates ME3 asset logs with the latest Windows Application Error crash timeline. Automatically opens and highlights findings in SoulsMod Studio UI.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "pack_dir": { "type": "string", "description": "Optional path to merged mod pack root (defaults to configured output_dir)." },
+        "vanilla_dir": { "type": "string", "description": "Optional Elden Ring Game directory containing eldenring.exe and vanilla regulation.bin." },
+        "mod_a_dir": { "type": "string", "description": "Optional Mod A baseline directory (e.g. Convergence) for Havok ITEM delta comparison." }
+      }
+    }
   }
 ]

@@ -69,6 +69,9 @@ pub enum SoulsModMessage {
     UnpackContainer(String),
     SendFlverToStudio3D(String, Option<usize>),
     FlverExported(Result<Value, String>),
+    // Tab 5: Pre-Flight & Crash Diagnostics
+    RunDiagnose,
+    DiagnoseDone(Result<Value, String>),
 }
 
 #[derive(Debug, Clone)]
@@ -114,6 +117,8 @@ pub struct SoulsModStudioState {
     pub container_query: String,
     pub container_detail: Option<Value>,
     pub last_exported_obj: Option<String>,
+    // Tab 5: Pre-Flight & Crash Diagnostics
+    pub last_diagnosis: Option<Value>,
     // Shared
     pub snapshot: Option<Value>,
     pub activity_log: Vec<String>,
@@ -164,6 +169,7 @@ impl Default for SoulsModStudioState {
             container_query: String::new(),
             container_detail: None,
             last_exported_obj: None,
+            last_diagnosis: None,
             snapshot: None,
             activity_log: Vec::new(),
             busy: false,
@@ -247,6 +253,9 @@ impl SoulsModStudioState {
         }
         self.active_regulation_path = snap["active_regulation_path"].as_str().map(ToOwned::to_owned);
         self.last_exported_obj = snap["last_exported_obj"].as_str().map(ToOwned::to_owned);
+        if let Some(diag) = snap.get("last_diagnosis").filter(|v| !v.is_null()) {
+            self.last_diagnosis = Some(diag.clone());
+        }
         if let Some(logs) = snap["activity_log"].as_array() {
             self.activity_log = logs
                 .iter()
