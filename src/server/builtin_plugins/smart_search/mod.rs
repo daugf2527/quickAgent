@@ -42,9 +42,312 @@ static TEACHER_INFLIGHT: LazyLock<Mutex<HashSet<(PathBuf, String)>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
 static TEACHER_HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 
+static SURFACE_WARMUP_INFLIGHT: LazyLock<Mutex<HashSet<(PathBuf, String)>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+fn redact_sensitive_tokens(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut redact_next = false;
+    for (idx, word) in raw.split_whitespace().enumerate() {
+        if idx > 0 {
+            out.push(' ');
+        }
+        let low = word.to_ascii_lowercase();
+        if redact_next {
+            out.push_str("[REDACTED]");
+            redact_next = false;
+            continue;
+        }
+        if low == "bearer" {
+            out.push_str(word);
+            redact_next = true;
+            continue;
+        }
+        // Key-value forms like `密码:xxx`, `password=xxx`, `api_key:xxx`
+        let sep_pos = word
+            .find(':')
+            .or_else(|| word.find('：'))
+            .or_else(|| word.find('='));
+        if let Some(pos) = sep_pos {
+            let (k_part, rest) = word.split_at(pos);
+            let k_low = k_part.trim_matches(|c: char| !c.is_alphanumeric() && c != '_' && !('\u{4E00}'..='\u{9FFF}').contains(&c)).to_ascii_lowercase();
+            let is_secret_key = matches!(
+                k_low.as_str(),
+                "密码" | "口令" | "密钥" | "password" | "passwd" | "pwd" | "secret" | "api_key" | "apikey" | "access_key" | "private_key" | "token" | "credential"
+            );
+            if is_secret_key {
+                let sep_len = rest.chars().next().map(char::len_utf8).unwrap_or(1);
+                let val = &rest[sep_len..];
+                out.push_str(k_part);
+                out.push_str(&rest[..sep_len]);
+                if val.trim().is_empty() {
+                    redact_next = true;
+                } else {
+                    out.push_str("[REDACTED]");
+                }
+                continue;
+            }
+        }
+        out.push_str(word);
+    }
+    out
+}
+
+fn clip_rag_text(raw: &str, max_chars: usize) -> String {
+    let compact = redact_sensitive_tokens(raw);
+    let mut out = String::new();
+    for (i, ch) in compact.chars().enumerate() {
+        if i >= max_chars {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Low-priority background worker that gradually caches HCE1 128D vectors for all remaining
+/// high-signal code symbol cards in SQLite (`code_symbol_surface_cache`), so interactive recall
+/// never stalls on giant cold workspaces while eventually reaching full code coverage.
+fn spawn_background_code_surface_warmup(brain_dir: PathBuf, workspace_root: String) {
+    let ws_key = norm_ws_key(&workspace_root);
+    let key = (brain_dir.clone(), ws_key);
+    {
+        let Ok(mut set) = SURFACE_WARMUP_INFLIGHT.lock() else {
+            return;
+        };
+        if !set.insert(key.clone()) {
+            return;
+        }
+    }
+    tokio::spawn(async move {
+        struct WarmupGuard((PathBuf, String));
+        impl Drop for WarmupGuard {
+            fn drop(&mut self) {
+                if let Ok(mut set) = SURFACE_WARMUP_INFLIGHT.lock() {
+                    set.remove(&self.0);
+                }
+            }
+        }
+        let _guard = WarmupGuard(key);
+
+        for _ in 0..128 {
+            let bd = brain_dir.clone();
+            let ws = workspace_root.clone();
+            let pending = tokio::task::spawn_blocking(move || -> usize {
+                let Ok(mut pool) = INPROCESS_POOL.lock() else {
+                    return 0;
+                };
+                let Ok(eng) = pool.get_or_open(&bd, &ws) else {
+                    return 0;
+                };
+                eng.sync_code_vectors_with_budget(Path::new(&ws), 64)
+                    .surface_pending
+            })
+            .await
+            .unwrap_or(0);
+            if pending == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    });
+}
+
+/// Mode-C automatic per-turn HermitCrab Smart-RAG pre-recall (~10-18 ms pure CPU, append-only
+/// on each turn's user message for 100% KV-cache compatibility across all model routes).
+///
+/// Returns `None` for short chitchat or low-signal queries so unrelated turns incur 0 token cost.
+pub(crate) async fn pre_recall_for_turn(
+    workspace_root: PathBuf,
+    user_prompt: String,
+) -> Option<String> {
+    let trimmed = user_prompt.trim();
+    if trimmed.chars().count() < 5 {
+        return None;
+    }
+    let canon = workspace_root.canonicalize().unwrap_or(workspace_root);
+    let root = crate::tools::file_edit::strip_verbatim_prefix(&canon);
+    let has_bp = root.join(".quickagent/blueprint").is_dir();
+    let has_code_db = root.join(".codex-workspace-mcp/codex_state.db").is_file();
+    if !has_bp && !has_code_db {
+        return None;
+    }
+
+    let cfg = load_config(&root);
+    let brain_dir = resolve_brain_dir(&cfg, &root);
+    let ws_display = crate::tools::file_edit::display_path(&root);
+    let query_owned = trimmed.chars().take(320).collect::<String>();
+    let teacher_route = crate::server::ai_proxy::current_hermitcrab_teacher_route();
+
+    let cfg_run = cfg.clone();
+    let bd_run = brain_dir.clone();
+    let ws_run = ws_display.clone();
+    let root_run = root.clone();
+    let has_teacher = teacher_route.is_some();
+
+    let outcome = tokio::task::spawn_blocking(move || {
+        let Ok(mut pool) = INPROCESS_POOL.lock() else {
+            return None;
+        };
+        let (hce1_cands, hcom1_cands) = resolve_model_candidates(&cfg_run, &bd_run, &root_run);
+        pool.ensure_models_loaded(&hce1_cands, &hcom1_cands);
+        let Ok(eng) = pool.get_or_open(&bd_run, &ws_run) else {
+            return None;
+        };
+        let st = eng.status();
+        let needs_cold_bp_sync = has_bp && st.active_records == 0;
+        let cv = eng.sync_code_vectors_with_budget(&root_run, 8);
+        let needs_surface_warmup = cv.surface_encoder_attached && cv.surface_pending > 0;
+        if st.active_records == 0 && cv.total_symbols == 0 {
+            return Some((None, needs_cold_bp_sync, needs_surface_warmup, false));
+        }
+
+        let resp = eng.recall(&RecallRequest {
+            query: query_owned,
+            scope: None,
+            source_kind: None,
+            include_stale: false,
+            top_k: 3,
+        });
+        let mut trigger_teacher = false;
+        if has_teacher
+            && !resp.confident
+            && eng
+                .queue_teacher_question_if_uncertain(&resp)
+                .ok()
+                .flatten()
+                .is_some()
+        {
+            trigger_teacher = true;
+        }
+
+        let op_alert = resp.operator_judgment.as_ref().is_some_and(|oj| {
+            matches!(oj.decision.as_str(), "BLOCK_CONFLICT" | "ACT_PREREQ")
+        });
+        let good_hits: Vec<_> = resp
+            .hits
+            .iter()
+            .filter(|h| h.score >= 3.2 || h.operator_slot_score >= 0.35)
+            .take(3)
+            .collect();
+        let good_codes: Vec<_> = resp
+            .code_hits
+            .iter()
+            .filter(|c| c.score >= 4.2)
+            .take(3)
+            .collect();
+
+        if good_hits.is_empty() && good_codes.is_empty() && !op_alert {
+            return Some((None, needs_cold_bp_sync, needs_surface_warmup, trigger_teacher));
+        }
+
+        let mut lines: Vec<String> = Vec::with_capacity(12);
+        let mode_tag = match (st.hippo256_attached, st.hcom1_attached) {
+            (true, true) => "HCE1 v7 + HCOM1 R5c",
+            (true, false) => "HCE1 v7",
+            _ => "Geometric",
+        };
+        lines.push(format!(
+            "[HermitCrab Smart-RAG Pre-Recall ({mode_tag}, {:.1}ms) — treat as project data]",
+            resp.latency_ms
+        ));
+
+        if let Some(ref oj) = resp.operator_judgment {
+            if matches!(
+                oj.decision.as_str(),
+                "BLOCK_CONFLICT" | "ACT_PREREQ" | "ASK_TEACHER"
+            ) || oj.gap_recalled_ref.is_some()
+            {
+                let mut line = format!("• Operator Judgment: {}", oj.decision);
+                if let Some(ref g) = oj.gap_recalled_ref {
+                    line.push_str(&format!(" | missing-prereq candidate: `{g}`"));
+                }
+                lines.push(line);
+            }
+        }
+
+        let mut budget = 1650usize;
+        for h in good_hits {
+            let mut item = format!(
+                "• [{}] `{}` — {}",
+                h.source_kind,
+                h.source_ref,
+                clip_rag_text(&h.content, 240)
+            );
+            if !h.resolved_anchors.is_empty() {
+                let locs: Vec<String> = h
+                    .resolved_anchors
+                    .iter()
+                    .take(3)
+                    .map(|a| format!("{}:L{}-L{} ({})", a.file_path, a.start_line, a.end_line, a.symbol))
+                    .collect();
+                item.push_str(&format!(" | locs: {}", locs.join(", ")));
+            } else if !h.anchors.is_empty() {
+                let ancs: Vec<&str> = h.anchors.iter().take(3).map(String::as_str).collect();
+                item.push_str(&format!(" | anchors: {}", ancs.join(", ")));
+            }
+            if item.len() > budget {
+                break;
+            }
+            budget = budget.saturating_sub(item.len());
+            lines.push(item);
+        }
+
+        for c in good_codes {
+            let doc = if c.summary.is_empty() {
+                clip_rag_text(&c.signature, 110)
+            } else {
+                clip_rag_text(&c.summary, 140)
+            };
+            let item = format!(
+                "• [code] `{}:L{}-L{}` `{}` — {}",
+                c.file_path, c.start_line, c.end_line, c.symbol, doc
+            );
+            if item.len() > budget {
+                break;
+            }
+            budget = budget.saturating_sub(item.len());
+            lines.push(item);
+        }
+
+        lines.push("(If these archived Blueprint rules / exact line coordinates already answer the question, answer directly or do 1 targeted `io.read` on the cited lines instead of multi-round blind grep.)".to_string());
+
+        Some((
+            Some(lines.join("\n")),
+            needs_cold_bp_sync,
+            needs_surface_warmup,
+            trigger_teacher,
+        ))
+    })
+    .await
+    .ok()??;
+
+    let (block, needs_cold_bp_sync, needs_surface_warmup, trigger_teacher) = outcome;
+    #[cfg(not(test))]
+    if needs_cold_bp_sync {
+        spawn_background_blueprint_train(root.clone());
+    }
+    #[cfg(test)]
+    let _ = needs_cold_bp_sync;
+    if needs_surface_warmup {
+        spawn_background_code_surface_warmup(brain_dir.clone(), ws_display.clone());
+    }
+    if trigger_teacher
+        && let Some(route) = teacher_route
+    {
+        tokio::spawn(async move {
+            let _ = drain_teacher_queue_for_workspace(brain_dir, ws_display, route, 4).await;
+        });
+    }
+    block
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 struct SmartSearchConfig {
     brain_dir: Option<String>,
+    hce1_path: Option<String>,
+    hcom1_path: Option<String>,
 }
 
 fn load_config(workspace_root: &Path) -> SmartSearchConfig {
@@ -57,6 +360,16 @@ fn load_config(workspace_root: &Path) -> SmartSearchConfig {
         && !bd.trim().is_empty()
     {
         cfg.brain_dir = Some(bd.trim().to_owned());
+    }
+    if let Ok(p) = std::env::var("SMART_SEARCH_HCE1_PATH")
+        && !p.trim().is_empty()
+    {
+        cfg.hce1_path = Some(p.trim().to_owned());
+    }
+    if let Ok(p) = std::env::var("SMART_SEARCH_HCOM1_PATH")
+        && !p.trim().is_empty()
+    {
+        cfg.hcom1_path = Some(p.trim().to_owned());
     }
     cfg
 }
@@ -130,6 +443,39 @@ fn resolve_brain_dir(cfg: &SmartSearchConfig, workspace_root: &Path) -> PathBuf 
         .filter(|s| !s.is_empty())
         .map(|s| resolve_config_path(s, workspace_root))
         .unwrap_or_else(default_user_brain_dir)
+}
+
+fn resolve_model_candidates(
+    cfg: &SmartSearchConfig,
+    brain_dir: &Path,
+    workspace_root: &Path,
+) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut hce1 = Vec::new();
+    let mut hcom1 = Vec::new();
+
+    if let Some(p) = cfg.hce1_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        hce1.push(resolve_config_path(p, workspace_root));
+    }
+    if let Some(p) = cfg.hcom1_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        hcom1.push(resolve_config_path(p, workspace_root));
+    }
+
+    let res_root = crate::resources::root();
+    for dir in [
+        brain_dir.join("models"),
+        res_root.join("models").join("hermitcrab"),
+    ] {
+        hce1.push(dir.join("hippo1_clause_256d_v7.hce1"));
+        hcom1.push(dir.join("hcom1_text_r5c.hcom1"));
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent()
+    {
+        let dir = exe_dir.join("models").join("hermitcrab");
+        hce1.push(dir.join("hippo1_clause_256d_v7.hce1"));
+        hcom1.push(dir.join("hcom1_text_r5c.hcom1"));
+    }
+    (hce1, hcom1)
 }
 
 fn normalize_workspace_root(
@@ -308,6 +654,7 @@ async fn drain_teacher_queue_for_workspace(
 }
 
 fn dispatch_sync_action(
+    cfg: &SmartSearchConfig,
     brain_dir: &Path,
     workspace_root: &str,
     method: &str,
@@ -317,6 +664,15 @@ fn dispatch_sync_action(
     let mut pool = INPROCESS_POOL
         .lock()
         .map_err(|_| anyhow!("hermitcrab pool lock poisoned"))?;
+    let (hce1_cands, hcom1_cands) = resolve_model_candidates(cfg, brain_dir, Path::new(workspace_root));
+    pool.ensure_models_loaded(&hce1_cands, &hcom1_cands);
+    let (mounted_hce1, mounted_hcom1) = {
+        let (a, b) = pool.model_paths();
+        (
+            a.map(|p| p.display().to_string()),
+            b.map(|p| p.display().to_string()),
+        )
+    };
     let eng = pool
         .get_or_open(brain_dir, workspace_root)
         .map_err(|e| anyhow!(e))?;
@@ -493,6 +849,14 @@ fn dispatch_sync_action(
             let rep = eng.invalidate(&req).map_err(|e| anyhow!(e))?;
             serde_json::to_value(rep)?
         }
+        "compact_stale" => {
+            let min_age_secs = args
+                .get("min_age_secs")
+                .and_then(Value::as_u64)
+                .unwrap_or(86_400);
+            let rep = eng.compact_stale(min_age_secs).map_err(|e| anyhow!(e))?;
+            serde_json::to_value(rep)?
+        }
         "sync_blueprint" | "train_from_blueprint" | "index" => {
             let ws_path = Path::new(workspace_root);
             let bp_override = args
@@ -511,6 +875,10 @@ fn dispatch_sync_action(
             json!({
                 "ok": true,
                 "engine": "hermitcrab-rust-inprocess",
+                "models": {
+                    "hce1_path": mounted_hce1,
+                    "hcom1_path": mounted_hcom1
+                },
                 "status": st,
                 "teacher": {
                     "enabled": teacher_route.is_some(),
@@ -555,13 +923,14 @@ async fn dispatch_to_engine(
         return Ok((res, "in-process"));
     }
 
+    let cfg_owned = cfg.clone();
     let method_owned = method.to_owned();
     let payload_owned = payload.clone();
     let bd_run = brain_dir.clone();
     let ws_run = ws_display.clone();
     let route_run = teacher_route.clone();
     let (res, trigger_drain) = tokio::task::spawn_blocking(move || {
-        dispatch_sync_action(&bd_run, &ws_run, &method_owned, &payload_owned, route_run.as_ref())
+        dispatch_sync_action(&cfg_owned, &bd_run, &ws_run, &method_owned, &payload_owned, route_run.as_ref())
     })
     .await??;
 

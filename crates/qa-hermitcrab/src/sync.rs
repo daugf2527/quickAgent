@@ -1,6 +1,8 @@
 //! Workspace Blueprint & SQLite source synchronization, per-workspace SQLite engine pool,
 //! and OpenAI-compatible Teacher LLM prompt/response codecs for `qa-hermitcrab`.
 
+use crate::clause_hippo_256::ClauseHippo256;
+use crate::hcom1_operator::Hcom1OperatorReasoner;
 use crate::memory_engine::{
     HermitCrabMemoryEngine, MemoryRecordInput, TeacherQuestion, TrajectoryInput,
 };
@@ -10,6 +12,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 
 fn fnv1a_short(s: &str) -> String {
@@ -38,15 +41,83 @@ pub fn db_path_for_workspace(brain_dir: &Path, workspace_root: &str) -> PathBuf 
     brain_dir.join(format!("{slug}.sqlite"))
 }
 
-/// In-process pool of per-`(brain_dir, workspace_root)` SQLite HermitCrab memory engines.
+/// In-process pool of per-`(brain_dir, workspace_root)` SQLite HermitCrab memory engines,
+/// sharing one read-only `Arc<ClauseHippo256>` (`HCE1` ~6.2 MB) and one read-only
+/// `Arc<Hcom1OperatorReasoner>` (`HCOM1` ~649 KB) across all workspaces (0 duplicate RAM).
 #[derive(Default)]
 pub struct WorkspaceEnginePool {
     engines: FxHashMap<(PathBuf, String), HermitCrabMemoryEngine>,
+    clause_hippo_256: Option<Arc<ClauseHippo256>>,
+    hcom1_reasoner: Option<Arc<Hcom1OperatorReasoner>>,
+    hce1_path: Option<PathBuf>,
+    hcom1_path: Option<PathBuf>,
+    models_probed: bool,
 }
 
 impl WorkspaceEnginePool {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Attach pre-loaded shared read-only `HCE1` and/or `HCOM1` weights and propagate to
+    /// all currently open workspace engines.
+    pub fn attach_models(
+        &mut self,
+        hce1: Option<(PathBuf, Arc<ClauseHippo256>)>,
+        hcom1: Option<(PathBuf, Arc<Hcom1OperatorReasoner>)>,
+    ) {
+        if let Some((p, m)) = hce1 {
+            for eng in self.engines.values_mut() {
+                let _ = eng.attach_clause_hippo_256(Arc::clone(&m));
+            }
+            self.hce1_path = Some(p);
+            self.clause_hippo_256 = Some(m);
+        }
+        if let Some((p, m)) = hcom1 {
+            for eng in self.engines.values_mut() {
+                eng.attach_hcom1_reasoner(Arc::clone(&m));
+            }
+            self.hcom1_path = Some(p);
+            self.hcom1_reasoner = Some(m);
+        }
+        self.models_probed = true;
+    }
+
+    /// Lazily probe candidate paths once per process lifetime and mount the first existing
+    /// `HCE1` (`.hce1`) and `HCOM1` (`.hcom1`) checkpoints as shared read-only `Arc`s.
+    pub fn ensure_models_loaded(
+        &mut self,
+        hce1_candidates: &[PathBuf],
+        hcom1_candidates: &[PathBuf],
+    ) {
+        if self.models_probed && (self.clause_hippo_256.is_some() || self.hcom1_reasoner.is_some()) {
+            return;
+        }
+        let loaded_hce1 = if self.clause_hippo_256.is_none() {
+            hce1_candidates
+                .iter()
+                .find(|p| p.is_file())
+                .and_then(|p| ClauseHippo256::load_hce1(p).ok().map(|m| (p.clone(), Arc::new(m))))
+        } else {
+            None
+        };
+        let loaded_hcom1 = if self.hcom1_reasoner.is_none() {
+            hcom1_candidates
+                .iter()
+                .find(|p| p.is_file())
+                .and_then(|p| {
+                    Hcom1OperatorReasoner::load_hcom1(p)
+                        .ok()
+                        .map(|m| (p.clone(), Arc::new(m)))
+                })
+        } else {
+            None
+        };
+        self.attach_models(loaded_hce1, loaded_hcom1);
+    }
+
+    pub fn model_paths(&self) -> (Option<&Path>, Option<&Path>) {
+        (self.hce1_path.as_deref(), self.hcom1_path.as_deref())
     }
 
     pub fn get_or_open(
@@ -58,7 +129,13 @@ impl WorkspaceEnginePool {
         if !self.engines.contains_key(&key) {
             let _ = fs::create_dir_all(brain_dir);
             let path = db_path_for_workspace(brain_dir, workspace_root);
-            let eng = HermitCrabMemoryEngine::open(path)?;
+            let mut eng = HermitCrabMemoryEngine::open(path)?;
+            if let Some(ref h256) = self.clause_hippo_256 {
+                let _ = eng.attach_clause_hippo_256(Arc::clone(h256));
+            }
+            if let Some(ref hm) = self.hcom1_reasoner {
+                eng.attach_hcom1_reasoner(Arc::clone(hm));
+            }
             self.engines.insert(key.clone(), eng);
         }
         Ok(self.engines.get_mut(&key).unwrap())

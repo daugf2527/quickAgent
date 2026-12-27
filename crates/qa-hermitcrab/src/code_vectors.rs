@@ -14,8 +14,10 @@
 //!     candidate filtering + 64D sparse ReLU² scoring keeps recall in single-digit milliseconds
 //!     even across 20,000+ symbols.
 
+use crate::clause_hippo_256::ClauseHippo256;
 use crate::math64::{Vec64, cos64, smooth_unit64};
 use crate::memory_engine::tokenize_mixed_open;
+use rayon::prelude::*;
 use rusqlite::{Connection, OptionalExtension};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
@@ -70,6 +72,12 @@ pub struct CodeVectorStats {
     pub files_indexed: usize,
     pub bound_to_blueprint: usize,
     pub unbound_symbols: usize,
+    #[serde(default)]
+    pub surface_cached: usize,
+    #[serde(default)]
+    pub surface_pending: usize,
+    #[serde(default)]
+    pub surface_encoder_attached: bool,
     pub sync_watermark: String,
 }
 
@@ -87,9 +95,11 @@ struct CodeSymbolEntry {
     end_line: usize,
     signature: String,
     summary: String,
+    card_hash: String,
     is_test: bool,
     tokens: Vec<String>,
     vec_64d: Vec64,
+    surf_128d: Vec<f32>,
     bound_blueprints: Vec<BoundBlueprintRef>,
 }
 
@@ -122,6 +132,47 @@ pub(crate) struct CodeVectorIndex {
     by_symbol: FxHashMap<String, Vec<usize>>,
     files_indexed: usize,
     bound_count: usize,
+    surface_cached: usize,
+    surface_pending: usize,
+    surface_encoder_attached: bool,
+}
+
+fn fnv1a_hex_cv(s: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in s.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{:016x}", h)
+}
+
+fn encode_f32_blob_cv(v: &[f32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(v.len() * 4);
+    for &x in v {
+        out.extend_from_slice(&x.to_le_bytes());
+    }
+    out
+}
+
+fn decode_f32_blob_cv(blob: &[u8]) -> Vec<f32> {
+    if blob.is_empty() || blob.len() % 4 != 0 {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(blob.len() / 4);
+    for ch in blob.chunks_exact(4) {
+        out.push(f32::from_le_bytes([ch[0], ch[1], ch[2], ch[3]]));
+    }
+    out
+}
+
+#[inline]
+fn dot_f32_cv(a: &[f32], b: &[f32]) -> f64 {
+    let n = a.len().min(b.len());
+    let mut s = 0.0f64;
+    for i in 0..n {
+        s += (a[i] as f64) * (b[i] as f64);
+    }
+    s
 }
 
 fn norm_posix_path(raw: &str) -> String {
@@ -135,6 +186,38 @@ fn norm_posix_path(raw: &str) -> String {
         .trim_start_matches("./")
         .trim_end_matches('/')
         .to_string()
+}
+
+static GENTLE_ENCODE_POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
+
+/// Shared 2-thread background encoding pool so cold-start workspace warmup stays quiet
+/// (`<= 2` cores, zero fan spike) instead of saturating every CPU core via global rayon.
+pub(crate) fn run_in_gentle_pool<OP, R>(op: OP) -> R
+where
+    OP: FnOnce() -> R + Send,
+    R: Send,
+{
+    let pool = GENTLE_ENCODE_POOL.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .thread_name(|i| format!("hermitcrab-bg-{i}"))
+            .build()
+            .expect("hermitcrab gentle encode pool")
+    });
+    pool.install(op)
+}
+
+fn is_decorative_banner_line(line: &str) -> bool {
+    let total = line.chars().count();
+    if total == 0 {
+        return true;
+    }
+    let sep_count = line
+        .chars()
+        .filter(|c| matches!(c, '=' | '-' | '_' | '*' | '#' | '~' | '─' | '═' | '—' | '/'))
+        .count();
+    let has_word = line.chars().any(|c| c.is_alphanumeric() || ('\u{4E00}'..='\u{9FFF}').contains(&c));
+    !has_word || (total >= 6 && sep_count * 10 >= total * 6)
 }
 
 fn first_doc_snippet(doc: &str, max_chars: usize) -> String {
@@ -151,7 +234,7 @@ fn first_doc_snippet(doc: &str, max_chars: usize) -> String {
                 .trim_start_matches('#')
                 .trim()
         })
-        .filter(|l| !l.is_empty())
+        .filter(|l| !is_decorative_banner_line(l))
         .collect::<Vec<_>>()
         .join(" ");
     let mut out: String = cleaned.chars().take(max_chars).collect();
@@ -260,6 +343,9 @@ impl CodeVectorIndex {
             files_indexed: self.files_indexed,
             bound_to_blueprint: self.bound_count,
             unbound_symbols: self.entries.len().saturating_sub(self.bound_count),
+            surface_cached: self.surface_cached,
+            surface_pending: self.surface_pending,
+            surface_encoder_attached: self.surface_encoder_attached,
             sync_watermark: self.watermark.clone(),
         }
     }
@@ -275,6 +361,9 @@ impl CodeVectorIndex {
         known_vocab: &FxHashSet<String>,
         max_cjk_len: usize,
         geometry_stamp: usize,
+        brain_conn: Option<&Connection>,
+        hce1: Option<&ClauseHippo256>,
+        surface_encode_budget: usize,
         encode_vec64: F,
     ) -> bool
     where
@@ -295,8 +384,14 @@ impl CodeVectorIndex {
         };
 
         let db_wm = read_db_watermark(&conn);
-        let full_wm = format!("{db_wm}|bp:{}|g:{geometry_stamp}", bp_sources.len());
-        if self.watermark == full_wm && !self.entries.is_empty() {
+        let hce_wm = hce1
+            .map(|h| format!("{:016x}", h.checksum()))
+            .unwrap_or_else(|| "none".to_string());
+        let full_wm = format!("{db_wm}|bp:{}|g:{geometry_stamp}|hce:{hce_wm}", bp_sources.len());
+        if self.watermark == full_wm
+            && !self.entries.is_empty()
+            && (self.surface_pending == 0 || surface_encode_budget == 0)
+        {
             return false;
         }
 
@@ -402,6 +497,7 @@ impl CodeVectorIndex {
             };
             let sig_clean = first_doc_snippet(&signature, 160);
             let combined = format!("{fp} {sym} {kind} {sig_clean} {summary} {file_biz}");
+            let card_hash = fnv1a_hex_cv(&format!("{fp}|{sym}|{kind}|{sig_clean}|{summary}"));
             let tokens = tokenize_mixed_open(&combined, known_vocab, max_cjk_len);
             let vec_64d = encode_vec64(&tokens);
             let is_test = is_test_symbol(&fpl, &syml);
@@ -419,9 +515,11 @@ impl CodeVectorIndex {
                 end_line: end_line.max(start_line),
                 signature: sig_clean,
                 summary,
+                card_hash,
                 is_test,
                 tokens,
                 vec_64d,
+                surf_128d: Vec::new(),
                 bound_blueprints: Vec::new(),
             });
         };
@@ -532,6 +630,123 @@ impl CodeVectorIndex {
                 push_raw("go", fp, name, qual, kind, sl, el, sig, doc);
             }
         }
+
+        // 2b. Optional incremental HCE1 128D semantic encoding for symbol cards (method name +
+        //     signature + docstring/business summary; NEVER function bodies or line numbers!).
+        //     Cards whose `card_hash` already matches SQLite cache skip encoding completely (0 ms!).
+        let mut surface_cached = 0usize;
+        let mut surface_pending = 0usize;
+        if let Some(h256) = hce1 {
+            let enc_sig = format!("hce1:{:016x}:{}", h256.checksum(), h256.out_dim);
+            let mut cached_map: FxHashMap<String, (String, Vec<f32>)> = FxHashMap::default();
+            if let Some(bconn) = brain_conn {
+                let _ = bconn.execute_batch(
+                    "CREATE TABLE IF NOT EXISTS code_symbol_surface_cache (
+                         vector_id TEXT PRIMARY KEY,
+                         encoder_sig TEXT NOT NULL,
+                         card_hash TEXT NOT NULL,
+                         surf_vec BLOB NOT NULL
+                     );",
+                );
+                if let Ok(mut stmt) = bconn.prepare(
+                    "SELECT vector_id, card_hash, surf_vec
+                     FROM code_symbol_surface_cache
+                     WHERE encoder_sig = ?1",
+                ) && let Ok(rows) = stmt.query_map([&enc_sig], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Vec<u8>>(2)?,
+                    ))
+                }) {
+                    for (vid, chash, blob) in rows.flatten() {
+                        let vec = decode_f32_blob_cv(&blob);
+                        if vec.len() == h256.out_dim {
+                            cached_map.insert(vid, (chash, vec));
+                        }
+                    }
+                }
+            }
+
+            // Prioritize high-signal non-test symbols carrying docstrings/business summaries
+            // and bound to the hot budget so huge cold workspaces never block interactive recall.
+            let mut to_encode: Vec<(usize, u8, String)> = Vec::new();
+            for (idx, e) in entries.iter_mut().enumerate() {
+                if let Some((chash, vec)) = cached_map.get(&e.vector_id)
+                    && *chash == e.card_hash
+                {
+                    e.surf_128d = vec.clone();
+                    surface_cached += 1;
+                } else if !e.is_test {
+                    let prio: u8 = if !e.summary.is_empty() { 0 } else { 1 };
+                    let card_text = if e.summary.is_empty() {
+                        format!("{} {} {}", e.symbol, e.signature, e.file_path)
+                    } else {
+                        format!("{} | {} | {}", e.symbol, e.summary, e.signature)
+                    };
+                    to_encode.push((idx, prio, card_text));
+                }
+            }
+            if to_encode.len() > surface_encode_budget {
+                to_encode.sort_by_key(|&(_, prio, _)| prio);
+                surface_pending = to_encode.len() - surface_encode_budget;
+                to_encode.truncate(surface_encode_budget);
+            }
+
+            if !to_encode.is_empty() {
+                let newly_encoded: Vec<(usize, Vec<f32>)> = run_in_gentle_pool(|| {
+                    to_encode
+                        .into_par_iter()
+                        .map(|(idx, _, text)| (idx, h256.encode_key(&text)))
+                        .collect()
+                });
+
+                if let Some(bconn) = brain_conn {
+                    if let Ok(tx) = bconn.unchecked_transaction() {
+                        for (idx, vec) in &newly_encoded {
+                            let e = &entries[*idx];
+                            let blob = encode_f32_blob_cv(vec);
+                            let _ = tx.execute(
+                                "INSERT INTO code_symbol_surface_cache(vector_id, encoder_sig, card_hash, surf_vec)
+                                 VALUES (?1, ?2, ?3, ?4)
+                                 ON CONFLICT(vector_id) DO UPDATE SET
+                                     encoder_sig = excluded.encoder_sig,
+                                     card_hash = excluded.card_hash,
+                                     surf_vec = excluded.surf_vec",
+                                rusqlite::params![e.vector_id, enc_sig, e.card_hash, blob],
+                            );
+                        }
+                        let _ = tx.commit();
+                    }
+                }
+                for (idx, vec) in newly_encoded {
+                    entries[idx].surf_128d = vec;
+                    surface_cached += 1;
+                }
+            }
+
+            // Prune deleted/renamed symbols from SQLite surface cache when symbols disappeared
+            if let Some(bconn) = brain_conn
+                && cached_map.len() > entries.len() + 32
+            {
+                let live_ids: FxHashSet<&str> =
+                    entries.iter().map(|e| e.vector_id.as_str()).collect();
+                if let Ok(tx) = bconn.unchecked_transaction() {
+                    for old_id in cached_map.keys() {
+                        if !live_ids.contains(old_id.as_str()) {
+                            let _ = tx.execute(
+                                "DELETE FROM code_symbol_surface_cache WHERE vector_id = ?1",
+                                [old_id],
+                            );
+                        }
+                    }
+                    let _ = tx.commit();
+                }
+            }
+        }
+        self.surface_cached = surface_cached;
+        self.surface_pending = surface_pending;
+        self.surface_encoder_attached = hce1.is_some();
 
         // 3. Build O(1) lookup tables + inverted posting list
         let mut postings: FxHashMap<String, Vec<usize>> = FxHashMap::default();
@@ -716,9 +931,12 @@ impl CodeVectorIndex {
         q_tokens: &[String],
         expanded_tokens: &[String],
         q_sem: &Vec64,
+        q_surf_128d: Option<&[f32]>,
         top_k: usize,
     ) -> Vec<CodeSymbolHit> {
-        if self.entries.is_empty() || (q_tokens.is_empty() && expanded_tokens.is_empty()) {
+        if self.entries.is_empty()
+            || (q_tokens.is_empty() && expanded_tokens.is_empty() && q_surf_128d.is_none())
+        {
             return Vec::new();
         }
         let query_lower = raw_query.to_ascii_lowercase();
@@ -758,6 +976,31 @@ impl CodeVectorIndex {
                 for &idx in idxs {
                     *cand_hits.entry(idx).or_insert(0.0) += 6.0;
                 }
+            }
+        }
+
+        // Zero-lexical semantic recall via HCE1 128D symbol card vectors (catches fuzzy CN/EN
+        // queries even when ZERO identifier tokens overlap with the symbol or docstring!)
+        if let Some(qs) = q_surf_128d {
+            let mut surf_top: Vec<(usize, f64)> = self
+                .entries
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, e)| {
+                    if e.surf_128d.len() == qs.len() {
+                        let c = dot_f32_cv(qs, &e.surf_128d);
+                        if c > 0.34 {
+                            return Some((idx, c));
+                        }
+                    }
+                    None
+                })
+                .collect();
+            surf_top.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            for (idx, c) in surf_top.into_iter().take(64) {
+                let boost = (c - 0.28).max(0.0).powi(2) * 18.0;
+                let entry = cand_hits.entry(idx).or_insert(0.0);
+                *entry = entry.max(boost);
             }
         }
 
@@ -810,7 +1053,15 @@ impl CodeVectorIndex {
             }
 
             let sem_cos = cos64(&q_sem_norm, &e.vec_64d);
-            let sem_score = (sem_cos - 0.22).max(0.0).powi(2) * 14.0;
+            let geom_sem = (sem_cos - 0.22).max(0.0).powi(2) * 14.0;
+            let surf_sem = match (q_surf_128d, e.surf_128d.is_empty()) {
+                (Some(qs), false) if qs.len() == e.surf_128d.len() => {
+                    let c = dot_f32_cv(qs, &e.surf_128d);
+                    (c - 0.28).max(0.0).powi(2) * 18.0
+                }
+                _ => 0.0,
+            };
+            let sem_score = geom_sem + surf_sem;
 
             let mut total = lex + sem_score;
             // Distinct token coverage bonus

@@ -227,7 +227,20 @@ if (Test-Path $McpBridgeSrc) {
 }
 
 # In-process HermitCrab (`qa-hermitcrab`) is compiled directly into `quickagent-iced.exe`
-# when `-IncludeSmartSearch` is passed — zero external engine `.exe` or Python files to bundle!
+# when `-IncludeSmartSearch` is passed — bundle only its compact frozen weights (~6.85 MB)!
+if ($IncludeSmartSearch) {
+  $HcModelsSrc = Join-Path $BuildRepo "models\hermitcrab"
+  if (Test-Path $HcModelsSrc) {
+    Write-Step "Staging HermitCrab Smart-RAG weights (HCE1 v7 + HCOM1 R5c)"
+    $HcModelsDst = Join-Path $StageDir "models\hermitcrab"
+    New-Item -ItemType Directory -Force -Path $HcModelsDst | Out-Null
+    Get-ChildItem -Path $HcModelsSrc -File | Where-Object {
+      $_.Extension -in @(".hce1", ".hcom1")
+    } | ForEach-Object {
+      Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $HcModelsDst $_.Name) -Force
+    }
+  }
+}
 
 # Stage optional FBNeo libretro arcade core if placed in `cores\` (or %USERPROFILE%\.quickagent\cores\)
 $FbneoCandidates = @(
@@ -246,10 +259,18 @@ if ($FbneoSrc) {
   }
 }
 
-Write-Step "Creating portable ZIP package"
+Write-Step "Creating portable directory & ZIP package"
+$PortableDir = Join-Path $OutDir "QuickAgent-$Version-Windows-x64-portable"
+if (Test-Path $PortableDir) { Remove-Item -Recurse -Force $PortableDir }
+New-Item -ItemType Directory -Force -Path $PortableDir | Out-Null
+& robocopy $StageDir $PortableDir /E /NFL /NDL /NJH /NJS /NP | Out-Null
+if ($LASTEXITCODE -gt 7) {
+  throw "robocopy portable dir failed with exit code $LASTEXITCODE"
+}
 $ZipPath = Join-Path $OutDir "QuickAgent-$Version-Windows-x64-portable.zip"
 if (Test-Path $ZipPath) { Remove-Item -Force $ZipPath }
 Compress-Archive -Path (Join-Path $StageDir "*") -DestinationPath $ZipPath -CompressionLevel Optimal
+Write-Host "Portable Dir ready: $PortableDir" -ForegroundColor Green
 Write-Host "Portable ZIP ready: $ZipPath" -ForegroundColor Green
 
 if (-not $SkipInstaller) {

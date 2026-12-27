@@ -93,6 +93,7 @@ async fn inprocess_hermitcrab_engine_recall_conflict_invalidate_and_sync_e2e() {
     let cfg_dir = tempfile::tempdir().expect("temp brain dir");
     let cfg = SmartSearchConfig {
         brain_dir: Some(cfg_dir.path().to_string_lossy().into_owned()),
+        ..Default::default()
     };
 
     let ws_display = crate::tools::file_edit::display_path(&ws_root);

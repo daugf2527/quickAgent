@@ -19,18 +19,23 @@
 //!   * Zero Softmax, zero averaging dilution: sparse `ReLU²` reverse lookup (`q_目标 -> Hippocampus`),
 //!     multi-hop causal chain expansion (`A -> B -> C`), and active polarity conflict detection!
 
+use crate::clause_hippo_256::ClauseHippo256;
 use crate::code_vectors::{
     BlueprintBindingSource, CodeSymbolHit, CodeVectorIndex, CodeVectorStats, ResolvedCodeAnchor,
 };
+use crate::hcom1_operator::Hcom1OperatorReasoner;
 use crate::math64::{
     bridge64_to_gl8, cos64, dot64, mat8_inv, mat8_vec, normalize64, smooth_unit64,
     smooth_unit64_bwd, Mat8, Rng64, Vec64, D, S,
 };
+use crate::reasoning_layer::{EvidenceSlot, ROLE_HISTORY_DONE, ROLE_TEXT_RULE};
+use rayon::prelude::*;
 use rusqlite::{params, Connection, OptionalExtension};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const SCHEMA_VERSION: i64 = 1;
@@ -156,7 +161,26 @@ pub struct RecallHit {
     pub matched_clause: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nli_verdict: Option<String>,
+    /// Sparse `ReLU²` slot importance score from attached `HCOM1` 64D/8x8 operator brain (`0.0` if detached).
+    #[serde(default)]
+    pub operator_slot_score: f64,
     pub matched_tokens: Vec<String>,
+}
+
+/// Structured 64D/8x8 operator-matrix reasoning summary attached to `RecallResponse`
+/// whenever a read-only `Hcom1OperatorReasoner` (`HCOM1`) is mounted alongside `HCE1`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Hcom1RecallSummary {
+    /// `"ACT_DIRECT"` | `"ACT_PREREQ"` | `"BLOCK_CONFLICT"` | `"ANSWER_TEXT"` | `"ASK_TEACHER"`
+    pub decision: String,
+    pub decision_logits: [f32; 5],
+    pub nested_q_expr: String,
+    pub evaluated_slots: usize,
+    pub top_slot_score: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gap_recalled_ref: Option<String>,
+    #[serde(default)]
+    pub gap_recalled_cos: f32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -227,6 +251,9 @@ pub struct RecallResponse {
     /// Exact unseen/ungrounded tokens in the query that triggered OOV uncertainty.
     #[serde(default)]
     pub oov_tokens: Vec<String>,
+    /// Structured 64D/8x8 operator-matrix judgment when `HCOM1` is mounted alongside `HCE1`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operator_judgment: Option<Hcom1RecallSummary>,
     pub latency_ms: f64,
 }
 
@@ -275,6 +302,43 @@ pub struct InvalidateReport {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CodeSymbolCardInput {
+    pub symbol: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub signature: String,
+    #[serde(default)]
+    pub doc_comment: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub start_line: Option<usize>,
+    #[serde(default)]
+    pub end_line: Option<usize>,
+    #[serde(default = "default_scope")]
+    pub scope: String,
+    #[serde(default)]
+    pub timestamp_unix: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FileSymbolsSyncReport {
+    pub file_path: String,
+    pub added: usize,
+    pub updated: usize,
+    pub unchanged: usize,
+    pub invalidated: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CompactStaleReport {
+    pub purged_records: usize,
+    pub remaining_stale: usize,
+    pub active_records: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct EngineStatus {
     pub schema_version: i64,
     pub active_records: usize,
@@ -283,8 +347,12 @@ pub struct EngineStatus {
     pub trajectories: usize,
     pub vocab_size: usize,
     pub online_train_steps: usize,
+    #[serde(default)]
+    pub hippo256_attached: bool,
     pub hippo512_attached: bool,
     pub nli_cross_attached: bool,
+    #[serde(default)]
+    pub hcom1_attached: bool,
     pub scopes: Vec<String>,
     #[serde(default)]
     pub code_vectors: CodeVectorStats,
@@ -1278,6 +1346,8 @@ pub struct HermitCrabMemoryEngine {
     record_index: FxHashMap<String, usize>,
     trajectories: Vec<MemTrajectory>,
     online_train_steps: usize,
+    clause_hippo_256: Option<Arc<ClauseHippo256>>,
+    hcom1_reasoner: Option<Arc<Hcom1OperatorReasoner>>,
     code_vectors: CodeVectorIndex,
 }
 
@@ -1363,10 +1433,98 @@ impl HermitCrabMemoryEngine {
             record_index: FxHashMap::default(),
             trajectories: Vec::new(),
             online_train_steps: 0,
+            clause_hippo_256: None,
+            hcom1_reasoner: None,
             code_vectors: CodeVectorIndex::default(),
         };
         engine.load_from_sqlite()?;
         Ok(engine)
+    }
+
+    /// Attach a shared read-only frozen `ClauseHippo256` (`HCE1` FP16, 0-bit untouched)
+    /// and backfill / refresh clause 128D surface keys if encoder signature changed.
+    pub fn attach_clause_hippo_256(&mut self, hippo: Arc<ClauseHippo256>) -> Result<usize, String> {
+        self.clause_hippo_256 = Some(hippo);
+        self.backfill_clause_surface_keys()
+    }
+
+    /// Attach a shared read-only frozen `Hcom1OperatorReasoner` (`HCOM1` FP16, 0-bit untouched).
+    pub fn attach_hcom1_reasoner(&mut self, reasoner: Arc<Hcom1OperatorReasoner>) {
+        self.hcom1_reasoner = Some(reasoner);
+    }
+
+    fn active_surface_encoder_sig(&self) -> Option<String> {
+        self.clause_hippo_256
+            .as_ref()
+            .map(|h256| format!("hce1:{:016x}:{}", h256.checksum(), h256.out_dim))
+    }
+
+    /// Encode any clauses missing `surf_128d` (or encoded by a different HCE1 checkpoint)
+    /// in parallel via `rayon` (strictly read-only on frozen weights) and persist into SQLite
+    /// `memory_clauses` so future cold loads take 0 ms and Blueprint files never need rebuilding!
+    pub fn backfill_clause_surface_keys(&mut self) -> Result<usize, String> {
+        let Some(cur_sig) = self.active_surface_encoder_sig() else {
+            return Ok(0);
+        };
+        let Some(ref h256) = self.clause_hippo_256 else {
+            return Ok(0);
+        };
+        let stored_sig: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM memory_meta WHERE key = 'surf_encoder_sig'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap_or(None);
+        let force_refresh = stored_sig.as_deref() != Some(cur_sig.as_str());
+
+        let mut missing: Vec<(usize, usize, String)> = Vec::new();
+        for (ri, cr) in self.records.iter().enumerate() {
+            for (ci, cl) in cr.clauses.iter().enumerate() {
+                if force_refresh || cl.surf_128d.len() != h256.out_dim {
+                    missing.push((ri, ci, cl.text.clone()));
+                }
+            }
+        }
+        if missing.is_empty() {
+            if force_refresh {
+                let _ = self.conn.execute(
+                    "INSERT INTO memory_meta(key, value) VALUES('surf_encoder_sig', ?1)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    [&cur_sig],
+                );
+            }
+            return Ok(0);
+        }
+
+        let encoded: Vec<(usize, usize, Vec<f32>)> = crate::code_vectors::run_in_gentle_pool(|| {
+            missing
+                .into_par_iter()
+                .map(|(ri, ci, text)| (ri, ci, h256.encode_key(&text)))
+                .collect()
+        });
+        let n = encoded.len();
+        let tx = self.conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        for (ri, ci, vec) in encoded {
+            let rid = self.records[ri].rec.record_id.clone();
+            let blob = encode_f32_blob(&vec);
+            tx.execute(
+                "UPDATE memory_clauses SET surf_vec = ?3 WHERE record_id = ?1 AND clause_idx = ?2",
+                params![rid, ci as i64, blob],
+            )
+            .map_err(|e| e.to_string())?;
+            self.records[ri].clauses[ci].surf_128d = vec;
+        }
+        tx.execute(
+            "INSERT INTO memory_meta(key, value) VALUES('surf_encoder_sig', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [&cur_sig],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(n)
     }
 
     fn load_from_sqlite(&mut self) -> Result<(), String> {
@@ -1665,6 +1823,17 @@ impl HermitCrabMemoryEngine {
     /// `symbol_business_contexts`) and bind top-layer Blueprint CodeKG nodes onto those vectors.
     /// Runs in ~0.1 ms when unchanged.
     pub fn sync_code_vectors(&mut self, workspace_root: &Path) -> CodeVectorStats {
+        self.sync_code_vectors_with_budget(workspace_root, 32)
+    }
+
+    /// Synchronize bottom-layer code symbol vectors with an explicit per-call HCE1 cold-encoding
+    /// budget (cached `card_hash` symbols always load in O(1) at 0 cost; hot interactive paths
+    /// use a small budget so huge cold workspaces never block, while background sync drains more).
+    pub fn sync_code_vectors_with_budget(
+        &mut self,
+        workspace_root: &Path,
+        surface_encode_budget: usize,
+    ) -> CodeVectorStats {
         let bp_sources: Vec<BlueprintBindingSource> = self
             .records
             .iter()
@@ -1682,12 +1851,16 @@ impl HermitCrabMemoryEngine {
         let open_vocab = &self.open_vocab;
         let max_cjk_len = self.max_cjk_len;
         let geom_stamp = self.online_train_steps ^ (self.geom.id_to_tok.len() << 8);
+        let hce1_ref = self.clause_hippo_256.as_deref();
         self.code_vectors.sync_from_state_db(
             workspace_root,
             &bp_sources,
             open_vocab,
             max_cjk_len,
             geom_stamp,
+            Some(&self.conn),
+            hce1_ref,
+            surface_encode_budget,
             |tokens| {
                 let mut acc = [0.0; D];
                 for tok in tokens {
@@ -1920,7 +2093,14 @@ impl HermitCrabMemoryEngine {
 
         // Split record into independent short clauses (`q_1, q_2, ...` slots — ZERO averaging!)
         let clause_texts = split_into_independent_clauses(&input.title, &input.content);
-        let surf_vecs: Vec<Vec<f32>> = vec![Vec::new(); clause_texts.len()];
+        let surf_vecs: Vec<Vec<f32>> = if let Some(ref h256) = self.clause_hippo_256 {
+            clause_texts
+                .par_iter()
+                .map(|ct| h256.encode_key(ct))
+                .collect()
+        } else {
+            vec![Vec::new(); clause_texts.len()]
+        };
         self.conn
             .execute("DELETE FROM memory_clauses WHERE record_id = ?1", [&input.record_id])
             .map_err(|e| e.to_string())?;
@@ -2094,6 +2274,185 @@ impl HermitCrabMemoryEngine {
             }
         }
         Ok(InvalidateReport { invalidated_count: count })
+    }
+
+    /// Incrementally synchronize code-symbol cards (symbol name + signature + docstring + tags,
+    /// NEVER full function bodies) for a single source file.
+    ///
+    /// - Unchanged symbol cards (identical `card_hash`, independent of line shifts or body edits)
+    ///   are skipped in O(1) with ZERO re-encoding.
+    /// - Added or modified symbol cards are incrementally ingested via `ingest()`.
+    /// - Previously active `code_symbol` records belonging to `file_path` that disappeared from
+    ///   `cards` (deleted or renamed functions) are marked `stale = true` without touching any
+    ///   other file, blueprint, or session memory.
+    pub fn sync_file_symbols(
+        &mut self,
+        file_path: &str,
+        cards: &[CodeSymbolCardInput],
+    ) -> Result<FileSymbolsSyncReport, String> {
+        let norm_file = file_path
+            .trim()
+            .replace('\\', "/")
+            .trim_start_matches("./")
+            .to_string();
+        if norm_file.is_empty() {
+            return Err("file_path must not be empty".to_string());
+        }
+        let prefix = format!("{norm_file}#");
+        let mut incoming_ids: FxHashSet<String> = FxHashSet::default();
+        let mut added = 0usize;
+        let mut updated = 0usize;
+        let mut unchanged = 0usize;
+
+        for card in cards {
+            let sym = card.symbol.trim();
+            if sym.is_empty() {
+                continue;
+            }
+            let record_id = format!("sym:{norm_file}#{sym}");
+            incoming_ids.insert(record_id.clone());
+
+            let kind = card.kind.trim();
+            let sig = card.signature.trim();
+            let doc = card.doc_comment.trim();
+            let tags_joined = card.tags.join(",");
+            let card_sig = format!("{norm_file}|{sym}|{kind}|{sig}|{doc}|{tags_joined}");
+            let card_hash = fnv1a_hex(&card_sig);
+
+            let prev_state = self.record_index.get(&record_id).map(|&idx| {
+                let rec = &self.records[idx].rec;
+                (rec.stale, rec.code_hash.clone())
+            });
+            if let Some((false, Some(prev_hash))) = prev_state.as_ref() {
+                if prev_hash == &card_hash {
+                    unchanged += 1;
+                    continue;
+                }
+            }
+
+            let mut parts: Vec<String> = Vec::with_capacity(4);
+            if !kind.is_empty() {
+                parts.push(format!("[{kind}] {sym}"));
+            } else {
+                parts.push(sym.to_string());
+            }
+            if !sig.is_empty() {
+                parts.push(sig.to_string());
+            }
+            if !doc.is_empty() {
+                parts.push(doc.to_string());
+            }
+            let content = parts.join(" | ");
+
+            let mut anchors = vec![format!("{norm_file}#{sym}"), norm_file.clone()];
+            if let Some(sl) = card.start_line {
+                let el = card.end_line.unwrap_or(sl).max(sl);
+                anchors.push(format!("{norm_file}:L{sl}-L{el}"));
+            }
+
+            let scope = if card.scope.trim().is_empty() {
+                "project".to_string()
+            } else {
+                card.scope.trim().to_string()
+            };
+
+            let had_active = matches!(prev_state, Some((false, _)));
+            self.ingest(MemoryRecordInput {
+                record_id,
+                scope,
+                source_kind: "code_symbol".to_string(),
+                source_ref: format!("{norm_file}#{sym}"),
+                title: format!("{sym} ({norm_file})"),
+                content,
+                anchors,
+                tags: card.tags.clone(),
+                code_hash: Some(card_hash),
+                timestamp_unix: card.timestamp_unix,
+                trajectories: Vec::new(),
+            })?;
+            if had_active {
+                updated += 1;
+            } else {
+                added += 1;
+            }
+        }
+
+        // Invalidate removed/renamed symbols that previously belonged to this file
+        let mut invalidated = 0usize;
+        for cr in &mut self.records {
+            if cr.rec.stale || cr.rec.source_kind != "code_symbol" {
+                continue;
+            }
+            if cr.rec.source_ref.starts_with(&prefix) && !incoming_ids.contains(&cr.rec.record_id) {
+                cr.rec.stale = true;
+                self.conn
+                    .execute(
+                        "UPDATE memory_records SET stale = 1 WHERE record_id = ?1",
+                        [&cr.rec.record_id],
+                    )
+                    .map_err(|e| e.to_string())?;
+                invalidated += 1;
+            }
+        }
+
+        Ok(FileSymbolsSyncReport {
+            file_path: norm_file,
+            added,
+            updated,
+            unchanged,
+            invalidated,
+        })
+    }
+
+    /// Physically purge stale tombstone records older than `min_age_secs` (pass `0` to purge all
+    /// stale records immediately) from both SQLite and in-memory tables, while leaving all active
+    /// memories completely untouched.
+    pub fn compact_stale(&mut self, min_age_secs: u64) -> Result<CompactStaleReport, String> {
+        let now = unix_now();
+        let purge_ids: FxHashSet<String> = self
+            .records
+            .iter()
+            .filter(|cr| {
+                cr.rec.stale && now.saturating_sub(cr.rec.timestamp_unix) >= min_age_secs
+            })
+            .map(|cr| cr.rec.record_id.clone())
+            .collect();
+
+        if purge_ids.is_empty() {
+            let remaining_stale = self.records.iter().filter(|cr| cr.rec.stale).count();
+            return Ok(CompactStaleReport {
+                purged_records: 0,
+                remaining_stale,
+                active_records: self.records.len() - remaining_stale,
+            });
+        }
+
+        let tx = self.conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        for rid in &purge_ids {
+            tx.execute("DELETE FROM memory_clauses WHERE record_id = ?1", [rid])
+                .map_err(|e| e.to_string())?;
+            tx.execute("DELETE FROM memory_trajectories WHERE record_id = ?1", [rid])
+                .map_err(|e| e.to_string())?;
+            tx.execute("DELETE FROM memory_records WHERE record_id = ?1", [rid])
+                .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+
+        self.trajectories
+            .retain(|t| !purge_ids.contains(&t.record_id));
+        self.records
+            .retain(|cr| !purge_ids.contains(&cr.rec.record_id));
+        self.record_index.clear();
+        for (idx, cr) in self.records.iter().enumerate() {
+            self.record_index.insert(cr.rec.record_id.clone(), idx);
+        }
+
+        let remaining_stale = self.records.iter().filter(|cr| cr.rec.stale).count();
+        Ok(CompactStaleReport {
+            purged_records: purge_ids.len(),
+            remaining_stale,
+            active_records: self.records.len() - remaining_stale,
+        })
     }
 
     /// Check polarity / outcome conflicts between a target record and all other active records.
@@ -2291,7 +2650,10 @@ impl HermitCrabMemoryEngine {
         let t0 = std::time::Instant::now();
         let q_tokens = tokenize_mixed_open(&req.query, &self.open_vocab, self.max_cjk_len);
         let q_sem = self.compute_record_sem_vec(&q_tokens);
-        let q_surf_128: Option<Vec<f32>> = None;
+        let q_surf_128: Option<Vec<f32>> = self
+            .clause_hippo_256
+            .as_ref()
+            .map(|h256| h256.encode_query(&req.query));
 
         // Identify known operator tokens present in the query for polarity & `q_目标` inference
         let known_op_vocab: FxHashSet<usize> = self
@@ -2386,6 +2748,7 @@ impl HermitCrabMemoryEngine {
         // Score every eligible record (sparse ReLU² — zero Softmax, zero averaging dilution!)
         let mut aligned_hits: Vec<RecallHit> = Vec::new();
         let mut opposite_hits: Vec<RecallHit> = Vec::new();
+        let mut hit_best_clause_vec: FxHashMap<String, Vec<f32>> = FxHashMap::default();
 
         for cr in &self.records {
             if !req.include_stale && cr.rec.stale {
@@ -2409,6 +2772,7 @@ impl HermitCrabMemoryEngine {
             let mut best_sem_cos = 0.0f64;
             let mut best_surf_sim = 0.0f64;
             let mut best_clause_text: Option<String> = None;
+            let mut best_clause_surf: Option<&[f32]> = None;
             let mut best_clause_combined = -1.0f64;
             let mut matched_tokens: Vec<String> = Vec::new();
 
@@ -2440,6 +2804,9 @@ impl HermitCrabMemoryEngine {
                 if comb > best_clause_combined {
                     best_clause_combined = comb;
                     best_clause_text = Some(cl.text.clone());
+                    if !cl.surf_128d.is_empty() {
+                        best_clause_surf = Some(cl.surf_128d.as_slice());
+                    }
                 }
             }
             // Mild bonus (0.20x) for exact anchor/tag/title token hits outside the best single clause
@@ -2511,8 +2878,15 @@ impl HermitCrabMemoryEngine {
                 polarity_cos,
                 matched_clause: best_clause_text,
                 nli_verdict: None,
+                operator_slot_score: 0.0,
                 matched_tokens,
             };
+
+            if self.hcom1_reasoner.is_some()
+                && let Some(sv) = best_clause_surf
+            {
+                hit_best_clause_vec.insert(cr.rec.record_id.clone(), sv.to_vec());
+            }
 
             if polarity_relation == "opposite_polarity" {
                 opposite_hits.push(hit);
@@ -2534,6 +2908,133 @@ impl HermitCrabMemoryEngine {
         opposite_hits.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap());
 
         let limit = req.top_k.clamp(1, 30);
+
+        // 4a-bis. Optional 64D/8x8 Operator-Matrix Reasoning Brain (`HCOM1`, ~649 KB, ~0.6 ms CPU):
+        //         Jointly evaluates top retrieved clauses via sparse ReLU² QK + non-commutative
+        //         8x8 operators, lifts supporting premises, recovers missing prerequisites via
+        //         `q_gap` second-hop lookup, and surfaces structured 5-class action judgment.
+        let mut operator_judgment: Option<Hcom1RecallSummary> = None;
+        if let (Some(hcom1), Some(q_vec)) = (&self.hcom1_reasoner, &q_surf_128)
+            && (!aligned_hits.is_empty() || !opposite_hits.is_empty())
+        {
+            let mut slots: Vec<EvidenceSlot> = Vec::with_capacity(14);
+            let mut slot_refs: Vec<(bool, usize)> = Vec::with_capacity(14);
+
+            for (idx, h) in aligned_hits.iter().take(12).enumerate() {
+                if let Some(vec_128d) = hit_best_clause_vec.get(&h.record_id) {
+                    let role = if matches!(
+                        h.source_kind.as_str(),
+                        "history" | "episode_done" | "action_done"
+                    ) {
+                        ROLE_HISTORY_DONE
+                    } else {
+                        ROLE_TEXT_RULE
+                    };
+                    slots.push(EvidenceSlot {
+                        label: h.source_ref.clone(),
+                        role,
+                        vec_128d: vec_128d.clone(),
+                        meta: [0.0; 4],
+                    });
+                    slot_refs.push((false, idx));
+                }
+            }
+            for (idx, h) in opposite_hits.iter().take(2).enumerate() {
+                if let Some(vec_128d) = hit_best_clause_vec.get(&h.record_id) {
+                    slots.push(EvidenceSlot {
+                        label: h.source_ref.clone(),
+                        role: ROLE_TEXT_RULE,
+                        vec_128d: vec_128d.clone(),
+                        meta: [0.0; 4],
+                    });
+                    slot_refs.push((true, idx));
+                }
+            }
+
+            if !slots.is_empty() {
+                let hcom_out = hcom1.reason(q_vec, &slots);
+                let mut top_slot_score = 0.0f32;
+                for (si, &(is_opp, hidx)) in slot_refs.iter().enumerate() {
+                    let sc = hcom_out.slot_scores.get(si).copied().unwrap_or(0.0);
+                    if sc > top_slot_score {
+                        top_slot_score = sc;
+                    }
+                    if is_opp {
+                        if let Some(h) = opposite_hits.get_mut(hidx) {
+                            h.operator_slot_score = sc as f64;
+                        }
+                    } else if let Some(h) = aligned_hits.get_mut(hidx) {
+                        h.operator_slot_score = sc as f64;
+                        let op_boost = ((sc as f64) - 0.25).max(0.0).powi(2) * 2.0;
+                        h.score += op_boost;
+                    }
+                }
+
+                aligned_hits.sort_by(|a, b| {
+                    b.score
+                        .partial_cmp(&a.score)
+                        .unwrap()
+                        .then_with(|| b.timestamp_unix.cmp(&a.timestamp_unix))
+                });
+
+                let mut gap_recalled_ref: Option<String> = None;
+                let mut gap_recalled_cos: f32 = 0.0;
+                if matches!(hcom_out.decision, "ACT_PREREQ" | "ASK_TEACHER")
+                    && hcom_out.q_gap.len() == q_vec.len()
+                {
+                    let top_ids: FxHashSet<&str> = aligned_hits
+                        .iter()
+                        .take(limit)
+                        .map(|h| h.record_id.as_str())
+                        .collect();
+                    let mut best_gap = 0.52f64;
+                    let mut best_ref: Option<String> = None;
+                    for cr in &self.records {
+                        if (!req.include_stale && cr.rec.stale)
+                            || top_ids.contains(cr.rec.record_id.as_str())
+                        {
+                            continue;
+                        }
+                        if let Some(ref sc) = req.scope
+                            && !sc.is_empty()
+                            && cr.rec.scope != *sc
+                        {
+                            continue;
+                        }
+                        if let Some(ref sk) = req.source_kind
+                            && !sk.is_empty()
+                            && cr.rec.source_kind != *sk
+                        {
+                            continue;
+                        }
+                        for cl in &cr.clauses {
+                            if cl.surf_128d.len() == hcom_out.q_gap.len() {
+                                let c = dot_f32(&hcom_out.q_gap, &cl.surf_128d);
+                                if c > best_gap {
+                                    best_gap = c;
+                                    best_ref = Some(cr.rec.source_ref.clone());
+                                }
+                            }
+                        }
+                    }
+                    if let Some(r) = best_ref {
+                        gap_recalled_ref = Some(r);
+                        gap_recalled_cos = best_gap as f32;
+                    }
+                }
+
+                operator_judgment = Some(Hcom1RecallSummary {
+                    decision: hcom_out.decision.to_string(),
+                    decision_logits: hcom_out.decision_logits,
+                    nested_q_expr: hcom_out.nested_q_expr,
+                    evaluated_slots: slots.len(),
+                    top_slot_score,
+                    gap_recalled_ref,
+                    gap_recalled_cos,
+                });
+            }
+        }
+
         aligned_hits.truncate(limit);
         opposite_hits.truncate(limit.min(4));
 
@@ -2559,9 +3060,14 @@ impl HermitCrabMemoryEngine {
                 }
             }
         }
-        let code_hits = self
-            .code_vectors
-            .search(&req.query, &q_tokens, &expanded_tokens, &q_sem, limit.min(8));
+        let code_hits = self.code_vectors.search(
+            &req.query,
+            &q_tokens,
+            &expanded_tokens,
+            &q_sem,
+            q_surf_128.as_deref(),
+            limit.min(8),
+        );
         let blueprint_blind_spots: Vec<String> = code_hits
             .iter()
             .filter(|h| h.blueprint_blind_spot)
@@ -2716,10 +3222,15 @@ impl HermitCrabMemoryEngine {
             0.0
         };
 
+        let operator_ask_teacher = operator_judgment.as_ref().is_some_and(|oj| {
+            oj.decision == "ASK_TEACHER" && top1_score < 10.0 && top1_idf_cov < 0.55
+        });
         let uncertainty_reason = if !conflicts.is_empty() {
             Some("unresolved_conflict".to_string())
         } else if aligned_hits.is_empty() || top1_score < 3.2 {
             Some("low_confidence".to_string())
+        } else if operator_ask_teacher {
+            Some("operator_ask_teacher".to_string())
         } else if oov_ratio >= 0.28 && top1_score < 12.5 && top1_idf_cov < 0.42 && top1_sem < 3.5 {
             Some("oov_gap".to_string())
         } else if aligned_hits.len() >= 2 && top1_score < 13.0 && rel_margin < 0.16 && top1_idf_cov < 0.55 {
@@ -2742,6 +3253,7 @@ impl HermitCrabMemoryEngine {
             confident,
             uncertainty_reason,
             oov_tokens,
+            operator_judgment,
             latency_ms: t0.elapsed().as_secs_f64() * 1000.0,
         }
     }
@@ -3005,8 +3517,10 @@ impl HermitCrabMemoryEngine {
             trajectories: self.trajectories.len(),
             vocab_size: self.geom.id_to_tok.len(),
             online_train_steps: self.online_train_steps,
+            hippo256_attached: self.clause_hippo_256.is_some(),
             hippo512_attached: false,
             nli_cross_attached: false,
+            hcom1_attached: self.hcom1_reasoner.is_some(),
             scopes: scopes.into_iter().collect(),
             code_vectors: self.code_vectors.stats(),
         }
@@ -3592,5 +4106,131 @@ class HalfEdgeMeshEditing {
         assert_eq!(r_chat.hits.first().map(|h| h.source_kind.as_str()), Some("chat_memory"));
 
         let _ = std::fs::remove_dir_all(&root_dir);
+    }
+
+    #[test]
+    fn hce1_v7_and_hcom1_r5c_inprocess_code_symbol_and_operator_e2e() {
+        let hce1_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../models/hermitcrab/hippo1_clause_256d_v7.hce1");
+        let hcom1_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../models/hermitcrab/hcom1_text_r5c.hcom1");
+        if !hce1_path.is_file() || !hcom1_path.is_file() {
+            return;
+        }
+
+        let ws_dir = tempfile::tempdir().expect("temp ws");
+        let state_dir = ws_dir.path().join(".codex-workspace-mcp");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        let state_db = state_dir.join("codex_state.db");
+        let sconn = Connection::open(&state_db).unwrap();
+        sconn
+            .execute_batch(
+                "CREATE TABLE rust_symbols (
+                     id TEXT PRIMARY KEY, workspace_root TEXT, name TEXT, kind TEXT, file_path TEXT,
+                     module_path TEXT, start_line INTEGER, end_line INTEGER, signature TEXT,
+                     docstring TEXT, visibility TEXT, impl_type TEXT, parent_id TEXT, attributes TEXT
+                 );
+                 CREATE TABLE symbol_business_contexts (
+                     workspace_root TEXT, symbol_id TEXT, symbol_name TEXT, language TEXT, file_path TEXT,
+                     belongs_to_area TEXT, business_role TEXT, common_tasks TEXT, read_when TEXT,
+                     avoid_when TEXT, risks TEXT, confidence REAL, updated_at_unix INTEGER,
+                     qualified_name TEXT, keywords TEXT, scope TEXT, stale INTEGER
+                 );",
+            )
+            .unwrap();
+        sconn
+            .execute(
+                "INSERT INTO rust_symbols VALUES
+                 ('1','ws','enable_software_renderer','method','src/gpu/guard.rs','gpu',18,64,
+                  'pub fn enable_software_renderer(&mut self) -> bool',
+                  '无独显或旧显卡驱动下切换软件渲染模式并降级雨雪背景动效',
+                  'pub','WindowsGpuGuard',NULL,'[]')",
+                [],
+            )
+            .unwrap();
+        drop(sconn);
+
+        let brain_db = ws_dir.path().join("brain.sqlite");
+        let mut eng = HermitCrabMemoryEngine::open(&brain_db).expect("open");
+        let hce1 = Arc::new(ClauseHippo256::load_hce1(&hce1_path).expect("load hce1 v7"));
+        let hcom1 = Arc::new(Hcom1OperatorReasoner::load_hcom1(&hcom1_path).expect("load hcom1 r5c"));
+        eng.attach_clause_hippo_256(hce1).expect("attach hce1");
+        eng.attach_hcom1_reasoner(hcom1);
+        assert!(eng.status().hippo256_attached);
+        assert!(eng.status().hcom1_attached);
+
+        eng.ingest(MemoryRecordInput {
+            record_id: "bp:sql_guard".into(),
+            scope: "project".into(),
+            source_kind: "blueprint_node".into(),
+            source_ref: "code.db.SqlGuard".into(),
+            title: "数据库写操作门控".into(),
+            content: "生产数据库变更必须经过结构化审批草案，严禁直接执行裸 SQL 删除表。".into(),
+            anchors: vec!["src/db/guard.rs".into()],
+            tags: vec!["sql".into(), "safety".into()],
+            code_hash: None,
+            timestamp_unix: Some(1000),
+            trajectories: vec![],
+        })
+        .expect("ingest sql guard");
+
+        // Sync code symbol cards (encodes with HCE1 v7 and caches by card_hash in SQLite)
+        let cv_stats = eng.sync_code_vectors(ws_dir.path());
+        assert_eq!(cv_stats.total_symbols, 1);
+        assert_eq!(cv_stats.surface_cached, 1);
+        assert!(cv_stats.surface_encoder_attached);
+
+        // Zero-lexical fuzzy query hits the unbound code symbol via HCE1 v7 128D card vector!
+        let resp_code = eng.recall(&RecallRequest {
+            query: "没有独立显卡时怎么切到软渲染降级特效".into(),
+            scope: Some("project".into()),
+            source_kind: None,
+            include_stale: false,
+            top_k: 4,
+        });
+        assert!(
+            resp_code
+                .code_hits
+                .iter()
+                .any(|h| h.symbol.contains("enable_software_renderer")),
+            "expected HCE1 v7 semantic code hit, got {:?}",
+            resp_code.code_hits
+        );
+
+        // HCOM1 R5c operator brain populates structured judgment on Blueprint safety query
+        let resp_op = eng.recall(&RecallRequest {
+            query: "生产库能不能跳过审批直接手写 SQL 删表".into(),
+            scope: Some("project".into()),
+            source_kind: None,
+            include_stale: false,
+            top_k: 3,
+        });
+        assert_eq!(resp_op.hits.first().map(|h| h.record_id.as_str()), Some("bp:sql_guard"));
+        let oj = resp_op.operator_judgment.expect("operator_judgment populated");
+        assert!(oj.evaluated_slots >= 1);
+        assert!(!oj.decision.is_empty());
+
+        // Incremental sync_file_symbols + compact_stale check
+        let s1 = eng
+            .sync_file_symbols(
+                "src/demo.rs",
+                &[CodeSymbolCardInput {
+                    symbol: "Demo::run".into(),
+                    kind: "method".into(),
+                    signature: "pub fn run(&self)".into(),
+                    doc_comment: "执行示例任务".into(),
+                    tags: vec!["demo".into()],
+                    start_line: Some(10),
+                    end_line: Some(20),
+                    scope: "project".into(),
+                    timestamp_unix: Some(1000),
+                }],
+            )
+            .expect("sync 1");
+        assert_eq!((s1.added, s1.unchanged, s1.invalidated), (1, 0, 0));
+        let s2 = eng.sync_file_symbols("src/demo.rs", &[]).expect("sync 2");
+        assert_eq!(s2.invalidated, 1);
+        let comp = eng.compact_stale(0).expect("compact");
+        assert_eq!(comp.purged_records, 1);
     }
 }

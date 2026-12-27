@@ -433,6 +433,23 @@ impl<'s, 'a> ContextEngine<'s, 'a> {
             turn_user_text
         };
         let turn_user_text = cap_oversized_user_text(state.workspace.root(), task, turn, turn_user_text);
+        #[cfg(feature = "experimental-smart-search")]
+        let turn_user_text = {
+            let rag_root = bp_root.clone().unwrap_or_else(|| state.workspace.root().to_path_buf());
+            if matches!(model_call::session_role(s), model_call::SessionRole::Standard) {
+                match crate::server::builtin_plugins::smart_search::pre_recall_for_turn(
+                    rag_root,
+                    prompt.clone(),
+                )
+                .await
+                {
+                    Some(block) => format!("{turn_user_text}\n\n{block}"),
+                    None => turn_user_text,
+                }
+            } else {
+                turn_user_text
+            }
+        };
     let turn_user_text = match w.context_doc.recall_hint(&prompt) {
         Some(hint) => format!("{turn_user_text}\n\n{hint}"),
         None => turn_user_text,

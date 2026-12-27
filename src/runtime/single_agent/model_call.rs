@@ -328,7 +328,7 @@ pub(super) fn parse_virtual_submission(reply: &ModelReply) -> RunSubmission {
     }
 }
 
-enum SessionRole<'a> {
+pub(super) enum SessionRole<'a> {
     Virtual,
     SlimPlugin(&'a str),
     Observer(String),
@@ -336,7 +336,7 @@ enum SessionRole<'a> {
     Standard,
 }
 
-fn session_role<'a>(s: &'a Session<'_>) -> SessionRole<'a> {
+pub(super) fn session_role<'a>(s: &'a Session<'_>) -> SessionRole<'a> {
     if let Some(plugin_id) = s.plugin.as_deref()
         && s.prompt_profile() == crate::server::plugin_protocol::PromptProfile::Slim
     {
