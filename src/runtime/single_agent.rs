@@ -51,6 +51,10 @@ pub(crate) use tool_executor::library_compile_scope;
 
 /// Production loops have no step cap; tests pass small bounds of their own.
 pub(crate) const NO_ROUND_LIMIT: usize = usize::MAX;
+/// Stop a turn after this many consecutive model-level rejections (e.g.
+/// `REPLY_TRUNCATED`, `EMPTY_RESPONSE`, or malformed `run_js` submissions)
+/// so a degraded upstream response cannot spin indefinitely.
+const MAX_CONSECUTIVE_MODEL_REJECTIONS: usize = 3;
 /// A completed turn is eligible for economic folding only after the provider's
 /// short-lived prompt cache is expected to have expired.
 pub(crate) const IDLE_CACHE_TTL_MS: u64 = 10 * 60 * 1000;
@@ -197,6 +201,8 @@ impl AgentTurnRunner<'_> {
             }
         }
 
+        let mut consecutive_rejections = 0usize;
+
         for step in 1..=max_rounds {
             if s.cancel.is_cancelled() {
                 context.abort_turn(&mut w).await?;
@@ -231,6 +237,7 @@ impl AgentTurnRunner<'_> {
                     assistant_msg,
                     call_id,
                 } => {
+                    consecutive_rejections += 1;
                     model_call::retain_rejected_buffers(w.program.as_mut(), buffers, &mut message);
                     append_event(
                         s,
@@ -243,6 +250,7 @@ impl AgentTurnRunner<'_> {
                             "error": message,
                             "diagnostic": {"error": message},
                             "raw_preview": raw_preview,
+                            "consecutive_rejections": consecutive_rejections,
                         }),
                         false,
                     )
@@ -250,8 +258,14 @@ impl AgentTurnRunner<'_> {
                     w.context_doc
                         .record_rejection(assistant_msg, call_id, code, &message);
                     context.save_window(&mut w).await?;
+                    if consecutive_rejections >= MAX_CONSECUTIVE_MODEL_REJECTIONS {
+                        bail!(
+                            "stopped turn after {consecutive_rejections} consecutive rejected model responses (last: {code}): {message}"
+                        );
+                    }
                 }
                 NextAction::FinalReply(markdown) => {
+                    consecutive_rejections = 0;
                     if context
                         .deliver_before_finish(&mut w, Some(&markdown))
                         .await?
@@ -269,6 +283,7 @@ impl AgentTurnRunner<'_> {
                     assistant_msg,
                     call_id,
                 } => {
+                    consecutive_rejections = 0;
                     let llm_ms = llm_started.elapsed().as_millis() as u64;
                     if runner
                         .execute_js_step(

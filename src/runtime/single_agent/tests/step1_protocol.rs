@@ -919,3 +919,87 @@ async fn step1_loop_guard_infinite_loop_notfound_hint_parse_caret_and_ref_dedup(
         vec!["Ergonomics & infinite-loop guard verified."]
     );
 }
+
+#[tokio::test]
+async fn step1_consecutive_reply_truncated_trips_circuit_breaker_and_valid_step_resets() {
+    let ws = TestWorkspace::new("cac-v2-step1-rejection-breaker");
+    let task_abort = "step1-rej-abort";
+    let task_reset = "step1-rej-reset";
+    init_task_row(ws.path(), task_abort);
+    init_task_row(ws.path(), task_reset);
+
+    let truncated_reply = || {
+        json!({
+            "choices": [{
+                "finish_reason": "length",
+                "message": {
+                    "role": "assistant",
+                    "content": ""
+                }
+            }]
+        })
+    };
+
+    // Case 1: 3 consecutive REPLY_TRUNCATED responses must stop the turn on call 3.
+    let (state_abort, captured_abort, server_abort) = spawn_mock_provider(ws.path(), move |idx, _| {
+        assert!(idx < 3, "circuit breaker must stop after 3 consecutive rejections, got call {idx}");
+        truncated_reply()
+    })
+    .await;
+
+    let err = run_task(
+        state_abort,
+        task_abort.into(),
+        "fake".into(),
+        "Trigger repeated REPLY_TRUNCATED".into(),
+        crate::runtime::single_agent::NO_ROUND_LIMIT,
+        CancellationToken::new(),
+        1,
+        false,
+    )
+    .await
+    .expect_err("3 consecutive REPLY_TRUNCATED responses must fail the turn");
+    server_abort.abort();
+
+    let err_text = format!("{err:#}");
+    assert!(
+        err_text.contains("REPLY_TRUNCATED") && err_text.contains("3 consecutive"),
+        "error must explain circuit breaker reason: {err_text}"
+    );
+    assert_eq!(
+        captured_abort.lock().unwrap().len(),
+        3,
+        "provider must not be called past the rejection threshold"
+    );
+
+    // Case 2: 2 rejections -> valid run_js (resets counter) -> 2 rejections -> clean final reply.
+    let (state_reset, captured_reset, server_reset) = spawn_mock_provider(ws.path(), move |idx, _| {
+        match idx {
+            0 | 1 | 3 | 4 => truncated_reply(),
+            2 => run_js("1 + 1"),
+            5 => completion("Recovered after reset."),
+            other => panic!("unexpected round {other}"),
+        }
+    })
+    .await;
+
+    run_task(
+        state_reset,
+        task_reset.into(),
+        "fake".into(),
+        "Verify valid step resets consecutive rejection count".into(),
+        crate::runtime::single_agent::NO_ROUND_LIMIT,
+        CancellationToken::new(),
+        1,
+        false,
+    )
+    .await
+    .expect("valid step between rejections must reset the counter");
+    server_reset.abort();
+
+    assert_eq!(captured_reset.lock().unwrap().len(), 6);
+    assert_eq!(
+        assistant_messages(ws.path(), task_reset),
+        vec!["Recovered after reset."]
+    );
+}
