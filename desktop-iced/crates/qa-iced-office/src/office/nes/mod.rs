@@ -442,6 +442,19 @@ pub fn view_nes_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messa
         ));
     }
 
+    if !is_guest && snap.loaded {
+        topbar_row = topbar_row.push(pill(
+            if snap.video_recording_active {
+                "停止录屏 ●"
+            } else {
+                "录屏 MP4"
+            },
+            snap.video_recording_active,
+            p,
+            Message::Nes(NesMessage::ToggleVideoRecording),
+        ));
+    }
+
     topbar_row = topbar_row
         .push(pill(
             if snap.muted { "已静音 (M)" } else { "声音开 (M)" },

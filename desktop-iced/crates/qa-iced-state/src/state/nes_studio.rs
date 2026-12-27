@@ -364,6 +364,8 @@ pub enum NesMessage {
     TogglePause,
     Reset { hard: bool },
     ToggleMute,
+    ToggleVideoRecording,
+    VideoRecordingToggled(Result<serde_json::Value, String>),
     ToggleFilter,
     CycleSpeed,
     SaveSlot(usize),

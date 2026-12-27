@@ -228,6 +228,14 @@ pub struct NesSnapshot {
     pub arcade_core_hint: Option<String>,
     #[serde(default = "default_facing_right")]
     pub p1_facing_right: bool,
+    #[serde(default)]
+    pub video_recording_active: bool,
+    #[serde(default)]
+    pub video_recording_secs: f64,
+    #[serde(default)]
+    pub video_recording_file: Option<String>,
+    #[serde(default)]
+    pub video_recording_url: Option<String>,
 }
 
 fn default_facing_right() -> bool {
@@ -264,6 +272,10 @@ impl Default for NesSnapshot {
             arcade_core_available: false,
             arcade_core_hint: None,
             p1_facing_right: true,
+            video_recording_active: false,
+            video_recording_secs: 0.0,
+            video_recording_file: None,
+            video_recording_url: None,
         }
     }
 }

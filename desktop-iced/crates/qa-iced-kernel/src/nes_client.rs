@@ -136,6 +136,14 @@ pub struct NesSnapshot {
     pub arcade_core_hint: Option<String>,
     #[serde(default = "default_facing_right")]
     pub p1_facing_right: bool,
+    #[serde(default)]
+    pub video_recording_active: bool,
+    #[serde(default)]
+    pub video_recording_secs: f64,
+    #[serde(default)]
+    pub video_recording_file: Option<String>,
+    #[serde(default)]
+    pub video_recording_url: Option<String>,
 }
 
 fn default_facing_right() -> bool {
@@ -218,6 +226,17 @@ impl KernelClient {
             bail!("{err}");
         }
         serde_json::from_value(val).context("invalid set_library_dir response")
+    }
+
+    pub fn nes_action_raw(&self, payload: &Value) -> Result<Value> {
+        if let Some(res) = self.bridge.nes_action_direct(payload) {
+            return res;
+        }
+        let val: Value = self.send_json(Method::POST, "/agent/nes/action", payload, false)?;
+        if let Some(err) = val["error"].as_str() {
+            bail!("{err}");
+        }
+        Ok(val)
     }
 
     pub fn nes_action(&self, payload: &Value) -> Result<NesSnapshot> {

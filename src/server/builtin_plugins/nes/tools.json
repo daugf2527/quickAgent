@@ -1,7 +1,16 @@
 [
   {
     "name": "nes__status",
-    "description": "Get the current state of the built-in NES/Famicom console (loaded ROM, running/paused, filter, speed, save slots, connected 1P/2P peers).",
+    "description": "Get the current state of the built-in NES/Famicom/GBA/Arcade console (loaded ROM, running/paused, filter, speed, save slots, connected 1P/2P peers).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "nes__capture",
+    "description": "Capture the current native pre-filter game frame (unaffected by xBRZ 4x or NTSC filters) as a visual artifact for direct inspection.",
     "inputSchema": {
       "type": "object",
       "properties": {},
@@ -31,18 +40,83 @@
   },
   {
     "name": "nes__press",
-    "description": "Press and hold one or more NES controller buttons for Player 1 or Player 2 for N frames (great for AI co-op play).",
+    "description": "Press and hold controller buttons (or a raw 16-bit button mask) for Player 1..4 for N frames.",
     "inputSchema": {
       "type": "object",
       "properties": {
-        "player": { "type": "integer", "enum": [1, 2], "default": 2 },
+        "player": { "type": "integer", "enum": [1, 2, 3, 4], "default": 2 },
         "buttons": {
           "type": "array",
-          "items": { "type": "string", "enum": ["a", "b", "select", "start", "up", "down", "left", "right", "turbo_a", "turbo_b"] }
+          "items": {
+            "type": "string",
+            "enum": ["a", "b", "select", "start", "up", "down", "left", "right", "turbo_a", "turbo_b", "l", "r", "y", "x", "coin"]
+          }
         },
+        "mask": { "type": "integer", "minimum": 0, "maximum": 65535, "description": "Raw 16-bit NesButton bitmask (alternative to buttons)" },
         "frames": { "type": "integer", "minimum": 1, "maximum": 240, "default": 12 }
       },
-      "required": ["buttons"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "nes__read_ram",
+    "description": "Read a strictly read-only slice of emulator work/system RAM (NES WRAM or Arcade System RAM) for training rewards, HP/score checks, or state anchors.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "offset": { "type": "integer", "minimum": 0, "default": 0 },
+        "len": { "type": "integer", "minimum": 1 },
+        "format": { "type": "string", "enum": ["hex", "base64", "bytes"], "default": "hex" }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "nes__step_frames",
+    "description": "Synchronously advance the console by N frames, or pass per-frame masks for fast headless stepping without audio/filter overhead.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "frames": { "type": "integer", "minimum": 1, "maximum": 60000, "default": 10 },
+        "masks": {
+          "type": "array",
+          "description": "Optional per-frame 1P mask (integer) or [p1, p2, p3, p4] mask array for headless stepping"
+        },
+        "include_ram": { "type": "boolean", "default": false },
+        "include_rgba": { "type": "boolean", "default": false }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "nes__record",
+    "description": "Start, stop, or inspect in-process frame-aligned .qarec training trace recording (frame pixels + exact 1P..4P button masks + optional RAM).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "op": { "type": "string", "enum": ["start", "stop", "status"], "default": "status" },
+        "path": { "type": "string", "description": "Output .qarec file path (required when op=start; relative paths resolve against workspace root)" },
+        "width": { "type": "integer", "minimum": 1, "maximum": 1024, "default": 64 },
+        "height": { "type": "integer", "minimum": 1, "maximum": 1024, "default": 60 },
+        "grayscale": { "type": "boolean", "default": true },
+        "include_ram": { "type": "boolean", "default": true }
+      },
+      "required": ["op"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "nes__video_record",
+    "description": "Start, stop, inspect, or list pure-Rust H.264+AAC MP4 gameplay screen recordings (zero external ffmpeg). Finalized recordings are downloadable at /agent/nes/recordings/{file_name}.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "op": { "type": "string", "enum": ["start", "stop", "status", "list"], "default": "status" },
+        "path": { "type": "string", "description": "Optional explicit output .mp4 path (relative paths resolve against workspace root). Omit to save in the console recordings directory for HTTP download." },
+        "scale": { "type": "integer", "minimum": 1, "maximum": 4, "description": "Nearest-neighbor integer upscale factor (default 2 for FC/GBA, 1 for Arcade)" },
+        "include_audio": { "type": "boolean", "default": true }
+      },
+      "required": ["op"],
       "additionalProperties": false
     }
   },

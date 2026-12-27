@@ -649,6 +649,53 @@ impl QuickAgentApp {
             NesMessage::ToggleMute => {
                 self.run_nes_action(json!({ "action": "set_options", "toggle_mute": true }))
             }
+            NesMessage::ToggleVideoRecording => {
+                let Some(client) = self.state.client.clone() else {
+                    return self.notify_toast("本地内核尚未连接完成，请稍候片刻重试", true);
+                };
+                let stopping = self.state.nes_studio.snapshot.video_recording_active;
+                let payload = if stopping {
+                    json!({ "action": "stop_video_recording" })
+                } else {
+                    json!({ "action": "start_video_recording", "include_audio": true })
+                };
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client.nes_action_raw(&payload).map_err(|e| e.to_string())
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()))
+                    },
+                    |res| Message::Nes(NesMessage::VideoRecordingToggled(res)),
+                )
+            }
+            NesMessage::VideoRecordingToggled(res) => {
+                let refresh = self.update_nes(NesMessage::RefreshState);
+                let toast = match res {
+                    Ok(val) => {
+                        let active = val["active"].as_bool().unwrap_or(false);
+                        let fname = val["file_name"].as_str().unwrap_or("recording.mp4");
+                        if active {
+                            self.notify_toast(format!("开始录屏 MP4：{fname}"), false)
+                        } else {
+                            let secs = val["duration_secs"].as_f64().unwrap_or(0.0);
+                            let mb = val["bytes_written"].as_u64().unwrap_or(0) as f64 / (1024.0 * 1024.0);
+                            let url = val["download_url"].as_str().unwrap_or("");
+                            self.notify_toast(
+                                format!("录屏已保存：{fname}（{secs:.1}s, {mb:.2} MB） {url}"),
+                                false,
+                            )
+                        }
+                    }
+                    Err(err) => {
+                        let clean = clean_http_error_message(&err);
+                        self.state.nes_studio.error = Some(clean.clone());
+                        self.notify_toast(clean, true)
+                    }
+                };
+                Task::batch([refresh, toast])
+            }
             NesMessage::ToggleFilter => {
                 let is_guest = self.state.nes_studio.snapshot.netplay.mode == "guest";
                 let is_nes = !self.state.nes_studio.snapshot.loaded

@@ -38,9 +38,15 @@ use crate::netplay::{
     NetplayRoomManager, encode_audio_packet, encode_video_packet,
 };
 use crate::netplay_client::NetplayGuestManager;
+use base64::Engine as _;
 use crate::saves::{
     LibraryConfig, RomSaveStore, default_save_root, load_library_config, save_library_config,
     scan_combined_libraries, scan_rom_directory,
+};
+use crate::training::{FrameRecorder, HeadlessStepResult, RamSnapshot, RecordingStatus};
+use crate::video::{
+    VideoRecorder, VideoRecordingEntry, VideoRecordingStatus, build_default_recording_filename,
+    list_video_recordings, sanitize_recording_name,
 };
 use crate::xbrz;
 
@@ -150,11 +156,19 @@ struct ConsoleInner {
     battery_backed: bool,
     last_saved_sram: Vec<u8>,
     sram_sync_counter: u64,
+    recorder: Option<FrameRecorder>,
+    video_recorder: Option<VideoRecorder>,
     notice: Option<String>,
 }
 
 impl Drop for ConsoleInner {
     fn drop(&mut self) {
+        if let Some(rec) = self.recorder.take() {
+            let _ = rec.finish();
+        }
+        if let Some(vrec) = self.video_recorder.take() {
+            let _ = vrec.finish();
+        }
         self.flush_sram_if_dirty();
     }
 }
@@ -205,6 +219,8 @@ impl ConsoleInner {
             battery_backed: false,
             last_saved_sram: Vec::new(),
             sram_sync_counter: 0,
+            recorder: None,
+            video_recorder: None,
             notice: None,
         }
     }
@@ -255,6 +271,12 @@ impl ConsoleInner {
         self.battery_backed = false;
         self.last_saved_sram.clear();
         self.sram_sync_counter = 0;
+        if let Some(rec) = self.recorder.take() {
+            let _ = rec.finish();
+        }
+        if let Some(vrec) = self.video_recorder.take() {
+            let _ = vrec.finish();
+        }
     }
 
     fn poll_dd2_smart_combo(&mut self, advance: bool) -> Option<(u16, bool)> {
@@ -312,12 +334,65 @@ impl ConsoleInner {
     }
 
     fn step_one_display_frame(&mut self, capture_audio: bool) -> Option<(u32, u32, Vec<u8>, Vec<f32>)> {
+        self.step_one_display_frame_inner(capture_audio, None, true)
+            .map(|(w, h, rgba, aud, _)| (w, h, rgba, aud))
+    }
+
+    fn copy_system_ram(&mut self) -> Result<Vec<u8>> {
+        if !self.loaded {
+            bail!("尚未插入卡带");
+        }
+        match self.system {
+            ConsoleSystem::Nes => Ok(self.deck.wram().to_vec()),
+            ConsoleSystem::Arcade => {
+                let arc = self
+                    .arcade
+                    .as_mut()
+                    .ok_or_else(|| anyhow!("街机核心未就绪"))?;
+                Ok(arc.system_ram_readonly().to_vec())
+            }
+            ConsoleSystem::Gba => bail!("GBA 核心暂未暴露只读 RAM 接口"),
+        }
+    }
+
+    fn step_one_display_frame_inner(
+        &mut self,
+        capture_audio: bool,
+        mask_override: Option<[u16; 4]>,
+        return_frame: bool,
+    ) -> Option<(u32, u32, Vec<u8>, Vec<f32>, [u16; 4])> {
         if !self.loaded || self.paused {
             return None;
         }
-        match self.system {
+        let capture_video = mask_override.is_none() && self.video_recorder.is_some();
+        let capture_audio = capture_audio || capture_video;
+        let need_pixels = return_frame || self.recorder.is_some() || capture_video;
+        let out = match self.system {
             ConsoleSystem::Nes => {
-                self.sync_joypads();
+                let used_masks = if let Some(ov) = mask_override {
+                    apply_mask_to_pad(self.deck.joypad_mut(Player::One), ov[0]);
+                    apply_mask_to_pad(self.deck.joypad_mut(Player::Two), ov[1]);
+                    ov
+                } else {
+                    let mut m1 = self.effective_pad_mask(1);
+                    if let Some((sm_mask, allow_dpad)) = self.poll_dd2_smart_combo(false) {
+                        if allow_dpad {
+                            let dpad_bits = NesButton::Up.mask()
+                                | NesButton::Down.mask()
+                                | NesButton::Left.mask()
+                                | NesButton::Right.mask();
+                            m1 = sm_mask | (m1 & dpad_bits);
+                        } else {
+                            m1 = sm_mask;
+                        }
+                    }
+                    let m2 = self.effective_pad_mask(2);
+                    let m3 = self.effective_pad_mask(3);
+                    let m4 = self.effective_pad_mask(4);
+                    apply_mask_to_pad(self.deck.joypad_mut(Player::One), m1);
+                    apply_mask_to_pad(self.deck.joypad_mut(Player::Two), m2);
+                    [m1, m2, m3, m4]
+                };
                 let mut guard = 0u32;
                 loop {
                     match self.deck.clock_frame() {
@@ -335,82 +410,109 @@ impl ConsoleInner {
                         }
                     }
                 }
-                for tp in &mut self.timed_presses {
-                    tp.frames_left = tp.frames_left.saturating_sub(1);
+                if mask_override.is_none() {
+                    for tp in &mut self.timed_presses {
+                        tp.frames_left = tp.frames_left.saturating_sub(1);
+                    }
+                    self.timed_presses.retain(|tp| tp.frames_left > 0);
+                    for q in &mut self.macro_queues {
+                        let _ = q.pop_front();
+                    }
+                    let _ = self.poll_dd2_smart_combo(true);
                 }
-                self.timed_presses.retain(|tp| tp.frames_left > 0);
-                for q in &mut self.macro_queues {
-                    let _ = q.pop_front();
-                }
-                let _ = self.poll_dd2_smart_combo(true);
 
                 let captured_audio = if capture_audio {
                     self.deck.audio_samples().to_vec()
                 } else {
                     Vec::new()
                 };
-                if let Some(ref audio) = self.audio {
+                if mask_override.is_none()
+                    && let Some(ref audio) = self.audio
+                {
                     audio.push_samples(self.deck.audio_samples());
                 }
                 self.deck.clear_audio_samples();
                 self.frame_count = self.frame_count.wrapping_add(1);
-                self.sram_sync_counter = self.sram_sync_counter.wrapping_add(1);
-                if self.battery_backed && self.sram_sync_counter % 60 == 0 {
-                    self.flush_sram_if_dirty();
+                if mask_override.is_none() {
+                    self.sram_sync_counter = self.sram_sync_counter.wrapping_add(1);
+                    if self.battery_backed && self.sram_sync_counter % 60 == 0 {
+                        self.flush_sram_if_dirty();
+                    }
                 }
-                Some((
-                    NES_WIDTH,
-                    NES_HEIGHT,
-                    self.deck.frame_buffer().to_vec(),
-                    captured_audio,
-                ))
+                let rgba = if need_pixels {
+                    self.deck.frame_buffer().to_vec()
+                } else {
+                    Vec::new()
+                };
+                (NES_WIDTH, NES_HEIGHT, rgba, captured_audio, used_masks)
             }
             ConsoleSystem::Gba => {
-                let m1 = self.effective_pad_mask(1);
+                let used_masks = mask_override.unwrap_or_else(|| {
+                    [
+                        self.effective_pad_mask(1),
+                        self.effective_pad_mask(2),
+                        self.effective_pad_mask(3),
+                        self.effective_pad_mask(4),
+                    ]
+                });
                 let gba = self.gba.as_mut()?;
-                match gba.step_frame(m1) {
+                match gba.step_frame(used_masks[0]) {
                     Ok((rgba, samples)) => {
-                        let out = rgba.to_vec();
+                        let out = if need_pixels {
+                            rgba.to_vec()
+                        } else {
+                            Vec::new()
+                        };
                         let captured_audio = if capture_audio {
                             samples.to_vec()
                         } else {
                             Vec::new()
                         };
-                        if let Some(ref audio) = self.audio {
-                            audio.push_samples(samples);
+                        if mask_override.is_none() {
+                            if let Some(ref audio) = self.audio {
+                                audio.push_samples(samples);
+                            }
+                            for tp in &mut self.timed_presses {
+                                tp.frames_left = tp.frames_left.saturating_sub(1);
+                            }
+                            self.timed_presses.retain(|tp| tp.frames_left > 0);
                         }
-                        for tp in &mut self.timed_presses {
-                            tp.frames_left = tp.frames_left.saturating_sub(1);
-                        }
-                        self.timed_presses.retain(|tp| tp.frames_left > 0);
                         self.frame_count = self.frame_count.wrapping_add(1);
-                        Some((GBA_WIDTH, GBA_HEIGHT, out, captured_audio))
+                        (GBA_WIDTH, GBA_HEIGHT, out, captured_audio, used_masks)
                     }
                     Err(err) => {
                         self.paused = true;
                         self.notice = Some(format!("GBA 模拟运行暂停：{err}"));
-                        None
+                        return None;
                     }
                 }
             }
             ConsoleSystem::Arcade => {
-                let masks = [
-                    self.effective_pad_mask(1),
-                    self.effective_pad_mask(2),
-                    self.effective_pad_mask(3),
-                    self.effective_pad_mask(4),
-                ];
+                let used_masks = mask_override.unwrap_or_else(|| {
+                    [
+                        self.effective_pad_mask(1),
+                        self.effective_pad_mask(2),
+                        self.effective_pad_mask(3),
+                        self.effective_pad_mask(4),
+                    ]
+                });
                 let rom_name = self.rom_name.clone();
                 let arcade = self.arcade.as_mut()?;
-                match arcade.step_frame(masks) {
+                match arcade.step_frame(used_masks) {
                     Ok((w, h, rgba, samples)) => {
-                        let out = rgba.to_vec();
+                        let out = if need_pixels {
+                            rgba.to_vec()
+                        } else {
+                            Vec::new()
+                        };
                         let captured_audio = if capture_audio {
                             samples.to_vec()
                         } else {
                             Vec::new()
                         };
-                        if let Some(ref audio) = self.audio {
+                        if mask_override.is_none()
+                            && let Some(ref audio) = self.audio
+                        {
                             audio.push_samples(samples);
                         }
                         let ram_facing =
@@ -418,24 +520,62 @@ impl ConsoleInner {
                         if let Some(facing) = ram_facing {
                             self.seat_facing_right[0] = facing;
                         }
-                        for tp in &mut self.timed_presses {
-                            tp.frames_left = tp.frames_left.saturating_sub(1);
-                        }
-                        self.timed_presses.retain(|tp| tp.frames_left > 0);
-                        for q in &mut self.macro_queues {
-                            let _ = q.pop_front();
+                        if mask_override.is_none() {
+                            for tp in &mut self.timed_presses {
+                                tp.frames_left = tp.frames_left.saturating_sub(1);
+                            }
+                            self.timed_presses.retain(|tp| tp.frames_left > 0);
+                            for q in &mut self.macro_queues {
+                                let _ = q.pop_front();
+                            }
                         }
                         self.frame_count = self.frame_count.wrapping_add(1);
-                        Some((w, h, out, captured_audio))
+                        (w, h, out, captured_audio, used_masks)
                     }
                     Err(err) => {
                         self.paused = true;
                         self.notice = Some(format!("街机模拟运行暂停：{err}"));
-                        None
+                        return None;
                     }
                 }
             }
+        };
+
+        let (w, h, rgba, captured_audio, used_masks) = out;
+        if self.recorder.is_some() {
+            let need_ram = self
+                .recorder
+                .as_ref()
+                .is_some_and(|rec| rec.status().ram_len > 0);
+            let ram_buf = if need_ram {
+                match self.system {
+                    ConsoleSystem::Nes => self.deck.wram().to_vec(),
+                    ConsoleSystem::Arcade => self
+                        .arcade
+                        .as_mut()
+                        .map(|a| a.system_ram_readonly().to_vec())
+                        .unwrap_or_default(),
+                    ConsoleSystem::Gba => Vec::new(),
+                }
+            } else {
+                Vec::new()
+            };
+            let rec_res = if let Some(ref mut rec) = self.recorder {
+                rec.record_frame(self.frame_count, used_masks, w, h, &rgba, &ram_buf)
+            } else {
+                Ok(())
+            };
+            if let Err(err) = rec_res {
+                let _ = self.recorder.take();
+                self.notice = Some(format!("录制已停止（写入失败）：{err}"));
+            }
         }
+        if capture_video
+            && let Some(ref vrec) = self.video_recorder
+        {
+            vrec.push_frame(w, h, &rgba, &captured_audio);
+        }
+        Some((w, h, rgba, captured_audio, used_masks))
     }
 
     fn snapshot(&self) -> NesSnapshot {
@@ -494,6 +634,20 @@ impl ConsoleInner {
                 Some(missing_fbneo_core_guide())
             },
             p1_facing_right: self.seat_facing_right[0],
+            video_recording_active: self.video_recorder.is_some(),
+            video_recording_secs: self
+                .video_recorder
+                .as_ref()
+                .map(|r| r.status().duration_secs)
+                .unwrap_or(0.0),
+            video_recording_file: self
+                .video_recorder
+                .as_ref()
+                .and_then(|r| r.status().file_name),
+            video_recording_url: self
+                .video_recorder
+                .as_ref()
+                .and_then(|r| r.status().download_url),
         }
     }
 }
@@ -1077,6 +1231,344 @@ impl NesConsole {
             .map(|g| (g.0, g.1, g.2.clone()))
             .unwrap_or_else(|_| (NES_WIDTH, NES_HEIGHT, Arc::new(vec![0u8; NES_RGBA_LEN])));
         Some((seq, w, h, data))
+    }
+
+    /// Return the latest native pre-filter RGBA frame (unaffected by xBRZ 4x / NTSC filters).
+    pub fn latest_raw_frame_rgba(&self) -> (u64, u32, u32, Arc<Vec<u8>>) {
+        let seq = self.frame_seq.load(Ordering::Acquire);
+        let (w, h, data) = self
+            .latest_raw_frame
+            .read()
+            .map(|g| (g.0, g.1, g.2.clone()))
+            .unwrap_or_else(|_| (NES_WIDTH, NES_HEIGHT, Arc::new(vec![0u8; NES_RGBA_LEN])));
+        (seq, w, h, data)
+    }
+
+    /// Read a strictly read-only slice of emulator work/system RAM (NES WRAM or Arcade System RAM).
+    pub fn read_ram(&self, offset: usize, len: Option<usize>) -> Result<RamSnapshot> {
+        let mut g = self.inner.lock().expect("nes lock");
+        let system = g.system.as_str().to_owned();
+        let full = g.copy_system_ram()?;
+        let total_len = full.len();
+        if offset > total_len {
+            bail!("RAM 偏移量越界：offset={offset}, total_len={total_len}");
+        }
+        let take = len.unwrap_or(total_len.saturating_sub(offset)).min(total_len - offset);
+        let data = full[offset..offset + take].to_vec();
+        Ok(RamSnapshot {
+            system,
+            offset,
+            total_len,
+            data,
+        })
+    }
+
+    /// Serialize the current emulator state into an in-memory checkpoint buffer (zero disk I/O).
+    pub fn save_state_bytes(&self) -> Result<Vec<u8>> {
+        let mut g = self.inner.lock().expect("nes lock");
+        if !g.loaded {
+            bail!("尚未插入卡带，无法创建内存快照");
+        }
+        match g.system {
+            ConsoleSystem::Nes => {
+                let mut buf = Vec::new();
+                g.deck
+                    .save_state(&mut buf)
+                    .map_err(|e| anyhow!("内存快照保存失败：{e}"))?;
+                Ok(buf)
+            }
+            ConsoleSystem::Gba => {
+                let gba = g
+                    .gba
+                    .as_ref()
+                    .ok_or_else(|| anyhow!("GBA 核心未就绪"))?;
+                gba.save_state()
+            }
+            ConsoleSystem::Arcade => {
+                let arc = g
+                    .arcade
+                    .as_mut()
+                    .ok_or_else(|| anyhow!("街机核心未就绪"))?;
+                arc.save_state()
+            }
+        }
+    }
+
+    /// Restore the emulator state from an in-memory checkpoint buffer (zero disk I/O).
+    pub fn load_state_bytes(&self, data: &[u8]) -> Result<NesSnapshot> {
+        if data.is_empty() {
+            bail!("内存快照为空");
+        }
+        let (filter, w, h, fb) = {
+            let mut g = self.inner.lock().expect("nes lock");
+            if !g.loaded {
+                bail!("尚未插入卡带，无法恢复内存快照");
+            }
+            let (w, h, fb) = match g.system {
+                ConsoleSystem::Nes => {
+                    if let Err(primary_err) = g.deck.load_state(&mut Cursor::new(data)) {
+                        g.deck
+                            .deserialize_state(data)
+                            .map_err(|_| anyhow!("内存快照恢复失败：{primary_err}"))?;
+                    }
+                    (NES_WIDTH, NES_HEIGHT, g.deck.frame_buffer().to_vec())
+                }
+                ConsoleSystem::Gba => {
+                    let gba = g
+                        .gba
+                        .as_mut()
+                        .ok_or_else(|| anyhow!("GBA 核心未就绪"))?;
+                    let fb = gba.load_state(data)?;
+                    (GBA_WIDTH, GBA_HEIGHT, fb)
+                }
+                ConsoleSystem::Arcade => {
+                    let arc = g
+                        .arcade
+                        .as_mut()
+                        .ok_or_else(|| anyhow!("街机核心未就绪"))?;
+                    arc.load_state(data)?
+                }
+            };
+            (g.filter, w, h, fb)
+        };
+        let expected = (w as usize) * (h as usize) * 4;
+        if fb.len() >= expected {
+            self.publish_filtered_frame(filter, w, h, fb);
+        }
+        Ok(self.snapshot())
+    }
+
+    /// High-speed synchronous headless stepping with optional per-frame `[p1, p2, p3, p4]` masks.
+    ///
+    /// Skips display filter rendering, xBRZ upscaling, audio capture, and netplay/WS broadcasts.
+    pub fn step_headless(
+        &self,
+        masks_per_frame: &[[u16; 4]],
+        include_ram: bool,
+        include_rgba: bool,
+    ) -> Result<HeadlessStepResult> {
+        let mut g = self.inner.lock().expect("nes lock");
+        if !g.loaded {
+            bail!("尚未插入卡带");
+        }
+        let was_paused = g.paused;
+        g.paused = false;
+
+        let total_steps = masks_per_frame.len().clamp(1, 60_000);
+        if masks_per_frame.len() > 60_000 {
+            g.paused = was_paused;
+            bail!("单次无头步进帧数超过上限 60000（收到 {}）", masks_per_frame.len());
+        }
+
+        let (mut last_w, mut last_h) = g.system.dimensions(g.arcade.as_ref());
+        let mut last_rgba = Vec::new();
+        let mut last_masks = [0u16; 4];
+
+        for i in 0..total_steps {
+            let ov = if masks_per_frame.is_empty() {
+                None
+            } else {
+                Some(masks_per_frame[i])
+            };
+            let is_last = i + 1 == total_steps;
+            let want_pixels = is_last && include_rgba;
+            if let Some((w, h, rgba, _aud, used)) =
+                g.step_one_display_frame_inner(false, ov, want_pixels)
+            {
+                last_w = w;
+                last_h = h;
+                last_masks = used;
+                if want_pixels {
+                    last_rgba = rgba;
+                }
+            } else {
+                break;
+            }
+        }
+
+        let paused_after = g.paused;
+        g.paused = was_paused || (paused_after && g.notice.is_some());
+        let ram = if include_ram {
+            match g.system {
+                ConsoleSystem::Nes => g.deck.wram().to_vec(),
+                ConsoleSystem::Arcade => g
+                    .arcade
+                    .as_mut()
+                    .map(|a| a.system_ram_readonly().to_vec())
+                    .unwrap_or_default(),
+                ConsoleSystem::Gba => Vec::new(),
+            }
+        } else {
+            Vec::new()
+        };
+        Ok(HeadlessStepResult {
+            system: g.system.as_str().to_owned(),
+            frame_count: g.frame_count,
+            width: last_w,
+            height: last_h,
+            p1_mask: last_masks[0],
+            p2_mask: last_masks[1],
+            p3_mask: last_masks[2],
+            p4_mask: last_masks[3],
+            paused: g.paused,
+            notice: g.notice.clone(),
+            rgba: last_rgba,
+            ram,
+        })
+    }
+
+    /// Start in-process frame-aligned `.qarec` recording inside `step_one_display_frame`.
+    pub fn start_recording(
+        &self,
+        path: &Path,
+        dst_w: u32,
+        dst_h: u32,
+        grayscale: bool,
+        include_ram: bool,
+    ) -> Result<RecordingStatus> {
+        let mut g = self.inner.lock().expect("nes lock");
+        if !g.loaded {
+            bail!("尚未插入卡带，无法开始录制");
+        }
+        if let Some(old) = g.recorder.take() {
+            let _ = old.finish();
+        }
+        let (base_w, base_h) = g.system.dimensions(g.arcade.as_ref());
+        let width = if dst_w == 0 { base_w } else { dst_w };
+        let height = if dst_h == 0 { base_h } else { dst_h };
+        let ram_len = if include_ram {
+            match g.system {
+                ConsoleSystem::Nes => g.deck.wram().len(),
+                ConsoleSystem::Arcade => g
+                    .arcade
+                    .as_mut()
+                    .map(|a| a.system_ram_readonly().len())
+                    .unwrap_or(0),
+                ConsoleSystem::Gba => 0,
+            }
+        } else {
+            0
+        };
+        let sys = g.system.as_str().to_owned();
+        let rom_name = g.rom_name.clone();
+        let rec = FrameRecorder::create(path, &sys, &rom_name, width, height, grayscale, ram_len)?;
+        let st = rec.status();
+        g.recorder = Some(rec);
+        g.notice = Some(format!("开始录制训练样本：{width}x{height}"));
+        Ok(st)
+    }
+
+    /// Stop and flush the active `.qarec` recording, returning final counts.
+    pub fn stop_recording(&self) -> Result<RecordingStatus> {
+        let mut g = self.inner.lock().expect("nes lock");
+        let Some(rec) = g.recorder.take() else {
+            return Ok(RecordingStatus::default());
+        };
+        let st = rec.finish()?;
+        g.notice = Some(format!("录制已结束：{} 帧", st.frames_recorded));
+        Ok(st)
+    }
+
+    /// Inspect current `.qarec` recording status without interrupting emulation.
+    pub fn recording_status(&self) -> RecordingStatus {
+        let g = self.inner.lock().expect("nes lock");
+        g.recorder
+            .as_ref()
+            .map(FrameRecorder::status)
+            .unwrap_or_default()
+    }
+
+    /// Directory where finalized MP4 gameplay recordings are stored.
+    pub fn recordings_dir(&self) -> PathBuf {
+        let root = {
+            let g = self.inner.lock().expect("nes lock");
+            g.save_root.clone()
+        }
+        .or_else(default_save_root)
+        .unwrap_or_else(std::env::temp_dir);
+        root.join("recordings")
+    }
+
+    /// Start pure-Rust H.264 + AAC-LC MP4 screen recording (`video.rs`, zero external `ffmpeg`).
+    pub fn start_video_recording(
+        &self,
+        explicit_path: Option<&Path>,
+        scale: Option<u32>,
+        include_audio: bool,
+    ) -> Result<VideoRecordingStatus> {
+        let default_dir = self.recordings_dir();
+        let mut g = self.inner.lock().expect("nes lock");
+        if !g.loaded {
+            bail!("尚未插入卡带，无法开始录屏");
+        }
+        if let Some(old) = g.video_recorder.take() {
+            let _ = old.finish();
+        }
+        let (src_w, src_h) = g.system.dimensions(g.arcade.as_ref());
+        let sys = g.system.as_str().to_owned();
+        let rom_name = g.rom_name.clone();
+        let fps = 60.0;
+        let final_path = match explicit_path {
+            Some(p) => p.to_path_buf(),
+            None => default_dir.join(build_default_recording_filename(&sys, &rom_name)),
+        };
+        let vrec = VideoRecorder::start(
+            final_path,
+            &sys,
+            &rom_name,
+            src_w,
+            src_h,
+            scale,
+            fps,
+            include_audio,
+        )?;
+        let st = vrec.status();
+        let fname = st.file_name.clone().unwrap_or_default();
+        g.video_recorder = Some(vrec);
+        g.notice = Some(format!("开始录屏 MP4：{fname}"));
+        Ok(st)
+    }
+
+    /// Stop, flush, and finalize the active MP4 recording.
+    pub fn stop_video_recording(&self) -> Result<VideoRecordingStatus> {
+        let vrec = {
+            let mut g = self.inner.lock().expect("nes lock");
+            g.video_recorder.take()
+        };
+        let Some(vrec) = vrec else {
+            return Ok(VideoRecordingStatus::default());
+        };
+        let st = vrec.finish()?;
+        let mut g = self.inner.lock().expect("nes lock");
+        let fname = st.file_name.clone().unwrap_or_else(|| "recording.mp4".into());
+        g.notice = Some(format!(
+            "录屏已保存：{}（{:.1} 秒，{:.2} MB）",
+            fname,
+            st.duration_secs,
+            st.bytes_written as f64 / (1024.0 * 1024.0)
+        ));
+        Ok(st)
+    }
+
+    /// Inspect active MP4 video recording status without interrupting emulation.
+    pub fn video_recording_status(&self) -> VideoRecordingStatus {
+        let g = self.inner.lock().expect("nes lock");
+        g.video_recorder
+            .as_ref()
+            .map(VideoRecorder::status)
+            .unwrap_or_default()
+    }
+
+    /// List finalized `.mp4` recordings in `recordings_dir()`, newest first.
+    pub fn list_video_recordings(&self) -> Vec<VideoRecordingEntry> {
+        list_video_recordings(&self.recordings_dir())
+    }
+
+    /// Safely resolve a download filename strictly inside `recordings_dir()`.
+    pub fn resolve_video_recording_path(&self, raw_name: &str) -> Option<PathBuf> {
+        let safe = sanitize_recording_name(raw_name)?;
+        let path = self.recordings_dir().join(safe);
+        path.is_file().then_some(path)
     }
 
     pub fn render_frame_png(&self) -> Result<Vec<u8>> {
@@ -1856,6 +2348,111 @@ impl NesConsole {
                 let frames = args["frames"].as_u64().unwrap_or(10) as u32;
                 Ok(serde_json::to_value(self.step_frames_sync(frames)?)?)
             }
+            "read_ram" => {
+                let offset = args["offset"].as_u64().unwrap_or(0) as usize;
+                let len = args["len"].as_u64().map(|n| n as usize);
+                let format = args["format"].as_str().unwrap_or("hex");
+                let snap = self.read_ram(offset, len)?;
+                let mut out = json!({
+                    "system": snap.system,
+                    "offset": snap.offset,
+                    "total_len": snap.total_len,
+                    "len": snap.data.len(),
+                });
+                match format {
+                    "base64" => {
+                        out["data_b64"] =
+                            json!(base64::engine::general_purpose::STANDARD.encode(&snap.data));
+                    }
+                    "bytes" => {
+                        out["bytes"] = json!(snap.data);
+                    }
+                    _ => {
+                        let mut hex = String::with_capacity(snap.data.len() * 2);
+                        for b in &snap.data {
+                            use std::fmt::Write as _;
+                            let _ = write!(&mut hex, "{b:02x}");
+                        }
+                        out["data_hex"] = json!(hex);
+                    }
+                }
+                Ok(out)
+            }
+            "step_headless" => {
+                let include_ram = args["include_ram"].as_bool().unwrap_or(false);
+                let include_rgba = args["include_rgba"].as_bool().unwrap_or(false);
+                let masks: Vec<[u16; 4]> = if let Some(arr) = args["masks"].as_array() {
+                    arr.iter()
+                        .map(|item| {
+                            if let Some(m) = item.as_u64() {
+                                [m as u16, 0, 0, 0]
+                            } else if let Some(row) = item.as_array() {
+                                [
+                                    row.first().and_then(Value::as_u64).unwrap_or(0) as u16,
+                                    row.get(1).and_then(Value::as_u64).unwrap_or(0) as u16,
+                                    row.get(2).and_then(Value::as_u64).unwrap_or(0) as u16,
+                                    row.get(3).and_then(Value::as_u64).unwrap_or(0) as u16,
+                                ]
+                            } else {
+                                [0, 0, 0, 0]
+                            }
+                        })
+                        .collect()
+                } else {
+                    let frames = args["frames"].as_u64().unwrap_or(1).clamp(1, 60_000) as usize;
+                    vec![[0, 0, 0, 0]; frames]
+                };
+                let res = self.step_headless(&masks, include_ram, include_rgba)?;
+                let mut out = json!({
+                    "system": res.system,
+                    "frame_count": res.frame_count,
+                    "width": res.width,
+                    "height": res.height,
+                    "p1_mask": res.p1_mask,
+                    "p2_mask": res.p2_mask,
+                    "p3_mask": res.p3_mask,
+                    "p4_mask": res.p4_mask,
+                    "paused": res.paused,
+                    "notice": res.notice,
+                });
+                if include_ram {
+                    out["ram_len"] = json!(res.ram.len());
+                    out["ram_b64"] =
+                        json!(base64::engine::general_purpose::STANDARD.encode(&res.ram));
+                }
+                if include_rgba {
+                    out["rgba_len"] = json!(res.rgba.len());
+                    out["rgba_b64"] =
+                        json!(base64::engine::general_purpose::STANDARD.encode(&res.rgba));
+                }
+                Ok(out)
+            }
+            "start_recording" => {
+                let raw = args["path"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("missing `path` for start_recording"))?;
+                let width = args["width"].as_u64().unwrap_or(64) as u32;
+                let height = args["height"].as_u64().unwrap_or(60) as u32;
+                let grayscale = args["grayscale"].as_bool().unwrap_or(true);
+                let include_ram = args["include_ram"].as_bool().unwrap_or(true);
+                let st = self.start_recording(Path::new(raw), width, height, grayscale, include_ram)?;
+                Ok(serde_json::to_value(st)?)
+            }
+            "stop_recording" => Ok(serde_json::to_value(self.stop_recording()?)?),
+            "recording_status" => Ok(serde_json::to_value(self.recording_status())?),
+            "start_video_recording" => {
+                let path = args["path"].as_str().map(Path::new);
+                let scale = args["scale"].as_u64().map(|v| v as u32);
+                let include_audio = args["include_audio"].as_bool().unwrap_or(true);
+                let st = self.start_video_recording(path, scale, include_audio)?;
+                Ok(serde_json::to_value(st)?)
+            }
+            "stop_video_recording" => {
+                let st = self.stop_video_recording()?;
+                Ok(serde_json::to_value(st)?)
+            }
+            "video_recording_status" => Ok(serde_json::to_value(self.video_recording_status())?),
+            "list_video_recordings" => Ok(serde_json::to_value(self.list_video_recordings())?),
             "netplay_start" => {
                 self.netplay_guest.leave();
                 let port = args["port"].as_u64().unwrap_or(0).min(u16::MAX as u64) as u16;

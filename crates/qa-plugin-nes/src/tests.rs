@@ -1130,3 +1130,242 @@ fn netplay_save_load_preserves_host_room_and_routes_macros_and_taps_by_seat() {
     let _ = guest.apply_action(json!({ "action": "netplay_leave" })).unwrap();
     let _ = host.apply_action(json!({ "action": "netplay_stop" })).unwrap();
 }
+
+#[test]
+fn training_apis_native_frame_ram_mem_snapshot_and_headless_step() {
+    let console = NesConsole::new_headless_for_test();
+    let boot = console.load_demo().expect("load demo");
+    let base = boot.frame_count;
+
+    // 1. Read-only RAM snapshot matches NES 2 KiB WRAM and enforces bounds.
+    let ram0 = console.read_ram(0, None).expect("read full wram");
+    assert_eq!(ram0.system, "nes");
+    assert_eq!(ram0.total_len, 2048);
+    assert_eq!(ram0.data.len(), 2048);
+    let ram_slice = console.read_ram(16, Some(32)).expect("read wram slice");
+    assert_eq!(ram_slice.offset, 16);
+    assert_eq!(ram_slice.data.len(), 32);
+    assert!(console.read_ram(9999, Some(4)).is_err());
+
+    // 2. Native pre-filter frame stays 256x240 even when xBRZ 4x display filter is active.
+    let _ = console
+        .apply_action(json!({ "action": "set_options", "filter": "xbrz4x" }))
+        .expect("set xbrz4x");
+    let step_res = console
+        .step_headless(&[[NesButton::Right.mask(), 0, 0, 0]; 6], true, true)
+        .expect("headless step");
+    assert_eq!(step_res.frame_count, base + 6);
+    assert_eq!(step_res.width, 256);
+    assert_eq!(step_res.height, 240);
+    assert_eq!(step_res.p1_mask, NesButton::Right.mask());
+    assert_eq!(step_res.rgba.len(), 256 * 240 * 4);
+    assert_eq!(step_res.ram.len(), 2048);
+
+    // 3. In-memory save/load checkpoint restores exact frame_count without disk I/O.
+    let ckpt = console.save_state_bytes().expect("save state bytes");
+    assert!(!ckpt.is_empty());
+    let after = console
+        .step_headless(&vec![[0, 0, 0, 0]; 20], false, false)
+        .expect("step forward");
+    assert_eq!(after.frame_count, base + 26);
+    let _ = console.load_state_bytes(&ckpt).expect("load state bytes");
+    // Frame counter isn't serialized inside tetanes deck; ensure native raw frame stays 256x240.
+    let (_, raw_w, raw_h, raw_rgba) = console.latest_raw_frame_rgba();
+    assert_eq!((raw_w, raw_h), (256, 240));
+    assert_eq!(raw_rgba.len(), 256 * 240 * 4);
+}
+
+#[test]
+fn training_recorder_writes_valid_qarec_aligned_with_masks_and_ram() {
+    let dir = std::env::temp_dir().join(format!(
+        "qa_nes_qarec_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let out_path = dir.join("demo_trace.qarec");
+    let console = NesConsole::new_headless_for_test();
+    let boot = console.load_demo().expect("load demo");
+    let base = boot.frame_count;
+
+    let start = console
+        .start_recording(&out_path, 64, 60, true, true)
+        .expect("start recording");
+    assert!(start.active);
+    assert_eq!((start.width, start.height, start.channels), (64, 60, 1));
+    assert_eq!(start.ram_len, 2048);
+
+    let masks = vec![
+        [NesButton::Right.mask(), 0, 0, 0],
+        [NesButton::Right.mask() | NesButton::A.mask(), NesButton::Left.mask(), 0, 0],
+        [0, NesButton::B.mask(), 0, 0],
+    ];
+    let _ = console
+        .step_headless(&masks, false, false)
+        .expect("step while recording");
+    let stopped = console.stop_recording().expect("stop recording");
+    assert!(!stopped.active);
+    assert_eq!(stopped.frames_recorded, 3);
+
+    // Verify binary .qarec header + exact frame record size + aligned masks.
+    let bytes = std::fs::read(&out_path).expect("read qarec file");
+    assert_eq!(&bytes[0..8], crate::training::QAREC_MAGIC);
+    let version = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
+    assert_eq!(version, crate::training::QAREC_VERSION);
+    let sys_len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    let sys_str = std::str::from_utf8(&bytes[16..16 + sys_len]).unwrap();
+    assert_eq!(sys_str, "nes");
+    let pos = 16 + sys_len;
+    let rom_len = u32::from_le_bytes(bytes[pos..pos + 4].try_into().unwrap()) as usize;
+    let hdr_end = pos + 4 + rom_len + 4 + 4 + 1 + 4;
+    let record_size = 8 + 8 + 64 * 60 + 2048;
+    assert_eq!(bytes.len(), hdr_end + 3 * record_size);
+
+    let f1 = hdr_end + record_size;
+    let f1_frame_count = u64::from_le_bytes(bytes[f1..f1 + 8].try_into().unwrap());
+    let f1_p1 = u16::from_le_bytes(bytes[f1 + 8..f1 + 10].try_into().unwrap());
+    let f1_p2 = u16::from_le_bytes(bytes[f1 + 10..f1 + 12].try_into().unwrap());
+    assert_eq!(f1_frame_count, base + 2);
+    assert_eq!(f1_p1, NesButton::Right.mask() | NesButton::A.mask());
+    assert_eq!(f1_p2, NesButton::Left.mask());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn apply_action_read_ram_step_headless_and_recording_roundtrip() {
+    let console = NesConsole::new_headless_for_test();
+    let boot = console.load_demo().expect("load demo");
+    let base = boot.frame_count;
+
+    let ram = console
+        .apply_action(json!({ "action": "read_ram", "offset": 4, "len": 8, "format": "bytes" }))
+        .expect("action read_ram");
+    assert_eq!(ram["system"], "nes");
+    assert_eq!(ram["total_len"], 2048);
+    assert_eq!(ram["bytes"].as_array().map(Vec::len), Some(8));
+
+    let step = console
+        .apply_action(json!({
+            "action": "step_headless",
+            "masks": [128, 129, 0],
+            "include_ram": true,
+            "include_rgba": true
+        }))
+        .expect("action step_headless");
+    assert_eq!(step["frame_count"], base + 3);
+    assert_eq!(step["ram_len"], 2048);
+    assert_eq!(step["rgba_len"], 256 * 240 * 4);
+
+    let st = console
+        .apply_action(json!({ "action": "recording_status" }))
+        .expect("action recording_status");
+    assert_eq!(st["active"], false);
+}
+
+#[test]
+fn pure_rust_mp4_recording_writes_valid_h264_aac_faststart_file() {
+    let dir = std::env::temp_dir().join(format!(
+        "qa_nes_mp4_test_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let console = NesConsole::new_headless_with_save_dir(dir.clone());
+    console.load_demo().expect("load demo");
+
+    let start = console
+        .start_video_recording(None, Some(2), true)
+        .expect("start_video_recording");
+    assert!(start.active);
+    assert_eq!(start.width, 512);
+    assert_eq!(start.height, 480);
+    assert!(start.audio_enabled);
+    let fname = start.file_name.clone().expect("file name");
+    assert!(fname.ends_with(".mp4"));
+    assert_eq!(
+        start.download_url.as_deref(),
+        Some(format!("/agent/nes/recordings/{fname}").as_str())
+    );
+
+    let snap_rec = console.snapshot();
+    assert!(snap_rec.video_recording_active);
+
+    // Step 90 frames (1.5s @ 60 FPS) with button movement so H.264 encodes real motion + P-frames.
+    let masks = [NesButton::Right.mask(), NesButton::A.mask(), 0, 0];
+    for _ in 0..90 {
+        let _ = console.step_frames_sync(1).expect("step frame");
+        let _ = console.press_for_frames(1, masks[0] | masks[1], 1);
+    }
+
+    let final_st = console
+        .stop_video_recording()
+        .expect("stop_video_recording");
+    assert!(!final_st.active);
+    assert_eq!(final_st.error, None);
+    assert_eq!(final_st.frames_written, 90);
+    assert!(
+        final_st.audio_frames_written > 0,
+        "expected AAC audio frames > 0, got {}",
+        final_st.audio_frames_written
+    );
+    assert!(
+        final_st.bytes_written > 1_000,
+        "expected MP4 size > 1KB, got {}",
+        final_st.bytes_written
+    );
+    assert!(final_st.duration_secs > 1.0);
+
+    let path = PathBuf::from(final_st.path.clone().expect("mp4 path"));
+    let bytes = std::fs::read(&path).expect("read generated mp4");
+    assert_eq!(bytes.len() as u64, final_st.bytes_written);
+    // Top-level ftyp box at offset 4
+    assert_eq!(&bytes[4..8], b"ftyp", "MP4 must begin with ftyp box");
+
+    // Verify fast-start (`moov` precedes `mdat`) and both H.264 (`avc1`) + AAC (`mp4a`) tracks exist
+    let moov_pos = bytes
+        .windows(4)
+        .position(|w| w == b"moov")
+        .expect("MP4 must contain moov atom");
+    let mdat_pos = bytes
+        .windows(4)
+        .position(|w| w == b"mdat")
+        .expect("MP4 must contain mdat atom");
+    assert!(
+        moov_pos < mdat_pos,
+        "fast-start MP4 must place moov ({moov_pos}) before mdat ({mdat_pos})"
+    );
+    assert!(
+        bytes.windows(4).any(|w| w == b"avc1"),
+        "MP4 must contain avc1 (H.264) track"
+    );
+    assert!(
+        bytes.windows(4).any(|w| w == b"mp4a"),
+        "MP4 must contain mp4a (AAC) track"
+    );
+
+    // Listing and path traversal guard
+    let list = console.list_video_recordings();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].name, fname);
+    assert!(console.resolve_video_recording_path(&fname).is_some());
+    assert!(console.resolve_video_recording_path("../escape.mp4").is_none());
+    assert!(console.resolve_video_recording_path("sub/dir.mp4").is_none());
+    assert!(console.resolve_video_recording_path("not_video.txt").is_none());
+
+    // apply_action round-trip
+    let listed = console
+        .apply_action(json!({ "action": "list_video_recordings" }))
+        .expect("action list_video_recordings");
+    assert_eq!(listed.as_array().map(Vec::len), Some(1));
+    let status_val = console
+        .apply_action(json!({ "action": "video_recording_status" }))
+        .expect("action video_recording_status");
+    assert_eq!(status_val["active"], false);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -1332,6 +1332,216 @@
       "source_port": "",
       "target_entity": "js:code.qa_3d_scene.edit.SceneEditVocabulary",
       "target_port": ""
+    },
+    {
+      "id": "rel-e3b57123",
+      "invariant": null,
+      "label": "两者都从用量回执与 composer_usage 读数定位会话异常，本条补充拒绝重试循环导致的百分比停滞与费用累积。",
+      "provenance": [
+        {
+          "note": "archivist update",
+          "seq": 271,
+          "task_id": "task_77046ac99cd0e827278e0231b4b1446b",
+          "turn": 1,
+          "updated_at": "2026-12-27T07:04:44.258957900+00:00"
+        }
+      ],
+      "relation": "relates_to",
+      "severity": "info",
+      "source": null,
+      "source_entity": "js:code.single_agent_loop.RejectionRetryLoop",
+      "source_port": "",
+      "target_entity": "js:ops.prompt_cache.PromptCacheDiagnosis",
+      "target_port": ""
+    },
+    {
+      "id": "rel-40ee022a",
+      "invariant": null,
+      "label": "同为免安装包交付流程：Windows 用 package-windows-iced.ps1 编译并打便携 ZIP，Linux 用 package-linux-iced.sh；都要求不覆盖运行中的程序并核对包内产物",
+      "provenance": [
+        {
+          "note": "archivist update",
+          "seq": 859,
+          "task_id": "task_77046ac99cd0e827278e0231b4b1446b",
+          "turn": 4,
+          "updated_at": "2026-12-27T07:35:11.844740100+00:00"
+        }
+      ],
+      "relation": "relates_to",
+      "severity": "info",
+      "source": null,
+      "source_entity": "js:ops.release_delivery.windows.WindowsPortablePackageDelivery",
+      "source_port": "",
+      "target_entity": "js:ops.release_delivery.LinuxPortablePackageDelivery",
+      "target_port": ""
+    },
+    {
+      "id": "rel-b0e11ef6",
+      "invariant": null,
+      "label": "package-windows-iced.ps1 同时负责把 cores/fbneo_libretro.dll 与 FBNeo/MAME 许可声明打进便携 ZIP，街机核心相关规则记在 WindowsArcadePackaging",
+      "provenance": [
+        {
+          "note": "archivist update",
+          "seq": 859,
+          "task_id": "task_77046ac99cd0e827278e0231b4b1446b",
+          "turn": 4,
+          "updated_at": "2026-12-27T07:35:11.844757300+00:00"
+        }
+      ],
+      "relation": "relates_to",
+      "severity": "info",
+      "source": null,
+      "source_entity": "js:ops.release_delivery.windows.WindowsPortablePackageDelivery",
+      "source_port": "",
+      "target_entity": "js:code.qa_plugin_nes.windows_packaging.WindowsArcadePackaging",
+      "target_port": ""
+    },
+    {
+      "id": "rel-50311579",
+      "invariant": null,
+      "label": "训练与观测 API（原生预滤镜帧、只读 RAM、内存检查点、无头步进与 .qarec 录制）扩展在 qa-plugin-nes 的控制台抽象之上",
+      "provenance": [
+        {
+          "note": "archivist update",
+          "seq": 1736,
+          "task_id": "task_77046ac99cd0e827278e0231b4b1446b",
+          "turn": 7,
+          "updated_at": "2026-12-27T10:44:43.541192300+00:00"
+        }
+      ],
+      "relation": "relates_to",
+      "severity": "info",
+      "source": null,
+      "source_entity": "js:code.qa_plugin_nes.training_observation.NesTrainingObservation",
+      "source_port": "",
+      "target_entity": "js:code.qa_plugin_nes.multicore_console.MultiCoreConsoleRuntime",
+      "target_port": ""
+    },
+    {
+      "id": "rel-9b08379c",
+      "invariant": null,
+      "label": "nes__capture / nes__read_ram / nes__step_frames / nes__record 经 apply_action 调用控制台训练观测接口，截图产物通过任务级 VisualContext 直传模型",
+      "provenance": [
+        {
+          "note": "archivist update",
+          "seq": 1736,
+          "task_id": "task_77046ac99cd0e827278e0231b4b1446b",
+          "turn": 7,
+          "updated_at": "2026-12-27T10:44:43.541197100+00:00"
+        }
+      ],
+      "relation": "relates_to",
+      "severity": "info",
+      "source": null,
+      "source_entity": "js:code.qa_plugin_nes.ai_tool_surface.NesAiToolSurface",
+      "source_port": "",
+      "target_entity": "js:code.qa_plugin_nes.training_observation.NesTrainingObservation",
+      "target_port": ""
+    },
+    {
+      "id": "rel-f6986f10",
+      "invariant": null,
+      "label": "nes__* 工具面把 global_console 的状态、加载、按键与观测能力暴露给 AI，全部注册为只读工具",
+      "provenance": [
+        {
+          "note": "archivist update",
+          "seq": 1736,
+          "task_id": "task_77046ac99cd0e827278e0231b4b1446b",
+          "turn": 7,
+          "updated_at": "2026-12-27T10:44:43.541199100+00:00"
+        }
+      ],
+      "relation": "relates_to",
+      "severity": "info",
+      "source": null,
+      "source_entity": "js:code.qa_plugin_nes.ai_tool_surface.NesAiToolSurface",
+      "source_port": "",
+      "target_entity": "js:code.qa_plugin_nes.multicore_console.MultiCoreConsoleRuntime",
+      "target_port": ""
+    },
+    {
+      "id": "rel-1ef25792",
+      "invariant": null,
+      "label": "nes__video_record 把 op=start|stop|status|list 转发到控制台的 start_video_recording / stop_video_recording / video_recording_status / list_video_recordings，与桌面顶栏录屏按钮共用同一组 apply_action 动作",
+      "provenance": [
+        {
+          "note": "archivist update",
+          "seq": 2989,
+          "task_id": "task_77046ac99cd0e827278e0231b4b1446b",
+          "turn": 12,
+          "updated_at": "2026-12-27T14:17:43.248344300+00:00"
+        }
+      ],
+      "relation": "relates_to",
+      "severity": "info",
+      "source": null,
+      "source_entity": "js:code.qa_plugin_nes.ai_tool_surface.NesAiToolSurface",
+      "source_port": "",
+      "target_entity": "js:code.qa_plugin_nes.video_recording.NesMp4VideoRecorder",
+      "target_port": ""
+    },
+    {
+      "id": "rel-891a2ae1",
+      "invariant": null,
+      "label": "同属 qa-plugin-nes 录制能力但互不影响：.qarec 记录降采样帧、掩码与 RAM 供训练，MP4 录屏编码 H.264+AAC 供观看下载，两条链路独立",
+      "provenance": [
+        {
+          "note": "archivist update",
+          "seq": 2989,
+          "task_id": "task_77046ac99cd0e827278e0231b4b1446b",
+          "turn": 12,
+          "updated_at": "2026-12-27T14:17:43.248350100+00:00"
+        }
+      ],
+      "relation": "relates_to",
+      "severity": "info",
+      "source": null,
+      "source_entity": "js:code.qa_plugin_nes.video_recording.NesMp4VideoRecorder",
+      "source_port": "",
+      "target_entity": "js:code.qa_plugin_nes.training_observation.NesTrainingObservation",
+      "target_port": ""
+    },
+    {
+      "id": "rel-eafe18ca",
+      "invariant": null,
+      "label": "录屏挂在共用控制台的显示帧步进与换卡/卸载路径上，并用 system.dimensions 与 save_root 决定录制分辨率与 recordings 目录，因此 FC、GBA 与街机共用同一录屏实现",
+      "provenance": [
+        {
+          "note": "archivist update",
+          "seq": 2989,
+          "task_id": "task_77046ac99cd0e827278e0231b4b1446b",
+          "turn": 12,
+          "updated_at": "2026-12-27T14:17:43.248352100+00:00"
+        }
+      ],
+      "relation": "relates_to",
+      "severity": "info",
+      "source": null,
+      "source_entity": "js:code.qa_plugin_nes.video_recording.NesMp4VideoRecorder",
+      "source_port": "",
+      "target_entity": "js:code.qa_plugin_nes.multicore_console.MultiCoreConsoleRuntime",
+      "target_port": ""
+    },
+    {
+      "id": "rel-1f4ab570",
+      "invariant": null,
+      "label": "训练示例以人类 .qarec 轨迹构建 Stage-1 检查点，.qarec 录制与回放能力由 NesTrainingObservation 描述",
+      "provenance": [
+        {
+          "note": "archivist update",
+          "seq": 3168,
+          "task_id": "task_77046ac99cd0e827278e0231b4b1446b",
+          "turn": 13,
+          "updated_at": "2026-12-27T14:26:37.626090800+00:00"
+        }
+      ],
+      "relation": "relates_to",
+      "severity": "info",
+      "source": null,
+      "source_entity": "js:code.qa_plugin_nes.hermitcrab_trainer.HermitcrabDd2Stage1Trainer",
+      "source_port": "",
+      "target_entity": "js:code.qa_plugin_nes.training_observation.NesTrainingObservation",
+      "target_port": ""
     }
   ]
 }

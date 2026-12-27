@@ -22,12 +22,16 @@ pub mod netplay_client;
 pub mod pad_html;
 pub mod routes;
 pub mod saves;
+pub mod training;
+pub mod video;
 pub mod xbrz;
 
 pub use console::NesConsole;
 pub use model::{
     NES_HEIGHT, NES_WIDTH, NesButton, NesSnapshot, NetplayAddress, NetplayPeerInfo, NetplayStatus,
 };
+pub use training::{HeadlessStepResult, RamSnapshot, RecordingStatus};
+pub use video::{VideoRecordingEntry, VideoRecordingStatus};
 
 #[cfg(test)]
 mod tests;
