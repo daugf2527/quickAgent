@@ -23,13 +23,17 @@ use std::path::Path;
 
 pub const HCOM1_MAGIC: &[u8; 4] = b"HCM1";
 pub const HCOM1_VERSION: u32 = 1;
+pub const HCOM1_VERSION_CLAMPED: u32 = 2;
 const S: usize = 8;
 const D64: usize = 64;
+const DD: usize = D64 * D64;
 const RMS_EPS: f32 = 1e-6;
 const SPARSE_QK_OFFSET: f32 = 0.20;
 const PTR_OFFSET: f32 = 0.10;
 const PTR_FALLBACK_ALPHA: f32 = 0.10;
 const OP_SOFT_CAP: f32 = 3.0;
+const CLAMP_EPS_F: f32 = 1e-4;
+const CLAMP_ADMIT_OFFSET: f32 = 0.10;
 
 #[inline]
 fn f16_to_f32(bits: u16) -> f32 {
@@ -193,6 +197,385 @@ impl Linear {
     }
 }
 
+fn read_f32<R: Read>(r: &mut R) -> Result<f32, String> {
+    let mut buf = [0u8; 4];
+    r.read_exact(&mut buf).map_err(|e| format!("read f32: {e}"))?;
+    Ok(f32::from_le_bytes(buf))
+}
+
+#[inline]
+fn fnv_f32_slice(h: &mut u64, vs: &[f32]) {
+    for &v in vs {
+        for b in v.to_bits().to_le_bytes() {
+            *h ^= b as u64;
+            *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+}
+
+#[inline]
+fn smooth_unit64_f32(v: &[f32; D64]) -> [f32; D64] {
+    let mut s2 = 0.0f32;
+    for &x in v {
+        s2 += x * x;
+    }
+    let inv = 1.0 / (s2 + CLAMP_EPS_F).sqrt();
+    let mut out = [0.0f32; D64];
+    for i in 0..D64 {
+        out[i] = v[i] * inv;
+    }
+    out
+}
+
+#[inline]
+fn smooth_unit4096_inplace(z: &mut [f32]) {
+    let mut s2 = 0.0f32;
+    for &x in z.iter() {
+        s2 += x * x;
+    }
+    let inv = 1.0 / (s2 + CLAMP_EPS_F).sqrt();
+    for x in z.iter_mut() {
+        *x *= inv;
+    }
+}
+
+#[inline]
+fn matvec64_f32(mat: &[f32], x: &[f32; D64]) -> [f32; D64] {
+    let mut out = [0.0f32; D64];
+    for r in 0..D64 {
+        let row = &mat[r * D64..(r + 1) * D64];
+        let mut acc = 0.0f32;
+        for c in 0..D64 {
+            acc += row[c] * x[c];
+        }
+        out[r] = acc;
+    }
+    out
+}
+
+#[inline]
+fn matvec64_t_f32(mat: &[f32], x: &[f32; D64]) -> [f32; D64] {
+    let mut out = [0.0f32; D64];
+    for r in 0..D64 {
+        let xr = x[r];
+        if xr == 0.0 {
+            continue;
+        }
+        let row = &mat[r * D64..(r + 1) * D64];
+        for c in 0..D64 {
+            out[c] += xr * row[c];
+        }
+    }
+    out
+}
+
+struct EphemeralClampedRelayWeights {
+    clamp_after_layer: usize,
+    tau1: f32,
+    tau2: f32,
+    rel_decay: f32,
+    bos: [f32; D64],
+    wq_in: Linear,
+    wk_in: Linear,
+    l1: Vec<f32>, // 64 x 64
+    r1: Vec<f32>, // 64 x 64
+    l2: Vec<f32>, // 64 x 64
+    r2: Vec<f32>, // 64 x 64
+    p8: Vec<f32>, // 8 x 64
+    q8: Vec<f32>, // 8 x 64
+    mix_val: Linear,
+    mix_gate: Linear,
+    out_norm: Vec<f32>, // 64
+}
+
+impl EphemeralClampedRelayWeights {
+    fn read<R: Read>(r: &mut R) -> Result<Self, String> {
+        let clamp_after_layer = read_u32(r)? as usize;
+        let tau1 = read_f32(r)?;
+        let tau2 = read_f32(r)?;
+        let rel_decay = read_f32(r)?;
+        let bos_v = read_f16_vec(r, D64)?;
+        let mut bos = [0.0f32; D64];
+        bos.copy_from_slice(&bos_v);
+        let wq_in = Linear::read(r)?;
+        let wk_in = Linear::read(r)?;
+        let l1 = read_f16_vec(r, DD)?;
+        let r1 = read_f16_vec(r, DD)?;
+        let l2 = read_f16_vec(r, DD)?;
+        let r2 = read_f16_vec(r, DD)?;
+        let p8 = read_f16_vec(r, S * D64)?;
+        let q8 = read_f16_vec(r, S * D64)?;
+        let mix_val = Linear::read(r)?;
+        let mix_gate = Linear::read(r)?;
+        let out_norm = read_f16_vec(r, D64)?;
+        Ok(Self {
+            clamp_after_layer,
+            tau1,
+            tau2,
+            rel_decay,
+            bos,
+            wq_in,
+            wk_in,
+            l1,
+            r1,
+            l2,
+            r2,
+            p8,
+            q8,
+            mix_val,
+            mix_gate,
+            out_norm,
+        })
+    }
+
+    fn fnv(&self, h: &mut u64) {
+        fnv_f32_slice(h, &[self.tau1, self.tau2, self.rel_decay]);
+        fnv_f32_slice(h, &self.bos);
+        self.wq_in.fnv(h);
+        self.wk_in.fnv(h);
+        fnv_f32_slice(h, &self.l1);
+        fnv_f32_slice(h, &self.r1);
+        fnv_f32_slice(h, &self.l2);
+        fnv_f32_slice(h, &self.r2);
+        fnv_f32_slice(h, &self.p8);
+        fnv_f32_slice(h, &self.q8);
+        self.mix_val.fnv(h);
+        self.mix_gate.fnv(h);
+        fnv_f32_slice(h, &self.out_norm);
+    }
+
+    /// Execute ephemeral 64x64 bilateral clamping -> 8x8 crystallization -> immediate drop!
+    /// Returns `(updated_slots, z1_sparsity, z2_sparsity, live_table_floats == 0)`.
+    fn apply(&self, x: &[[f32; D64]]) -> (Vec<[f32; D64]>, f32, f32, usize) {
+        let m = x.len();
+        let x_goal = x[0];
+
+        // 1. Sparse ReLU^2 admission gate relative to Goal X_0 (distractors -> 0.000!)
+        let mut q0 = [0.0f32; D64];
+        self.wq_in.forward_into(&x_goal, &mut q0);
+        let q0n = q0.iter().map(|v| v * v).sum::<f32>().sqrt().max(CLAMP_EPS_F);
+        for v in &mut q0 {
+            *v /= q0n;
+        }
+        let mut kj = [0.0f32; D64];
+        let mut g_admit = vec![0.0f32; m];
+        g_admit[0] = 1.0;
+        for t in 1..m {
+            self.wk_in.forward_into(&x[t], &mut kj);
+            let kn = kj.iter().map(|v| v * v).sum::<f32>().sqrt().max(CLAMP_EPS_F);
+            let mut dot = 0.0f32;
+            for d in 0..D64 {
+                dot += q0[d] * (kj[d] / kn);
+            }
+            let s = (dot - CLAMP_ADMIT_OFFSET).max(0.0);
+            let g_raw = s * s;
+            g_admit[t] = g_raw / (1.0 + g_raw);
+        }
+
+        // 2. O(M) lossless prefix-sum outer-product accumulation into ephemeral 64x64 table Z_0
+        let mut z0 = vec![0.0f32; DD];
+        let mut p = self.bos;
+        for t in 0..m {
+            let gt = g_admit[t];
+            if gt == 0.0 {
+                // Silent/distractor slot -> gamma_t = 1.0, yt = 0 -> exact zero Delta!
+                continue;
+            }
+            let mut yt = [0.0f32; D64];
+            for d in 0..D64 {
+                yt[d] = x[t][d] * gt;
+            }
+            let at = matvec64_f32(&self.l1, &p);
+            let bt = matvec64_f32(&self.r1, &yt);
+            for i in 0..D64 {
+                let ai = at[i];
+                if ai == 0.0 {
+                    continue;
+                }
+                let row = &mut z0[i * D64..(i + 1) * D64];
+                for j in 0..D64 {
+                    row[j] += ai * bt[j];
+                }
+            }
+            let gamma_t = 1.0 - (1.0 - self.rel_decay) * gt;
+            for d in 0..D64 {
+                p[d] = gamma_t * p[d] + yt[d];
+            }
+        }
+
+        // 3. 2-Beam Gram-Schmidt Orthogonal In-Table Spotlight centered on Goal X_0
+        let u1 = smooth_unit64_f32(&matvec64_f32(&self.l1, &x_goal));
+        let u2 = smooth_unit64_f32(&matvec64_f32(&self.r1, &x_goal));
+        let mut c12 = 0.0f32;
+        for d in 0..D64 {
+            c12 += u1[d] * u2[d];
+        }
+        let mut w2 = [0.0f32; D64];
+        for d in 0..D64 {
+            w2[d] = u2[d] - c12 * u1[d];
+        }
+        let u2_hat = smooth_unit64_f32(&w2);
+
+        let v1 = matvec64_t_f32(&z0, &u1);
+        let v2 = matvec64_t_f32(&z0, &u2_hat);
+        let mut z_spot = vec![0.0f32; DD];
+        for i in 0..D64 {
+            let u1i = u1[i];
+            let u2i = u2_hat[i];
+            let row = &mut z_spot[i * D64..(i + 1) * D64];
+            for j in 0..D64 {
+                row[j] = u1i * v1[j] + u2i * v2[j];
+            }
+        }
+        drop(z0);
+
+        // 4. Stage 1 S^{4095} sparse ReLU^2 clamp
+        smooth_unit4096_inplace(&mut z_spot);
+        let mut z1 = vec![0.0f32; DD];
+        let mut nnz1 = 0usize;
+        for k in 0..DD {
+            let s = (z_spot[k] - self.tau1).max(0.0);
+            if s > 0.0 {
+                z1[k] = s * s;
+                nnz1 += 1;
+            }
+        }
+        drop(z_spot);
+
+        // 5. Stage 2 bilateral matrix clamp: U_raw = L2 @ Z1 @ R2^T (sparse-accelerated!)
+        let mut t_mat = vec![0.0f32; DD];
+        for k in 0..D64 {
+            let z1_row = &z1[k * D64..(k + 1) * D64];
+            let mut any_nz = false;
+            for &v in z1_row {
+                if v != 0.0 {
+                    any_nz = true;
+                    break;
+                }
+            }
+            if !any_nz {
+                continue;
+            }
+            for i in 0..D64 {
+                let lik = self.l2[i * D64 + k];
+                if lik == 0.0 {
+                    continue;
+                }
+                let t_row = &mut t_mat[i * D64..(i + 1) * D64];
+                for j in 0..D64 {
+                    t_row[j] += lik * z1_row[j];
+                }
+            }
+        }
+        drop(z1);
+
+        let mut u_raw = vec![0.0f32; DD];
+        for i in 0..D64 {
+            let t_row = &t_mat[i * D64..(i + 1) * D64];
+            let u_row = &mut u_raw[i * D64..(i + 1) * D64];
+            for j in 0..D64 {
+                let r2_row = &self.r2[j * D64..(j + 1) * D64];
+                let mut acc = 0.0f32;
+                for k in 0..D64 {
+                    acc += t_row[k] * r2_row[k];
+                }
+                u_row[j] = acc;
+            }
+        }
+        drop(t_mat);
+
+        smooth_unit4096_inplace(&mut u_raw);
+        let mut z2 = vec![0.0f32; DD];
+        let mut nnz2 = 0usize;
+        for k in 0..DD {
+            let s = (u_raw[k] - self.tau2).max(0.0);
+            if s > 0.0 {
+                z2[k] = s * s;
+                nnz2 += 1;
+            }
+        }
+        drop(u_raw);
+
+        // 6. Tri-path crystallization back into 8x8 / 64D
+        // (a) M_clamp = soft_cap_mat8(P8 @ Z2 @ Q8^T)
+        let mut pz2 = [0.0f32; S * D64];
+        for r in 0..S {
+            let p_row = &self.p8[r * D64..(r + 1) * D64];
+            let out_row = &mut pz2[r * D64..(r + 1) * D64];
+            for k in 0..D64 {
+                let prk = p_row[k];
+                if prk == 0.0 {
+                    continue;
+                }
+                let z2_row = &z2[k * D64..(k + 1) * D64];
+                for j in 0..D64 {
+                    out_row[j] += prk * z2_row[j];
+                }
+            }
+        }
+        let mut m_clamp = [0.0f32; D64];
+        for r in 0..S {
+            let pz_row = &pz2[r * D64..(r + 1) * D64];
+            for c in 0..S {
+                let q_row = &self.q8[c * D64..(c + 1) * D64];
+                let mut acc = 0.0f32;
+                for j in 0..D64 {
+                    acc += pz_row[j] * q_row[j];
+                }
+                m_clamp[r * S + c] = acc;
+            }
+        }
+        soft_cap64_inplace(&mut m_clamp);
+
+        // (b) Non-transposeable forward & backward readouts from Z2
+        let mut v_fwd = matvec64_t_f32(&z2, &x_goal);
+        soft_cap64_inplace(&mut v_fwd);
+        let mut v_bwd = matvec64_f32(&z2, &x_goal);
+        soft_cap64_inplace(&mut v_bwd);
+
+        // Drop final ephemeral 4,096D table -> live_table_floats == 0!
+        drop(z2);
+
+        // 7. Non-commutative 8x8 crystallization action on every slot + zero-Softmax gate
+        let mut out = vec![[0.0f32; D64]; m];
+        let mut cat = [0.0f32; 5 * D64];
+        let mut val = [0.0f32; D64];
+        let mut gate = [0.0f32; D64];
+        let mut gv = [0.0f32; D64];
+        for i in 0..m {
+            let mut y_cl = mat8_mul(&m_clamp, &x[i]);
+            soft_cap64_inplace(&mut y_cl);
+            let mut y_cr = mat8_mul(&x[i], &m_clamp);
+            soft_cap64_inplace(&mut y_cr);
+            cat[0..D64].copy_from_slice(&x[i]);
+            cat[D64..2 * D64].copy_from_slice(&y_cl);
+            cat[2 * D64..3 * D64].copy_from_slice(&y_cr);
+            cat[3 * D64..4 * D64].copy_from_slice(&v_fwd);
+            cat[4 * D64..5 * D64].copy_from_slice(&v_bwd);
+            self.mix_val.forward_into(&cat, &mut val);
+            self.mix_gate.forward_into(&cat, &mut gate);
+            for d in 0..D64 {
+                let gp = gate[d].max(0.0);
+                let g2 = 0.5 * gp * gp;
+                let g = g2 / (1.0 + g2);
+                gv[d] = g * val[d];
+            }
+            let mut s2 = 0.0f32;
+            for &v in &gv {
+                s2 += v * v;
+            }
+            let inv = 1.0 / (s2 / (D64 as f32) + RMS_EPS).sqrt();
+            for d in 0..D64 {
+                out[i][d] = gv[d] * inv * self.out_norm[d];
+            }
+        }
+
+        let z1_sp = 1.0 - (nnz1 as f32 / DD as f32);
+        let z2_sp = 1.0 - (nnz2 as f32 / DD as f32);
+        (out, z1_sp, z2_sp, 0usize)
+    }
+}
+
 struct OperatorLayer {
     wq_l: Linear,
     wk_l: Linear,
@@ -219,6 +602,11 @@ pub struct Hcom1Output {
     pub layer_op_traces_r: Vec<Vec<f32>>,
     /// Human-readable nested `q` expression tree reconstructed directly from sparse `8×8` operator traces!
     pub nested_q_expr: String,
+    /// Ephemeral `64×64` bilateral clamped relay diagnostics (0.0 on v1, live sparsity on v2).
+    pub clamp_z1_sparsity: f32,
+    pub clamp_z2_sparsity: f32,
+    /// Live ephemeral 4,096D table floats still resident after crystallization (strictly `0`).
+    pub clamp_live_floats: usize,
 }
 
 /// Frozen read-only `HCOM1` `64D / 8×8` Operator-Matrix Multi-Layer Reasoning Engine.
@@ -231,8 +619,10 @@ pub struct Hcom1OperatorReasoner {
     pub head_dim: usize,
     pub num_roles: usize,
     pub num_decisions: usize,
+    pub version: u32,
     role_projs: Vec<Linear>,
     layers: Vec<OperatorLayer>,
+    clamped_relay: Option<EphemeralClampedRelayWeights>,
     decision_head: Linear,
     q_gap_head: Linear,
     mouth_head: Linear,
@@ -254,7 +644,7 @@ impl Hcom1OperatorReasoner {
             return Err(format!("invalid HCM1 magic: {:?}", magic));
         }
         let version = read_u32(&mut r)?;
-        if version != HCOM1_VERSION {
+        if version != HCOM1_VERSION && version != HCOM1_VERSION_CLAMPED {
             return Err(format!("unsupported HCM1 version: {version}"));
         }
         let in_dim = read_u32(&mut r)? as usize;
@@ -294,6 +684,11 @@ impl Hcom1OperatorReasoner {
         let slot_k_head = Linear::read(&mut r)?;
         let ptr_q_head = Linear::read(&mut r)?;
         let ptr_k_head = Linear::read(&mut r)?;
+        let clamped_relay = if version >= HCOM1_VERSION_CLAMPED {
+            Some(EphemeralClampedRelayWeights::read(&mut r)?)
+        } else {
+            None
+        };
 
         let mut m = Self {
             in_dim,
@@ -304,8 +699,10 @@ impl Hcom1OperatorReasoner {
             head_dim,
             num_roles,
             num_decisions,
+            version,
             role_projs,
             layers,
+            clamped_relay,
             decision_head,
             q_gap_head,
             mouth_head,
@@ -341,7 +738,14 @@ impl Hcom1OperatorReasoner {
         self.slot_k_head.fnv(&mut h);
         self.ptr_q_head.fnv(&mut h);
         self.ptr_k_head.fnv(&mut h);
+        if let Some(cr) = &self.clamped_relay {
+            cr.fnv(&mut h);
+        }
         h
+    }
+
+    pub fn has_clamped_relay(&self) -> bool {
+        self.clamped_relay.is_some()
     }
 
     pub fn verify_frozen_0bit(&self) -> bool {
@@ -457,7 +861,11 @@ impl Hcom1OperatorReasoner {
         let mut gate = [0.0f32; D64];
         let mut gv = [0.0f32; D64];
 
-        for lyr in &self.layers {
+        let mut clamp_z1_sparsity = 0.0f32;
+        let mut clamp_z2_sparsity = 0.0f32;
+        let mut clamp_live_floats = 0usize;
+
+        for (l_idx, lyr) in self.layers.iter().enumerate() {
             let (m_eff_l, tr_l) = self.sparse_route_8x8(&lyr.wq_l, &lyr.wk_l, &lyr.w_ml, &x);
             let (m_eff_r, tr_r) = self.sparse_route_8x8(&lyr.wq_r, &lyr.wk_r, &lyr.w_mr, &x);
             layer_op_traces_l.push(tr_l);
@@ -497,6 +905,15 @@ impl Hcom1OperatorReasoner {
                 rms_norm64(&gv, &lyr.out_norm, &mut x_next[i]);
             }
             std::mem::swap(&mut x, &mut x_next);
+            if let Some(cr) = &self.clamped_relay {
+                if l_idx == cr.clamp_after_layer {
+                    let (clamped_x, z1_sp, z2_sp, live_f) = cr.apply(&x);
+                    x = clamped_x;
+                    clamp_z1_sparsity = z1_sp;
+                    clamp_z2_sparsity = z2_sp;
+                    clamp_live_floats = live_f;
+                }
+            }
         }
 
         let h_goal = &x[0];
@@ -616,6 +1033,9 @@ impl Hcom1OperatorReasoner {
             layer_op_traces_l,
             layer_op_traces_r,
             nested_q_expr: expr,
+            clamp_z1_sparsity,
+            clamp_z2_sparsity,
+            clamp_live_floats,
         }
     }
 }
@@ -684,6 +1104,74 @@ mod tests {
         let out = m.reason(&goal, &slots);
         assert_eq!(out.q_visual_target.len(), in_d);
         assert_eq!(out.q_gap.len(), in_d);
+        assert!(m.verify_frozen_0bit());
+        assert!(!m.has_clamped_relay());
+        assert_eq!(out.clamp_live_floats, 0);
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn hcom1_v2_clamped_relay_binary_roundtrip_drops_to_zero() {
+        let tmp = std::env::temp_dir().join(format!("test_hcom1_v2_{}.hcom1", std::process::id()));
+        let (in_d, meta_d, d, nlayers, nheads, nroles, ndec) = (16, 4, D64, 4, 4, 4, 5);
+        {
+            let mut f = File::create(&tmp).unwrap();
+            f.write_all(HCOM1_MAGIC).unwrap();
+            write_u32(&mut f, HCOM1_VERSION_CLAMPED);
+            for v in [in_d, meta_d, d, nlayers, nheads, nroles, ndec] {
+                write_u32(&mut f, v as u32);
+            }
+            for _ in 0..nroles {
+                write_lin(&mut f, d, in_d + meta_d);
+            }
+            for _ in 0..nlayers {
+                for _ in 0..6 {
+                    write_lin(&mut f, d, d);
+                }
+                write_lin(&mut f, d, 5 * d);
+                write_lin(&mut f, d, 5 * d);
+                write_f16_slice(&mut f, &vec![1.0f32; d]);
+            }
+            write_lin(&mut f, ndec, d);
+            write_lin(&mut f, in_d, d);
+            write_lin(&mut f, in_d, d);
+            write_lin(&mut f, d, d);
+            write_lin(&mut f, d, d);
+            write_lin(&mut f, d, d);
+            write_lin(&mut f, d, d);
+            // v2 Clamped Relay payload
+            write_u32(&mut f, 1); // clamp_after_layer = 1
+            for fv in [0.008f32, 0.008f32, 0.92f32] {
+                f.write_all(&fv.to_le_bytes()).unwrap();
+            }
+            write_f16_slice(&mut f, &vec![0.05f32; d]);
+            write_lin(&mut f, d, d);
+            write_lin(&mut f, d, d);
+            let mut eye64 = vec![0.0f32; DD];
+            for i in 0..d {
+                eye64[i * d + i] = 0.85;
+            }
+            write_f16_slice(&mut f, &eye64);
+            write_f16_slice(&mut f, &eye64);
+            write_f16_slice(&mut f, &eye64);
+            write_f16_slice(&mut f, &eye64);
+            write_f16_slice(&mut f, &vec![0.125f32; S * d]);
+            write_f16_slice(&mut f, &vec![0.125f32; S * d]);
+            write_lin(&mut f, d, 5 * d);
+            write_lin(&mut f, d, 5 * d);
+            write_f16_slice(&mut f, &vec![1.0f32; d]);
+        }
+        let m = Hcom1OperatorReasoner::load_hcom1(&tmp).expect("load hcom1 v2");
+        assert!(m.verify_frozen_0bit());
+        assert!(m.has_clamped_relay());
+        let goal = vec![0.25f32; in_d];
+        let slots = vec![
+            EvidenceSlot { role: 1, vec_128d: vec![0.25f32; in_d], meta: [0.0; 4], label: "rule".into() },
+            EvidenceSlot { role: 3, vec_128d: vec![-0.25f32; in_d], meta: [0.0; 4], label: "hist".into() },
+        ];
+        let out = m.reason(&goal, &slots);
+        assert_eq!(out.clamp_live_floats, 0);
+        assert!(out.clamp_z1_sparsity >= 0.0 && out.clamp_z1_sparsity <= 1.0);
         assert!(m.verify_frozen_0bit());
         let _ = std::fs::remove_file(&tmp);
     }

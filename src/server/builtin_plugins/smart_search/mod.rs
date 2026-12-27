@@ -466,6 +466,7 @@ fn resolve_model_candidates(
         res_root.join("models").join("hermitcrab"),
     ] {
         hce1.push(dir.join("hippo1_clause_256d_v7.hce1"));
+        hcom1.push(dir.join("hcom1_text_r5c_clamped.hcom1"));
         hcom1.push(dir.join("hcom1_text_r5c.hcom1"));
     }
     if let Ok(exe) = std::env::current_exe()
@@ -473,6 +474,7 @@ fn resolve_model_candidates(
     {
         let dir = exe_dir.join("models").join("hermitcrab");
         hce1.push(dir.join("hippo1_clause_256d_v7.hce1"));
+        hcom1.push(dir.join("hcom1_text_r5c_clamped.hcom1"));
         hcom1.push(dir.join("hcom1_text_r5c.hcom1"));
     }
     (hce1, hcom1)
