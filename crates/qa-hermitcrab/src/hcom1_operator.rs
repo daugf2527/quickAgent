@@ -24,6 +24,7 @@ use std::path::Path;
 pub const HCOM1_MAGIC: &[u8; 4] = b"HCM1";
 pub const HCOM1_VERSION: u32 = 1;
 pub const HCOM1_VERSION_CLAMPED: u32 = 2;
+pub const HCOM1_VERSION_DYN_CLAMP: u32 = 3;
 const S: usize = 8;
 const D64: usize = 64;
 const DD: usize = D64 * D64;
@@ -269,6 +270,92 @@ fn matvec64_t_f32(mat: &[f32], x: &[f32; D64]) -> [f32; D64] {
     out
 }
 
+const DYN_GATE_CAP: f32 = 2.0;
+
+#[inline]
+fn soft_cap64_r(v: &mut [f32; D64], r_max: f32) {
+    let mut s2 = 0.0f32;
+    for &x in v.iter() {
+        s2 += x * x;
+    }
+    let inv = 1.0 / (1.0 + s2 / (r_max * r_max)).sqrt();
+    for x in v.iter_mut() {
+        *x *= inv;
+    }
+}
+
+struct DynamicGateSurfaceWeights {
+    base1: f32,
+    base2: f32,
+    tau_min: f32,
+    tau_max: f32,
+    a1: Vec<f32>, // 64 x 64
+    b1: Vec<f32>, // 64 x 64
+    a2: Vec<f32>, // 64 x 64
+    b2: Vec<f32>, // 64 x 64
+}
+
+impl DynamicGateSurfaceWeights {
+    fn read<R: Read>(r: &mut R) -> Result<Self, String> {
+        let base1 = read_f32(r)?;
+        let base2 = read_f32(r)?;
+        let tau_min = read_f32(r)?;
+        let tau_max = read_f32(r)?;
+        let a1 = read_f16_vec(r, DD)?;
+        let b1 = read_f16_vec(r, DD)?;
+        let a2 = read_f16_vec(r, DD)?;
+        let b2 = read_f16_vec(r, DD)?;
+        Ok(Self {
+            base1,
+            base2,
+            tau_min,
+            tau_max,
+            a1,
+            b1,
+            a2,
+            b2,
+        })
+    }
+
+    fn fnv(&self, h: &mut u64) {
+        fnv_f32_slice(h, &[self.base1, self.base2, self.tau_min, self.tau_max]);
+        fnv_f32_slice(h, &self.a1);
+        fnv_f32_slice(h, &self.b1);
+        fnv_f32_slice(h, &self.a2);
+        fnv_f32_slice(h, &self.b2);
+    }
+
+    fn eval_surface(
+        x_goal: &[f32; D64],
+        a_mat: &[f32],
+        b_mat: &[f32],
+        base: f32,
+        tau_min: f32,
+        tau_max: f32,
+    ) -> (Vec<f32>, f32) {
+        let mut av = matvec64_f32(a_mat, x_goal);
+        soft_cap64_r(&mut av, DYN_GATE_CAP);
+        let mut bv = matvec64_f32(b_mat, x_goal);
+        soft_cap64_r(&mut bv, DYN_GATE_CAP);
+        let span = tau_max - tau_min;
+        let mut surf = vec![0.0f32; DD];
+        let mut sum_t = 0.0f32;
+        for i in 0..D64 {
+            let ai = av[i];
+            let row = &mut surf[i * D64..(i + 1) * D64];
+            for j in 0..D64 {
+                let s = (base + ai * bv[j]).max(0.0);
+                let g2 = 0.5 * s * s;
+                let phi = g2 / (1.0 + g2);
+                let t = tau_min + span * phi;
+                row[j] = t;
+                sum_t += t;
+            }
+        }
+        (surf, sum_t / (DD as f32))
+    }
+}
+
 struct EphemeralClampedRelayWeights {
     clamp_after_layer: usize,
     tau1: f32,
@@ -286,10 +373,11 @@ struct EphemeralClampedRelayWeights {
     mix_val: Linear,
     mix_gate: Linear,
     out_norm: Vec<f32>, // 64
+    dyn_gate: Option<DynamicGateSurfaceWeights>,
 }
 
 impl EphemeralClampedRelayWeights {
-    fn read<R: Read>(r: &mut R) -> Result<Self, String> {
+    fn read<R: Read>(r: &mut R, with_dyn_gate: bool) -> Result<Self, String> {
         let clamp_after_layer = read_u32(r)? as usize;
         let tau1 = read_f32(r)?;
         let tau2 = read_f32(r)?;
@@ -308,6 +396,11 @@ impl EphemeralClampedRelayWeights {
         let mix_val = Linear::read(r)?;
         let mix_gate = Linear::read(r)?;
         let out_norm = read_f16_vec(r, D64)?;
+        let dyn_gate = if with_dyn_gate {
+            Some(DynamicGateSurfaceWeights::read(r)?)
+        } else {
+            None
+        };
         Ok(Self {
             clamp_after_layer,
             tau1,
@@ -325,6 +418,7 @@ impl EphemeralClampedRelayWeights {
             mix_val,
             mix_gate,
             out_norm,
+            dyn_gate,
         })
     }
 
@@ -342,11 +436,15 @@ impl EphemeralClampedRelayWeights {
         self.mix_val.fnv(h);
         self.mix_gate.fnv(h);
         fnv_f32_slice(h, &self.out_norm);
+        if let Some(dg) = &self.dyn_gate {
+            dg.fnv(h);
+        }
     }
 
-    /// Execute ephemeral 64x64 bilateral clamping -> 8x8 crystallization -> immediate drop!
-    /// Returns `(updated_slots, z1_sparsity, z2_sparsity, live_table_floats == 0)`.
-    fn apply(&self, x: &[[f32; D64]]) -> (Vec<[f32; D64]>, f32, f32, usize) {
+    /// Execute ephemeral 64x64 bilateral clamping (with optional v3 dynamic matrix gate surface T_k(X_0))
+    /// -> 8x8 crystallization -> immediate drop!
+    /// Returns `(updated_slots, z1_sparsity, z2_sparsity, t2_mean, live_table_floats == 0)`.
+    fn apply(&self, x: &[[f32; D64]]) -> (Vec<[f32; D64]>, f32, f32, f32, usize) {
         let m = x.len();
         let x_goal = x[0];
 
@@ -429,15 +527,29 @@ impl EphemeralClampedRelayWeights {
         }
         drop(z0);
 
-        // 4. Stage 1 S^{4095} sparse ReLU^2 clamp
+        // 4. Stage 1 S^{4095} sparse ReLU^2 clamp (v2 scalar tau1 or v3 dynamic matrix surface T_1(X_0))
         smooth_unit4096_inplace(&mut z_spot);
         let mut z1 = vec![0.0f32; DD];
         let mut nnz1 = 0usize;
-        for k in 0..DD {
-            let s = (z_spot[k] - self.tau1).max(0.0);
-            if s > 0.0 {
-                z1[k] = s * s;
-                nnz1 += 1;
+        if let Some(dg) = &self.dyn_gate {
+            let (t1_surf, _) = DynamicGateSurfaceWeights::eval_surface(
+                &x_goal, &dg.a1, &dg.b1, dg.base1, dg.tau_min, dg.tau_max,
+            );
+            for k in 0..DD {
+                let s = (z_spot[k] - t1_surf[k]).max(0.0);
+                if s > 0.0 {
+                    z1[k] = s * s;
+                    nnz1 += 1;
+                }
+            }
+            drop(t1_surf);
+        } else {
+            for k in 0..DD {
+                let s = (z_spot[k] - self.tau1).max(0.0);
+                if s > 0.0 {
+                    z1[k] = s * s;
+                    nnz1 += 1;
+                }
             }
         }
         drop(z_spot);
@@ -487,13 +599,29 @@ impl EphemeralClampedRelayWeights {
         smooth_unit4096_inplace(&mut u_raw);
         let mut z2 = vec![0.0f32; DD];
         let mut nnz2 = 0usize;
-        for k in 0..DD {
-            let s = (u_raw[k] - self.tau2).max(0.0);
-            if s > 0.0 {
-                z2[k] = s * s;
-                nnz2 += 1;
+        let t2_mean = if let Some(dg) = &self.dyn_gate {
+            let (t2_surf, mean_v) = DynamicGateSurfaceWeights::eval_surface(
+                &x_goal, &dg.a2, &dg.b2, dg.base2, dg.tau_min, dg.tau_max,
+            );
+            for k in 0..DD {
+                let s = (u_raw[k] - t2_surf[k]).max(0.0);
+                if s > 0.0 {
+                    z2[k] = s * s;
+                    nnz2 += 1;
+                }
             }
-        }
+            drop(t2_surf);
+            mean_v
+        } else {
+            for k in 0..DD {
+                let s = (u_raw[k] - self.tau2).max(0.0);
+                if s > 0.0 {
+                    z2[k] = s * s;
+                    nnz2 += 1;
+                }
+            }
+            self.tau2
+        };
         drop(u_raw);
 
         // 6. Tri-path crystallization back into 8x8 / 64D
@@ -572,7 +700,7 @@ impl EphemeralClampedRelayWeights {
 
         let z1_sp = 1.0 - (nnz1 as f32 / DD as f32);
         let z2_sp = 1.0 - (nnz2 as f32 / DD as f32);
-        (out, z1_sp, z2_sp, 0usize)
+        (out, z1_sp, z2_sp, t2_mean, 0usize)
     }
 }
 
@@ -605,6 +733,8 @@ pub struct Hcom1Output {
     /// Ephemeral `64×64` bilateral clamped relay diagnostics (0.0 on v1, live sparsity on v2).
     pub clamp_z1_sparsity: f32,
     pub clamp_z2_sparsity: f32,
+    /// Mean dynamic gate threshold `mean(T_2(X_0))` (or scalar `tau2` on v2).
+    pub clamp_t2_mean: f32,
     /// Live ephemeral 4,096D table floats still resident after crystallization (strictly `0`).
     pub clamp_live_floats: usize,
 }
@@ -644,7 +774,10 @@ impl Hcom1OperatorReasoner {
             return Err(format!("invalid HCM1 magic: {:?}", magic));
         }
         let version = read_u32(&mut r)?;
-        if version != HCOM1_VERSION && version != HCOM1_VERSION_CLAMPED {
+        if version != HCOM1_VERSION
+            && version != HCOM1_VERSION_CLAMPED
+            && version != HCOM1_VERSION_DYN_CLAMP
+        {
             return Err(format!("unsupported HCM1 version: {version}"));
         }
         let in_dim = read_u32(&mut r)? as usize;
@@ -685,7 +818,10 @@ impl Hcom1OperatorReasoner {
         let ptr_q_head = Linear::read(&mut r)?;
         let ptr_k_head = Linear::read(&mut r)?;
         let clamped_relay = if version >= HCOM1_VERSION_CLAMPED {
-            Some(EphemeralClampedRelayWeights::read(&mut r)?)
+            Some(EphemeralClampedRelayWeights::read(
+                &mut r,
+                version >= HCOM1_VERSION_DYN_CLAMP,
+            )?)
         } else {
             None
         };
@@ -746,6 +882,12 @@ impl Hcom1OperatorReasoner {
 
     pub fn has_clamped_relay(&self) -> bool {
         self.clamped_relay.is_some()
+    }
+
+    pub fn has_dynamic_gate(&self) -> bool {
+        self.clamped_relay
+            .as_ref()
+            .is_some_and(|c| c.dyn_gate.is_some())
     }
 
     pub fn verify_frozen_0bit(&self) -> bool {
@@ -863,6 +1005,7 @@ impl Hcom1OperatorReasoner {
 
         let mut clamp_z1_sparsity = 0.0f32;
         let mut clamp_z2_sparsity = 0.0f32;
+        let mut clamp_t2_mean = 0.0f32;
         let mut clamp_live_floats = 0usize;
 
         for (l_idx, lyr) in self.layers.iter().enumerate() {
@@ -907,10 +1050,11 @@ impl Hcom1OperatorReasoner {
             std::mem::swap(&mut x, &mut x_next);
             if let Some(cr) = &self.clamped_relay {
                 if l_idx == cr.clamp_after_layer {
-                    let (clamped_x, z1_sp, z2_sp, live_f) = cr.apply(&x);
+                    let (clamped_x, z1_sp, z2_sp, t2_m, live_f) = cr.apply(&x);
                     x = clamped_x;
                     clamp_z1_sparsity = z1_sp;
                     clamp_z2_sparsity = z2_sp;
+                    clamp_t2_mean = t2_m;
                     clamp_live_floats = live_f;
                 }
             }
@@ -1035,6 +1179,7 @@ impl Hcom1OperatorReasoner {
             nested_q_expr: expr,
             clamp_z1_sparsity,
             clamp_z2_sparsity,
+            clamp_t2_mean,
             clamp_live_floats,
         }
     }

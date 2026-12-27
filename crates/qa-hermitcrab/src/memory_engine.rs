@@ -4113,7 +4113,7 @@ class HalfEdgeMeshEditing {
         let hce1_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../models/hermitcrab/hippo1_clause_256d_v7.hce1");
         let hcom1_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../models/hermitcrab/hcom1_text_r5c_clamped.hcom1");
+            .join("../../models/hermitcrab/hcom1_text_r5c_v3_dyngate.hcom1");
         if !hce1_path.is_file() || !hcom1_path.is_file() {
             return;
         }
