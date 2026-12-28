@@ -399,10 +399,13 @@ fn inspect_page(doc: &lopdf::Document, start: u32, offset: usize) -> Result<Valu
 fn dispatch(call: Call) -> Result<Value> {
     let ws = Workspace::open(&call.workspace_root)?;
     let input = call.arguments;
-    let doc = |path: &str| {
+    let doc_with_path = |path: &str| -> Result<(lopdf::Document, PathBuf)> {
+        let rel = ws.relative(path, Some("pdf"))?;
         let (file, size) = ws.open_pdf(path)?;
-        crate::load_reader(BufReader::new(file), size)
+        let loaded = crate::load_reader(BufReader::new(file), size)?;
+        Ok((loaded, ws.root.join(rel)))
     };
+    let doc = |path: &str| -> Result<lopdf::Document> { Ok(doc_with_path(path)?.0) };
     Ok(match call.name.as_str() {
         "pdf__inspect" => {
             let a: InspectArgs = serde_json::from_value(input)?;
@@ -410,8 +413,10 @@ fn dispatch(call: Call) -> Result<Value> {
         }
         "pdf__read_pages" => {
             let a: ReadArgs = serde_json::from_value(input)?;
-            serde_json::to_value(inspect::read_pages(
-                &doc(&a.path)?,
+            let (loaded, abs_path) = doc_with_path(&a.path)?;
+            serde_json::to_value(inspect::read_pages_with_path(
+                &loaded,
+                Some(&abs_path),
                 a.start_page,
                 a.end_page,
                 a.char_offset,
@@ -420,8 +425,10 @@ fn dispatch(call: Call) -> Result<Value> {
         }
         "pdf__search" => {
             let a: SearchArgs = serde_json::from_value(input)?;
-            serde_json::to_value(inspect::search(
-                &doc(&a.path)?,
+            let (loaded, abs_path) = doc_with_path(&a.path)?;
+            serde_json::to_value(inspect::search_with_path(
+                &loaded,
+                Some(&abs_path),
                 &a.query,
                 a.case_sensitive,
                 a.start_page,
@@ -472,12 +479,35 @@ fn dispatch(call: Call) -> Result<Value> {
             let (file, _) = ws.open_pdf(&a.path)?;
             ws.dir(&dir, true)?;
             let mut files = Vec::new();
-            for (page, bytes) in render::pages_from_file(&file, &a.pages, a.dpi)? {
-                let path = dir.join(format!("page-{page}.png"));
-                ws.write(&path, a.overwrite, |writer| Ok(writer.write_all(&bytes)?))?;
-                files.push(json!({"page":page,"path":path}));
+            let mut warnings = Vec::new();
+            let mut actual_dpis = Vec::new();
+            for rendered in render::pages_from_file_detailed(&file, &a.pages, a.dpi)? {
+                let path = dir.join(format!("page-{}.png", rendered.page));
+                ws.write(&path, a.overwrite, |writer| {
+                    Ok(writer.write_all(&rendered.png)?)
+                })?;
+                if let Some(orig) = rendered.downsampled_from {
+                    warnings.push(format!(
+                        "page {} auto-downsampled from {} DPI to {} DPI to fit pixel limit",
+                        rendered.page, orig, rendered.dpi
+                    ));
+                }
+                actual_dpis.push(rendered.dpi);
+                files.push(json!({"page": rendered.page, "path": path, "dpi": rendered.dpi}));
             }
-            json!({"files":files,"dpi":a.dpi})
+            let reported_dpi = if actual_dpis.len() == 1
+                || actual_dpis.windows(2).all(|w| w[0] == w[1])
+            {
+                actual_dpis.first().copied().unwrap_or(a.dpi)
+            } else {
+                a.dpi
+            };
+            let mut out = json!({"files": files, "dpi": reported_dpi});
+            if !warnings.is_empty() {
+                out["requested_dpi"] = json!(a.dpi);
+                out["warnings"] = json!(warnings);
+            }
+            out
         }
         "pdf__watermark" => {
             let a: WatermarkArgs = serde_json::from_value(input)?;
