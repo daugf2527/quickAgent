@@ -1762,6 +1762,13 @@ impl QuickAgentApp {
                 }
                 Task::none()
             }
+            ExportTypesetPdf
+            | ExportTypesetPdfDone(_)
+            | TableSetCellValign(_)
+            | TableToggleKeepTogether
+            | TableApplyZebra
+            | SetImageAlign(_, _)
+            | InsertTocBlock => self.handle_word_ext(msg),
             ActionPoll(Err(_)) => {
                 self.state.word_studio.action_polling = false;
                 Task::none()

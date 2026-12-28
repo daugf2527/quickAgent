@@ -495,6 +495,13 @@ pub enum WordMessage {
     RevealFile,
     ExportMarkdown,
     ExportHtml,
+    ExportTypesetPdf,
+    ExportTypesetPdfDone(Result<String, String>),
+    TableSetCellValign(rust_docx::ast::VAlign),
+    TableToggleKeepTogether,
+    TableApplyZebra,
+    SetImageAlign(usize, Align),
+    InsertTocBlock,
     ActionPoll(Result<serde_json::Value, String>),
     AiSyncedReload {
         path: String,

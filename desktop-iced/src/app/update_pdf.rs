@@ -390,12 +390,23 @@ impl QuickAgentApp {
                 }
             }
             SetZoom(pct) => {
-                self.state.pdf_studio.zoom_pct = pct.clamp(70, 160);
+                self.state.pdf_studio.zoom_pct = pct.clamp(60, 180);
+                Task::none()
+            }
+            AdjustZoomDelta(delta) => {
+                let cur = self.state.pdf_studio.zoom_pct as i16;
+                self.state.pdf_studio.zoom_pct = (cur + delta).clamp(60, 180) as u16;
+                Task::none()
+            }
+            SetSinglePageView => {
+                self.state.pdf_studio.continuous_view = false;
+                self.state.pdf_studio.two_page_view = false;
                 Task::none()
             }
             ToggleContinuousView => {
                 self.state.pdf_studio.continuous_view = !self.state.pdf_studio.continuous_view;
                 if self.state.pdf_studio.continuous_view {
+                    self.state.pdf_studio.two_page_view = false;
                     let missing: Vec<u32> = self
                         .state
                         .pdf_studio
@@ -409,6 +420,32 @@ impl QuickAgentApp {
                         return self.schedule_pdf_page_render(missing, 130, false);
                     }
                 }
+                Task::none()
+            }
+            ToggleTwoPageView => {
+                self.state.pdf_studio.two_page_view = !self.state.pdf_studio.two_page_view;
+                if self.state.pdf_studio.two_page_view {
+                    self.state.pdf_studio.continuous_view = false;
+                    let cur = self.state.pdf_studio.current_page;
+                    let missing: Vec<u32> = [cur, cur + 1]
+                        .into_iter()
+                        .filter_map(|pno| {
+                            self.state
+                                .pdf_studio
+                                .pages
+                                .get(pno.saturating_sub(1))
+                                .filter(|p| p.image_handle.is_none())
+                                .map(|p| p.page_num)
+                        })
+                        .collect();
+                    if !missing.is_empty() {
+                        return self.schedule_pdf_page_render(missing, 130, false);
+                    }
+                }
+                Task::none()
+            }
+            ToggleEyeCare => {
+                self.state.pdf_studio.eye_care_mode = !self.state.pdf_studio.eye_care_mode;
                 Task::none()
             }
             ToggleTextDrawer => {

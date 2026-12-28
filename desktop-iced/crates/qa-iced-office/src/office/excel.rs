@@ -368,40 +368,48 @@ fn render_grid_row<'a>(
     let brand_deep = rgba(p.brand_deep);
     let coral = rgba(p.coral);
     let grid_border = rgba(p.ink_4).scale_alpha(0.22);
-    let row_h = ex.row_density.height_px();
-    let row_hdr_w = 42.0f32;
+    let zoom = (ex.zoom_pct as f32 / 100.0).clamp(0.75, 1.40);
+    let base_row_h = if ex.wrap_text {
+        (ex.row_density.height_px() * 1.45).max(42.0)
+    } else {
+        ex.row_density.height_px()
+    };
+    let row_h = base_row_h * zoom;
+    let row_hdr_w = if ex.show_headers { 42.0f32 } else { 0.0f32 };
 
     let active_row = r >= sel_range.start.row && r <= sel_range.end.row;
-    let mut r_row = row![
-        button(
-            container(
-                text(format!("{r}"))
-                    .size(10.5)
-                    .font(mono_font())
-                    .color(if active_row { brand_deep } else { ink3 }),
+    let mut r_row = row![].spacing(0);
+    if ex.show_headers {
+        r_row = r_row.push(
+            button(
+                container(
+                    text(format!("{r}"))
+                        .size(10.5)
+                        .font(mono_font())
+                        .color(if active_row { brand_deep } else { ink3 }),
+                )
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center),
             )
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .align_x(Alignment::Center)
-            .align_y(Alignment::Center),
-        )
-        .width(Length::Fixed(row_hdr_w))
-        .height(Length::Fixed(row_h))
-        .padding(0)
-        .style(move |_, _| button::Style {
-            background: Some(
-                if active_row { p.brand_soft } else { p.bg_tint_solid }.into(),
-            ),
-            border: Border {
-                color: grid_border,
-                width: 0.7,
-                radius: 0.0.into(),
-            },
-            ..button::Style::default()
-        })
-        .on_press(Message::Excel(SelectRow(r))),
-    ]
-    .spacing(0);
+            .width(Length::Fixed(row_hdr_w))
+            .height(Length::Fixed(row_h))
+            .padding(0)
+            .style(move |_, _| button::Style {
+                background: Some(
+                    if active_row { p.brand_soft } else { p.bg_tint_solid }.into(),
+                ),
+                border: Border {
+                    color: grid_border,
+                    width: 0.7,
+                    radius: 0.0.into(),
+                },
+                ..button::Style::default()
+            })
+            .on_press(Message::Excel(SelectRow(r))),
+        );
+    }
 
     let mut c = 1u32;
     while c <= col_count {
@@ -437,7 +445,18 @@ fn render_grid_row<'a>(
         if cell.is_some_and(|x| x.error) {
             fg = coral;
         }
-        let display = cell.map(|x| x.display.as_str()).unwrap_or("");
+        let formula_display = if ex.show_formulas {
+            cell.and_then(|x| x.formula.as_deref())
+                .map(|f| format!("={f}"))
+        } else {
+            None
+        };
+        let display = formula_display
+            .as_deref()
+            .unwrap_or_else(|| cell.map(|x| x.display.as_str()).unwrap_or(""));
+        if formula_display.is_some() {
+            fg = brand_deep;
+        }
         let is_bold = cell.is_some_and(|x| x.style.bold);
         let is_italic = cell.is_some_and(|x| x.style.italic);
         let is_num = cell.is_some_and(|x| matches!(x.value, Value::Number(_)));
@@ -446,23 +465,38 @@ fn render_grid_row<'a>(
             Some("right") => Alignment::End,
             Some("left") => Alignment::Start,
             _ => {
-                if is_num {
+                if is_num && formula_display.is_none() {
                     Alignment::End
                 } else {
                     Alignment::Start
                 }
             }
         };
-        let max_chars = ((cell_w - 14.0) / 7.2).max(6.0) as usize;
-        let clipped_text = truncate_display_units(display, max_chars);
+        let max_chars = ((cell_w - 14.0) / (7.2 * zoom)).max(6.0) as usize;
+        let clipped_text = if ex.wrap_text {
+            display.to_owned()
+        } else {
+            truncate_display_units(display, max_chars)
+        };
 
         let has_fill = cell.and_then(|x| x.style.fill.as_deref()).is_some();
+        let heatmap_bg = if ex.cond_format_heatmap && !has_fill {
+            match cell.map(|x| &x.value) {
+                Some(Value::Number(v)) if *v > 0.0 => Some(Color::from_rgba8(16, 185, 129, 0.14)),
+                Some(Value::Number(v)) if *v < 0.0 => Some(Color::from_rgba8(239, 68, 68, 0.14)),
+                _ => None,
+            }
+        } else {
+            None
+        };
         let cell_bg = if is_active_find {
             Color::from_rgba8(249, 115, 22, 0.34)
         } else if find_pos.is_some() {
             Color::from_rgba8(251, 191, 36, 0.28)
         } else if in_sel_range && !has_fill {
             p.brand_soft
+        } else if let Some(hbg) = heatmap_bg {
+            hbg
         } else {
             bg
         };
@@ -479,11 +513,15 @@ fn render_grid_row<'a>(
             1.8
         } else if in_sel_range {
             1.1
-        } else {
+        } else if ex.show_gridlines {
             0.7
+        } else {
+            0.0
         };
 
-        let mut font = if is_bold {
+        let mut font = if formula_display.is_some() {
+            mono_font()
+        } else if is_bold {
             semibold_font()
         } else if is_num {
             mono_font()
@@ -497,9 +535,13 @@ fn render_grid_row<'a>(
         let cell_btn = button(
             container(
                 text(clipped_text)
-                    .size(12.0)
+                    .size(12.0 * zoom)
                     .font(font)
-                    .wrapping(text::Wrapping::None)
+                    .wrapping(if ex.wrap_text {
+                        text::Wrapping::WordOrGlyph
+                    } else {
+                        text::Wrapping::None
+                    })
                     .shaping(text::Shaping::Advanced)
                     .color(fg),
             )
@@ -551,13 +593,14 @@ fn view_grid<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
         return container(space()).width(Length::Fill).height(Length::Fill).into();
     };
     let (row_count, col_count) = ex.grid_bounds();
+    let zoom = (ex.zoom_pct as f32 / 100.0).clamp(0.75, 1.40);
     let col_widths: Vec<f32> = (1..=col_count)
         .map(|c| {
             sheet
                 .widths
                 .get(&c)
-                .map(|w| (*w as f32 * 7.2).clamp(84.0, 260.0))
-                .unwrap_or(114.0)
+                .map(|w| (*w as f32 * 7.2 * zoom).clamp(72.0, 320.0))
+                .unwrap_or(114.0 * zoom)
         })
         .collect();
 
@@ -576,7 +619,7 @@ fn view_grid<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
     let ink3 = rgba(p.ink_3);
     let brand_deep = rgba(p.brand_deep);
     let grid_border = rgba(p.ink_4).scale_alpha(0.24);
-    let row_hdr_w = 42.0f32;
+    let row_hdr_w = if ex.show_headers { 42.0f32 } else { 0.0f32 };
     let total_w: f32 = row_hdr_w + col_widths.iter().sum::<f32>();
 
     let mut hdr_row = row![
@@ -641,7 +684,10 @@ fn view_grid<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
         })
     };
 
-    let mut pinned = column![hdr_row].spacing(0);
+    let mut pinned = column![].spacing(0);
+    if ex.show_headers {
+        pinned = pinned.push(hdr_row);
+    }
     let body_start = if sheet.frozen && row_count >= 1 {
         pinned = pinned.push(render_grid_row(
             ex,

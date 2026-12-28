@@ -525,6 +525,7 @@ impl QuickAgentApp {
             }
             SelectCell(row, col) => {
                 self.state.excel_studio.context_menu = None;
+                self.maybe_apply_excel_format_painter(row, col);
                 self.state.excel_studio.set_single_selection(Coord { row, col });
                 Task::none()
             }
@@ -1331,6 +1332,15 @@ impl QuickAgentApp {
                 }
                 Task::none()
             }
+            ToggleFormatPainter
+            | AdjustDecimals(_)
+            | DeduplicateColumn
+            | ToggleGridlines
+            | ToggleHeaders
+            | ToggleWrapText
+            | ToggleShowFormulas
+            | ToggleCondHeatmap
+            | SetZoom(_) => self.handle_excel_ext(msg),
             ActionPoll(Err(_)) => {
                 self.state.excel_studio.action_polling = false;
                 Task::none()

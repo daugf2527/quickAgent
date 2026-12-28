@@ -342,6 +342,7 @@ fn render_page_card<'a>(
     sheet_w: f32,
     is_current: bool,
     continuous: bool,
+    eye_care: bool,
     p: Palette,
 ) -> Element<'a, Message> {
     let ink1 = rgba(p.ink_1);
@@ -349,16 +350,34 @@ fn render_page_card<'a>(
     let brand = rgba(p.brand);
     let brand_deep = rgba(p.brand_deep);
     let pno = pg.page_num as usize;
+    let paper_bg = if eye_care {
+        Color::from_rgb8(250, 246, 234)
+    } else {
+        p.bg_paper
+    };
+    let img_frame_bg = if eye_care {
+        Color::from_rgb8(250, 246, 234)
+    } else {
+        Color::WHITE
+    };
+
+    let aspect = if pg.rotation.rem_euclid(180) == 90 {
+        pg.width_pt / pg.height_pt.max(1.0)
+    } else {
+        pg.height_pt / pg.width_pt.max(1.0)
+    };
+    let sheet_h = (sheet_w * aspect.clamp(0.45, 2.2)).round();
 
     let card: Element<'a, Message> = if let Some(handle) = &pg.image_handle {
         container(
             image(handle.clone())
                 .width(Length::Fixed(sheet_w))
+                .height(Length::Fixed(sheet_h))
                 .content_fit(ContentFit::Contain),
         )
         .padding(6)
         .style(move |_| {
-            flat_surface(Color::WHITE, 8.0.into()).border(Border {
+            flat_surface(img_frame_bg, 8.0.into()).border(Border {
                 color: if continuous && is_current {
                     brand
                 } else {
@@ -416,7 +435,7 @@ fn render_page_card<'a>(
         .width(Length::Fixed(sheet_w))
         .padding([32, 42])
         .style(move |_| {
-            flat_surface(p.bg_paper, 10.0.into()).border(Border {
+            flat_surface(paper_bg, 10.0.into()).border(Border {
                 color: if continuous && is_current {
                     brand
                 } else {
@@ -549,48 +568,58 @@ pub fn view_pdf_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messa
 
     let toolbar = container(
         row![
-            chip_btn("← 上页", false, p, Message::Pdf(PrevPage)),
+            chip_btn("←", false, p, Message::Pdf(PrevPage)),
             text_input("页码", &pdf.page_input)
                 .size(11.5)
                 .padding([4, 6])
-                .width(Length::Fixed(46.0))
+                .width(Length::Fixed(42.0))
                 .style(paper_input_style(p))
                 .on_input(|s| Message::Pdf(PageInputChanged(s)))
                 .on_submit(Message::Pdf(JumpToPageInput)),
-            chip_btn("跳转", false, p, Message::Pdf(JumpToPageInput)),
-            chip_btn("下页 →", false, p, Message::Pdf(NextPage)),
+            chip_btn("→", false, p, Message::Pdf(NextPage)),
             container(space().width(Length::Fixed(1.0)).height(Length::Fixed(16.0)))
                 .style(move |_| flat_surface(rgba(p.ink_4).scale_alpha(0.32), 1.0.into())),
+            chip_btn("−", false, p, Message::Pdf(AdjustZoomDelta(-15))),
             chip_btn("75%", pdf.zoom_pct == 75, p, Message::Pdf(SetZoom(75))),
             chip_btn("100%", pdf.zoom_pct == 100, p, Message::Pdf(SetZoom(100))),
             chip_btn("125%", pdf.zoom_pct == 125, p, Message::Pdf(SetZoom(125))),
-            chip_btn("150%", pdf.zoom_pct == 150, p, Message::Pdf(SetZoom(150))),
+            chip_btn("+", false, p, Message::Pdf(AdjustZoomDelta(15))),
+            chip_btn("适应宽", pdf.zoom_pct == 135, p, Message::Pdf(SetZoom(135))),
             container(space().width(Length::Fixed(1.0)).height(Length::Fixed(16.0)))
                 .style(move |_| flat_surface(rgba(p.ink_4).scale_alpha(0.32), 1.0.into())),
-            chip_btn("↷ 旋转", false, p, Message::Pdf(RotateCurrentPage(90))),
             chip_btn(
-                if pdf.continuous_view { "连续滚动" } else { "单页模式" },
-                pdf.continuous_view,
+                "单页",
+                !pdf.continuous_view && !pdf.two_page_view,
                 p,
-                Message::Pdf(ToggleContinuousView),
+                Message::Pdf(SetSinglePageView),
             ),
+            chip_btn("连续", pdf.continuous_view, p, Message::Pdf(ToggleContinuousView)),
+            chip_btn("双页", pdf.two_page_view, p, Message::Pdf(ToggleTwoPageView)),
+            chip_btn("护眼", pdf.eye_care_mode, p, Message::Pdf(ToggleEyeCare)),
+            container(space().width(Length::Fixed(1.0)).height(Length::Fixed(16.0)))
+                .style(move |_| flat_surface(rgba(p.ink_4).scale_alpha(0.32), 1.0.into())),
+            chip_btn("↶", false, p, Message::Pdf(RotateCurrentPage(-90))),
+            chip_btn("↷", false, p, Message::Pdf(RotateCurrentPage(90))),
+            chip_btn("↑页", false, p, Message::Pdf(MoveCurrentPage(-1))),
+            chip_btn("↓页", false, p, Message::Pdf(MoveCurrentPage(1))),
             chip_btn("文本层", pdf.show_text_drawer, p, Message::Pdf(ToggleTextDrawer)),
-            chip_btn("复制本页", false, p, Message::Pdf(CopyPageText)),
+            chip_btn("复制", false, p, Message::Pdf(CopyPageText)),
             space::horizontal(),
             text(dim_label)
                 .size(10.5)
                 .font(mono_font())
                 .color(ink3),
         ]
-        .spacing(5)
+        .spacing(4)
         .align_y(Alignment::Center)
-        .width(Length::Fill),
+        .width(Length::Fill)
+        .wrap(),
     )
     .padding([6, 10])
     .width(Length::Fill)
     .style(move |_| flat_surface(p.bg_tint_solid, 10.0.into()));
 
-    // Centered PDF page sheet(s): Single Page or Continuous Multi-Page Scroll
+    // Centered PDF page sheet(s): Single Page, Two-Page Spread, or Continuous Multi-Page Scroll
     let sheet_w = (620.0 * (pdf.zoom_pct as f32 / 100.0)).clamp(440.0, 960.0);
     let mut stage_col = column![]
         .spacing(16)
@@ -611,7 +640,7 @@ pub fn view_pdf_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messa
     } else if pdf.continuous_view {
         for pg in pdf.pages.iter().take(30) {
             let is_cur = pg.page_num as usize == pdf.current_page;
-            stage_col = stage_col.push(render_page_card(pg, sheet_w, is_cur, true, p));
+            stage_col = stage_col.push(render_page_card(pg, sheet_w, is_cur, true, pdf.eye_care_mode, p));
         }
         if pdf.pages.len() > 30 {
             stage_col = stage_col.push(
@@ -624,8 +653,19 @@ pub fn view_pdf_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messa
                 .shaping(text::Shaping::Advanced),
             );
         }
+    } else if pdf.two_page_view {
+        let spread_w = (sheet_w * 0.62).clamp(320.0, 480.0);
+        let left_idx = pdf.current_page.saturating_sub(1);
+        let mut spread = row![].spacing(14).align_y(Alignment::Start);
+        if let Some(pg1) = pdf.pages.get(left_idx) {
+            spread = spread.push(render_page_card(pg1, spread_w, true, true, pdf.eye_care_mode, p));
+        }
+        if let Some(pg2) = pdf.pages.get(left_idx + 1) {
+            spread = spread.push(render_page_card(pg2, spread_w, false, true, pdf.eye_care_mode, p));
+        }
+        stage_col = stage_col.push(spread);
     } else if let Some(pg) = cur_pg {
-        stage_col = stage_col.push(render_page_card(pg, sheet_w, true, false, p));
+        stage_col = stage_col.push(render_page_card(pg, sheet_w, true, false, pdf.eye_care_mode, p));
     }
 
     if pdf.show_text_drawer

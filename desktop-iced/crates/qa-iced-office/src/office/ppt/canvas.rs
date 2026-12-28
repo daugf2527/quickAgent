@@ -95,6 +95,7 @@ pub(super) struct SlideCanvas<'a> {
     pub editing: Option<usize>,
     pub base_width: f32,
     pub interactive: bool,
+    pub show_guides: bool,
 }
 
 impl SlideCanvas<'_> {
@@ -326,6 +327,24 @@ impl canvas::Program<Message> for SlideCanvas<'_> {
         let sz = bounds.size();
         let mut f = canvas::Frame::new(renderer, sz);
         f.fill_rectangle(Point::ORIGIN, sz, rgb(self.slide.background));
+
+        if self.show_guides && self.interactive {
+            let guide_stroke = canvas::Stroke::default()
+                .with_color(Color::from_rgba8(16, 185, 129, 0.34))
+                .with_width(1.0);
+            for frac in [0.25_f32, 0.50, 0.75] {
+                let x = sz.width * frac;
+                let y = sz.height * frac;
+                f.stroke(
+                    &canvas::Path::line(Point::new(x, 0.0), Point::new(x, sz.height)),
+                    guide_stroke,
+                );
+                f.stroke(
+                    &canvas::Path::line(Point::new(0.0, y), Point::new(sz.width, y)),
+                    guide_stroke,
+                );
+            }
+        }
 
         for (i, s) in self.slide.shapes.iter().enumerate() {
             let r = shape_rect(s, sz);
@@ -602,6 +621,7 @@ mod tests {
             editing: None,
             base_width: deck.width,
             interactive: true,
+            show_guides: false,
         };
         let bounds = Rectangle::new(Point::new(60., 80.), Size::new(800., 450.));
         let r = shape_rect(&paint.slide.shapes[0], bounds.size());

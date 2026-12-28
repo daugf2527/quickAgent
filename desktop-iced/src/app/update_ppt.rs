@@ -554,6 +554,32 @@ impl QuickAgentApp {
             }
             CanvasSelection(sel) => {
                 self.state.ppt_studio.context_menu = None;
+                if let (Some(idx), Some(style)) =
+                    (sel, self.state.ppt_studio.format_painter.take())
+                {
+                    self.state.ppt_studio.push_undo();
+                    if let Some(slide) = self
+                        .state
+                        .ppt_studio
+                        .deck
+                        .slides
+                        .get_mut(self.state.ppt_studio.current_slide)
+                        && let Some(shape) = slide.shapes.get_mut(idx)
+                    {
+                        shape.size = style.size;
+                        shape.bold = style.bold;
+                        shape.italic = style.italic;
+                        shape.underline = style.underline;
+                        shape.bullets = style.bullets;
+                        shape.align = style.align;
+                        shape.valign = style.valign;
+                        shape.fg = style.color;
+                        shape.fill = style.fill;
+                        shape.stroke = style.stroke;
+                        self.state.ppt_studio.dirty = true;
+                        self.state.ppt_studio.notice = Some("已套用格式刷样式到目标元素".into());
+                    }
+                }
                 self.state.ppt_studio.selected_shape = sel;
                 if self.state.ppt_studio.editing_shape != sel {
                     self.state.ppt_studio.editing_shape = None;
@@ -1082,6 +1108,94 @@ impl QuickAgentApp {
             }
             SetZoom(z) => {
                 self.state.ppt_studio.zoom_pct = z.clamp(50, 160);
+                Task::none()
+            }
+            AdjustZoomDelta(delta) => {
+                let cur = self.state.ppt_studio.zoom_pct as i16;
+                self.state.ppt_studio.zoom_pct = (cur + delta).clamp(50, 160) as u16;
+                Task::none()
+            }
+            ToggleGuides => {
+                self.state.ppt_studio.show_guides = !self.state.ppt_studio.show_guides;
+                Task::none()
+            }
+            ToggleFormatPainter => {
+                let ppt = &mut self.state.ppt_studio;
+                if ppt.format_painter.is_some() {
+                    ppt.format_painter = None;
+                    ppt.notice = Some("已关闭格式刷".into());
+                } else if let Some(s) = ppt.selected_shape() {
+                    ppt.format_painter = Some(PptFormatStyle {
+                        size: s.size,
+                        bold: s.bold,
+                        italic: s.italic,
+                        underline: s.underline,
+                        bullets: s.bullets,
+                        align: s.align,
+                        valign: s.valign,
+                        color: s.fg,
+                        fill: s.fill,
+                        stroke: s.stroke,
+                    });
+                    ppt.notice = Some("格式刷已就绪：点击任意目标元素即可套用样式".into());
+                } else {
+                    ppt.notice = Some("请先选中一个源元素再点击格式刷".into());
+                }
+                Task::none()
+            }
+            DistributeShapesH | DistributeShapesV => {
+                let horizontal = matches!(msg, DistributeShapesH);
+                let ppt = &mut self.state.ppt_studio;
+                let cur_slide = ppt.current_slide;
+                let count = ppt
+                    .deck
+                    .slides
+                    .get(cur_slide)
+                    .map(|s| s.shapes.len())
+                    .unwrap_or(0);
+                if count < 3 {
+                    ppt.notice = Some("当前页至少需要 3 个元素才能等距分布".into());
+                    return Task::none();
+                }
+                ppt.push_undo();
+                if let Some(slide) = ppt.deck.slides.get_mut(cur_slide) {
+                    let axis = if horizontal { 0 } else { 1 };
+                    let dim = if horizontal { 2 } else { 3 };
+                    let mut order: Vec<usize> = (0..slide.shapes.len()).collect();
+                    order.sort_by(|&a, &b| {
+                        slide.shapes[a].xywh[axis]
+                            .partial_cmp(&slide.shapes[b].xywh[axis])
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    });
+                    let first = slide.shapes[order[0]].xywh[axis];
+                    let last_idx = *order.last().unwrap();
+                    let last_end = slide.shapes[last_idx].xywh[axis]
+                        + slide.shapes[last_idx].xywh[dim];
+                    let total_span: f32 = order
+                        .iter()
+                        .map(|&i| slide.shapes[i].xywh[dim])
+                        .sum();
+                    let gap = (last_end - first - total_span) / (order.len() as f32 - 1.0);
+                    let mut cursor = first;
+                    for &idx in &order {
+                        slide.shapes[idx].xywh[axis] = cursor.clamp(0.0, 0.98);
+                        cursor += slide.shapes[idx].xywh[dim] + gap;
+                    }
+                    ppt.dirty = true;
+                    ppt.notice = Some(if horizontal {
+                        "已对本页元素执行水平等距分布".into()
+                    } else {
+                        "已对本页元素执行垂直等距分布".into()
+                    });
+                }
+                Task::none()
+            }
+            StartPresentFromFirst => {
+                let ppt = &mut self.state.ppt_studio;
+                ppt.current_slide = 0;
+                ppt.editing_shape = None;
+                ppt.presenting = true;
+                ppt.sync_editors_from_selection();
                 Task::none()
             }
             TogglePresent => {

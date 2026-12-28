@@ -25,6 +25,7 @@ mod update_editor_tabs;
 mod update_lsp;
 mod update_terminal;
 mod update_excel;
+mod update_excel_ext;
 mod update_git_daily;
 mod update_import;
 mod update_markdown;
@@ -44,6 +45,7 @@ mod update_studio3d;
 mod session_switch;
 mod update_ssh;
 mod update_word;
+mod update_word_ext;
 mod update_weather;
 #[cfg(test)]
 mod tests;

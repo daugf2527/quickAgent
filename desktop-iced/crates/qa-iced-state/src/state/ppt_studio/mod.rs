@@ -172,6 +172,12 @@ pub enum PptMessage {
     ResizeShape { dw: f32, dh: f32 },
     NotesAction(text_editor::Action),
     SetZoom(u16),
+    AdjustZoomDelta(i16),
+    ToggleGuides,
+    ToggleFormatPainter,
+    DistributeShapesH,
+    DistributeShapesV,
+    StartPresentFromFirst,
     TogglePresent,
     TogglePresentNotes,
     SetRibbonTab(PptRibbonTab),
@@ -196,6 +202,20 @@ pub enum PptMessage {
 }
 
 #[derive(Debug, Clone)]
+pub struct PptFormatStyle {
+    pub size: f32,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub bullets: bool,
+    pub align: PptAlign,
+    pub valign: PptVAlign,
+    pub color: u32,
+    pub fill: Option<u32>,
+    pub stroke: Option<u32>,
+}
+
+#[derive(Debug, Clone)]
 struct PptSnapshot {
     slides: Vec<PptSlide>,
     current_slide: usize,
@@ -217,6 +237,8 @@ pub struct PptStudioState {
     pub presenting: bool,
     pub present_show_notes: bool,
     pub zoom_pct: u16,
+    pub show_guides: bool,
+    pub format_painter: Option<PptFormatStyle>,
     pub current_path: Option<String>,
     pub new_file_path: String,
     pub deck: PptDeck,
@@ -275,6 +297,8 @@ impl Default for PptStudioState {
             presenting: false,
             present_show_notes: false,
             zoom_pct: 100,
+            show_guides: false,
+            format_painter: None,
             current_path: None,
             new_file_path: "decks/untitled.pptx".to_string(),
             deck,

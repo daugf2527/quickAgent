@@ -171,16 +171,25 @@ pub(super) fn view_ribbon<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
         WordRibbonTab::Smart => view_ribbon_smart(app, p),
     };
 
-    container(
-        column![
-            tab_strip,
-            container(space().width(Length::Fill).height(Length::Fixed(1.0)))
-                .style(move |_| flat_surface(rgba(p.ink_4).scale_alpha(0.16), 0.0.into())),
-            body,
-        ]
-        .spacing(6)
-        .width(Length::Fill),
-    )
+    let mut content = column![
+        tab_strip,
+        container(space().width(Length::Fill).height(Length::Fixed(1.0)))
+            .style(move |_| flat_surface(rgba(p.ink_4).scale_alpha(0.16), 0.0.into())),
+        body,
+    ]
+    .spacing(6)
+    .width(Length::Fill);
+
+    if let Some(ctx_bar) = view_contextual_table_bar(app, p) {
+        content = content
+            .push(
+                container(space().width(Length::Fill).height(Length::Fixed(1.0)))
+                    .style(move |_| flat_surface(rgba(p.brand).scale_alpha(0.22), 0.0.into())),
+            )
+            .push(ctx_bar);
+    }
+
+    container(content)
     .padding([6, 10])
     .width(Length::Fill)
     .style(move |_| {
@@ -197,6 +206,105 @@ fn sep<'a>(p: Palette) -> Element<'a, Message> {
     container(space().width(Length::Fixed(1.0)).height(Length::Fixed(16.0)))
         .style(move |_| flat_surface(rgba(p.ink_4).scale_alpha(0.24), 1.0.into()))
         .into()
+}
+
+/// Contextual Table Tools strip shown ONLY when a `Block::Table` is selected,
+/// keeping the ribbon clean during normal text writing while exposing full WPS-grade
+/// table controls (rows/cols, merge/split, vertical align `valign`, keep-together, borders, zebra).
+fn view_contextual_table_bar<'a>(
+    app: &'a AppRuntime,
+    p: Palette,
+) -> Option<Element<'a, Message>> {
+    use WordMessage::*;
+    use rust_docx::ast::VAlign;
+    let wd = &app.word_studio;
+    let idx = wd.selected_block?;
+    let Block::Table {
+        rows,
+        keep_together,
+        ..
+    } = wd.document.blocks.get(idx)?
+    else {
+        return None;
+    };
+    let cur_valign = wd
+        .selected_cell
+        .and_then(|(r, c)| rows.get(r).and_then(|row| row.cells.get(c)))
+        .map(|cell| cell.valign)
+        .unwrap_or(VAlign::Center);
+    let cur_border = wd.table_border_style(idx);
+    let keep_on = keep_together.unwrap_or(rows.len() <= 14);
+    let brand_deep = rgba(p.brand_deep);
+
+    Some(
+        container(
+            row![
+                text("表格工具")
+                    .size(11.0)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(brand_deep),
+                pill_group(
+                    row![
+                        seg_btn("＋行", false, p, Message::Word(TableAddRow)),
+                        seg_btn("−行", false, p, Message::Word(TableRemoveRow)),
+                        seg_btn("＋列", false, p, Message::Word(TableAddCol)),
+                        seg_btn("−列", false, p, Message::Word(TableRemoveCol)),
+                        seg_btn("合并", false, p, Message::Word(TableToggleMergeRight)),
+                        seg_btn("拆格", false, p, Message::Word(TableSplitCell)),
+                    ]
+                    .spacing(1)
+                    .into(),
+                    p,
+                ),
+                pill_group(
+                    row![
+                        seg_btn("顶对齐", cur_valign == VAlign::Top, p, Message::Word(TableSetCellValign(VAlign::Top))),
+                        seg_btn("垂直居中", cur_valign == VAlign::Center, p, Message::Word(TableSetCellValign(VAlign::Center))),
+                        seg_btn("底对齐", cur_valign == VAlign::Bottom, p, Message::Word(TableSetCellValign(VAlign::Bottom))),
+                    ]
+                    .spacing(1)
+                    .into(),
+                    p,
+                ),
+                pill_group(
+                    row![
+                        seg_btn("全边框", cur_border == WordTableBorderStyle::FullGrid, p, Message::Word(SetTableBorderStyle(WordTableBorderStyle::FullGrid))),
+                        seg_btn("三线表", cur_border == WordTableBorderStyle::ThreeLine, p, Message::Word(SetTableBorderStyle(WordTableBorderStyle::ThreeLine))),
+                        seg_btn("无边框", cur_border == WordTableBorderStyle::Borderless, p, Message::Word(SetTableBorderStyle(WordTableBorderStyle::Borderless))),
+                        seg_btn("斑马纹", false, p, Message::Word(TableApplyZebra)),
+                    ]
+                    .spacing(1)
+                    .into(),
+                    p,
+                ),
+                chip_btn(
+                    if keep_on { "✓ 防跨页" } else { "允许跨页" },
+                    keep_on,
+                    p,
+                    Message::Word(TableToggleKeepTogether),
+                ),
+                button(
+                    text("删除表格")
+                        .size(10.5)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(rgba(p.coral)),
+                )
+                .padding([3, 8])
+                .style(flat_button(p.coral_soft, p.bg_tint_hover, rgba(p.coral), 6.0.into()))
+                .on_press(Message::Word(DeleteTable)),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .width(Length::Fill)
+            .wrap(),
+        )
+        .padding([4, 8])
+        .width(Length::Fill)
+        .style(move |_| flat_surface(p.brand_soft, 7.0.into()))
+        .into(),
+    )
 }
 
 fn view_ribbon_home<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
@@ -514,6 +622,7 @@ fn view_ribbon_insert<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
             p,
         ),
         chip_btn("一键生成目录", false, p, Message::Word(InsertToc)),
+        chip_btn("+ 动态目录块", false, p, Message::Word(InsertTocBlock)),
         sep(p),
         text("超链接").size(10.5).color(ink3).shaping(text::Shaping::Advanced),
         text_input("https://example.com", &wd.link_url_draft)
@@ -794,6 +903,8 @@ fn view_ribbon_smart<'a>(_app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
         pill_group(
             row![
                 seg_btn("一键生成目录", false, p, Message::Word(InsertToc)),
+                seg_btn("动态目录块", false, p, Message::Word(InsertTocBlock)),
+                seg_btn("导出 PDF (Typst)", false, p, Message::Word(ExportTypesetPdf)),
                 seg_btn("导出 MD", false, p, Message::Word(ExportMarkdown)),
                 seg_btn("导出 HTML", false, p, Message::Word(ExportHtml)),
                 seg_btn("定位文件", false, p, Message::Word(RevealFile)),
@@ -1026,14 +1137,21 @@ pub(super) fn view_status_bar<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a
         .push(mode_chip(WordViewMode::Continuous))
         .push(mode_chip(WordViewMode::Reading))
         .push(sep(p))
+        .push(seg_btn("−", false, p, Message::Word(AdjustZoomDelta(-10))))
         .push(zoom_chip(75))
         .push(zoom_chip(85))
         .push(zoom_chip(100))
         .push(zoom_chip(115))
-        .push(zoom_chip(130));
+        .push(zoom_chip(130))
+        .push(seg_btn("+", false, p, Message::Word(AdjustZoomDelta(10))));
 
     container(bar)
-        .padding([4, 12])
+        .padding(iced::Padding {
+            top: 4.0,
+            right: 58.0,
+            bottom: 4.0,
+            left: 12.0,
+        })
         .width(Length::Fill)
         .style(move |_| {
             flat_surface(p.bg_paper, 8.0.into()).border(Border {

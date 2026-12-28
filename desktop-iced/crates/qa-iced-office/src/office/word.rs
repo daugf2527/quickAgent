@@ -420,9 +420,17 @@ fn render_object<'a>(app: &'a AppRuntime, idx: usize, block: &'a Block, p: Palet
                     } else {
                         Color::TRANSPARENT
                     };
-                    line = line.push(container(cell_body).width(Length::FillPortion(span)).style(move |_| {
-                        flat_surface(cell_bg, 0.0.into())
-                    }));
+                    let valign = match cell.valign {
+                        rust_docx::ast::VAlign::Top => Alignment::Start,
+                        rust_docx::ast::VAlign::Center => Alignment::Center,
+                        rust_docx::ast::VAlign::Bottom => Alignment::End,
+                    };
+                    line = line.push(
+                        container(cell_body)
+                            .width(Length::FillPortion(span))
+                            .align_y(valign)
+                            .style(move |_| flat_surface(cell_bg, 0.0.into())),
+                    );
                     let grid_w = match border_style {
                         WordTableBorderStyle::FullGrid => 0.65,
                         WordTableBorderStyle::ThreeLine | WordTableBorderStyle::Borderless => 0.0,
@@ -459,8 +467,14 @@ fn render_object<'a>(app: &'a AppRuntime, idx: usize, block: &'a Block, p: Palet
             }
             Some(table.into())
         }
-        Block::Image { media_id, width_px, alt, .. } => {
+        Block::Image { media_id, width_px, alt, align, .. } => {
             let selected = wd.selected_block == Some(idx);
+            let cur_align = align.unwrap_or(rust_docx::ast::Align::Center);
+            let h_align = match cur_align {
+                rust_docx::ast::Align::Left => Alignment::Start,
+                rust_docx::ast::Align::Right => Alignment::End,
+                rust_docx::ast::Align::Center | rust_docx::ast::Align::Justify => Alignment::Center,
+            };
             let body: Element<'a, Message> = if let Some(handle) = wd.media_handles.get(media_id) {
                 image(handle.clone()).width(Length::Fixed((*width_px as f32).clamp(10., 610.))).into()
             } else {
@@ -476,12 +490,15 @@ fn render_object<'a>(app: &'a AppRuntime, idx: usize, block: &'a Block, p: Palet
                     6.0.into(),
                 ))
                 .on_press(Message::Word(SelectBlock(idx)));
-            let mut col = column![img_btn].spacing(6).align_x(Alignment::Center);
+            let mut col = column![img_btn].spacing(6).align_x(h_align);
             if selected {
                 let w = *width_px;
                 col = col.push(
                     container(
                         row![
+                            chip_btn("左", cur_align == rust_docx::ast::Align::Left, p, Message::Word(SetImageAlign(idx, rust_docx::ast::Align::Left))),
+                            chip_btn("中", cur_align == rust_docx::ast::Align::Center, p, Message::Word(SetImageAlign(idx, rust_docx::ast::Align::Center))),
+                            chip_btn("右", cur_align == rust_docx::ast::Align::Right, p, Message::Word(SetImageAlign(idx, rust_docx::ast::Align::Right))),
                             chip_btn("小 240px", (w - 240.0).abs() < 25.0, p, Message::Word(SetImageWidth(idx, 240.0))),
                             chip_btn("中 420px", (w - 420.0).abs() < 25.0, p, Message::Word(SetImageWidth(idx, 420.0))),
                             chip_btn("全宽 580px", w >= 540.0, p, Message::Word(SetImageWidth(idx, 580.0))),
@@ -509,7 +526,83 @@ fn render_object<'a>(app: &'a AppRuntime, idx: usize, block: &'a Block, p: Palet
                     }),
                 );
             }
-            Some(container(col).center_x(Length::Fill).into())
+            Some(container(col).width(Length::Fill).align_x(h_align).into())
+        }
+        Block::Toc { title, depth, .. } => {
+            let selected = wd.selected_block == Some(idx);
+            let max_depth = depth.unwrap_or(3);
+            let toc_title = title.as_deref().unwrap_or("目录");
+            let mut entries = column![
+                row![
+                    text(toc_title)
+                        .size(14.0)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink),
+                    space::horizontal(),
+                    text(format!("动态目录块 · 1–{max_depth} 级（导出 PDF 自动生成页码）"))
+                        .size(10.0)
+                        .shaping(text::Shaping::Advanced)
+                        .color(rgba(p.brand_deep)),
+                ]
+                .align_y(Alignment::Center)
+                .width(Length::Fill),
+            ]
+            .spacing(4)
+            .width(Length::Fill);
+            let mut count = 0usize;
+            for item in &wd.outline {
+                if item.level <= max_depth {
+                    let indent = (item.level.saturating_sub(1) as f32) * 14.0;
+                    entries = entries.push(
+                        row![
+                            space().width(Length::Fixed(indent)),
+                            text(&item.title)
+                                .size(11.5)
+                                .shaping(text::Shaping::Advanced)
+                                .color(rgba(p.ink_2)),
+                        ]
+                        .width(Length::Fill),
+                    );
+                    count += 1;
+                    if count >= 12 {
+                        break;
+                    }
+                }
+            }
+            if count == 0 {
+                entries = entries.push(
+                    text("（添加 H1–H3 标题后此处自动汇总目录）")
+                        .size(11.0)
+                        .shaping(text::Shaping::Advanced)
+                        .color(rgba(p.ink_3)),
+                );
+            }
+            Some(
+                button(entries)
+                    .width(Length::Fill)
+                    .padding([10, 14])
+                    .style(move |_, status| {
+                        let mut st = flat_button(
+                            if selected { p.brand_soft } else { p.bg_tint_solid },
+                            p.bg_tint_hover,
+                            ink,
+                            8.0.into(),
+                        )(&iced::Theme::Light, status);
+                        st.border = Border {
+                            color: if selected {
+                                rgba(p.brand)
+                            } else {
+                                rgba(p.ink_4).scale_alpha(0.28)
+                            },
+                            width: if selected { 1.5 } else { 1.0 },
+                            radius: 8.0.into(),
+                        };
+                        st
+                    })
+                    .on_press(Message::Word(SelectBlock(idx)))
+                    .into(),
+            )
         }
         _ => None,
     }
@@ -835,6 +928,7 @@ pub fn view_word_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mess
             Message::Word(ToggleReviewPanel),
         ),
         chip_btn("属性", wd.inspector_open, p, Message::Word(ToggleInspector)),
+        chip_btn("导出 PDF", false, p, Message::Word(ExportTypesetPdf)),
         crate::views::ui::view_studio_download_button(
             wd.file_path.as_deref(),
             app.active_workspace(),

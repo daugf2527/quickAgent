@@ -236,6 +236,12 @@ fn view_ribbon_home<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message>
             .on_press_maybe((!ex.redo_stack.is_empty()).then_some(Message::Excel(Redo))),
             seg_btn("复制", false, p, Message::Excel(CopySelectionTsv)),
             seg_btn("粘贴", false, p, Message::Excel(PasteClipboardTsv)),
+            seg_btn(
+                if ex.format_painter.is_some() { "✓ 格式刷" } else { "格式刷" },
+                ex.format_painter.is_some(),
+                p,
+                Message::Excel(ToggleFormatPainter),
+            ),
             seg_btn("清格式", false, p, Message::Excel(ClearFormatting)),
         ]
         .spacing(1)
@@ -264,7 +270,20 @@ fn view_ribbon_home<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message>
                 p,
                 Message::Excel(ToggleMerge),
             ),
+            seg_btn("自动换行", ex.wrap_text, p, Message::Excel(ToggleWrapText)),
             seg_btn("向下填充", multi_row_sel, p, Message::Excel(FillDown)),
+        ]
+        .spacing(1)
+        .into(),
+        p,
+    );
+
+    let num_grp = pill_group(
+        row![
+            seg_btn("%", cur_fmt == ExcelNumberFormat::Percent, p, Message::Excel(SetNumberFormat(ExcelNumberFormat::Percent))),
+            seg_btn(",", cur_fmt == ExcelNumberFormat::IntegerGrouped, p, Message::Excel(SetNumberFormat(ExcelNumberFormat::IntegerGrouped))),
+            seg_btn(".0+", false, p, Message::Excel(AdjustDecimals(1))),
+            seg_btn(".0−", false, p, Message::Excel(AdjustDecimals(-1))),
         ]
         .spacing(1)
         .into(),
@@ -280,7 +299,8 @@ fn view_ribbon_home<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message>
             |fmt| Message::Excel(SetNumberFormat(fmt)),
             p,
         )
-        .width(Length::Fixed(88.0)),
+        .width(Length::Fixed(84.0)),
+        num_grp,
         cell_grp,
         sep(p),
         text("字色").size(10.0).color(ink3).shaping(text::Shaping::Advanced),
@@ -354,6 +374,7 @@ fn view_ribbon_data<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message>
             row![
                 seg_btn("升序 ↑", false, p, Message::Excel(SortColumn(true))),
                 seg_btn("降序 ↓", false, p, Message::Excel(SortColumn(false))),
+                seg_btn("列去重", false, p, Message::Excel(DeduplicateColumn)),
             ]
             .spacing(2)
             .into(),
@@ -362,9 +383,18 @@ fn view_ribbon_data<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message>
         text_input("筛选当前表行…", &ex.row_filter)
             .size(11.5)
             .padding([4, 8])
-            .width(Length::Fixed(150.0))
+            .width(Length::Fixed(140.0))
             .style(paper_input_style(p))
             .on_input(|s| Message::Excel(RowFilterChanged(s))),
+        pill_group(
+            row![
+                seg_btn("条件色阶", ex.cond_format_heatmap, p, Message::Excel(ToggleCondHeatmap)),
+                seg_btn("显示公式", ex.show_formulas, p, Message::Excel(ToggleShowFormulas)),
+            ]
+            .spacing(2)
+            .into(),
+            p,
+        ),
         sep(p),
         text("导入导出").size(10.5).color(ink3).shaping(text::Shaping::Advanced),
         pill_group(
@@ -399,6 +429,17 @@ fn view_ribbon_view<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message>
             p,
             Message::Excel(ToggleFreezeFirstRow),
         ),
+        pill_group(
+            row![
+                seg_btn("网格线", ex.show_gridlines, p, Message::Excel(ToggleGridlines)),
+                seg_btn("行列标", ex.show_headers, p, Message::Excel(ToggleHeaders)),
+                seg_btn("显示公式", ex.show_formulas, p, Message::Excel(ToggleShowFormulas)),
+                seg_btn("自动换行", ex.wrap_text, p, Message::Excel(ToggleWrapText)),
+            ]
+            .spacing(2)
+            .into(),
+            p,
+        ),
         sep(p),
         text("列宽").size(10.5).color(ink3).shaping(text::Shaping::Advanced),
         pill_group(
@@ -412,7 +453,7 @@ fn view_ribbon_view<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message>
             p,
         ),
         sep(p),
-        text("行高密度").size(10.5).color(ink3).shaping(text::Shaping::Advanced),
+        text("行高").size(10.5).color(ink3).shaping(text::Shaping::Advanced),
         pill_group(
             row![
                 seg_btn("紧凑", ex.row_density == ExcelRowDensity::Compact, p, Message::Excel(SetRowDensity(ExcelRowDensity::Compact))),
@@ -420,6 +461,19 @@ fn view_ribbon_view<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message>
                 seg_btn("宽松", ex.row_density == ExcelRowDensity::Relaxed, p, Message::Excel(SetRowDensity(ExcelRowDensity::Relaxed))),
             ]
             .spacing(2)
+            .into(),
+            p,
+        ),
+        sep(p),
+        text("缩放").size(10.5).color(ink3).shaping(text::Shaping::Advanced),
+        pill_group(
+            row![
+                seg_btn("85%", ex.zoom_pct == 85, p, Message::Excel(SetZoom(85))),
+                seg_btn("100%", ex.zoom_pct == 100, p, Message::Excel(SetZoom(100))),
+                seg_btn("115%", ex.zoom_pct == 115, p, Message::Excel(SetZoom(115))),
+                seg_btn("130%", ex.zoom_pct == 130, p, Message::Excel(SetZoom(130))),
+            ]
+            .spacing(1)
             .into(),
             p,
         ),

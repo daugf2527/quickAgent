@@ -129,11 +129,14 @@ pub(super) fn view_ribbon<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
 
     tab_strip = tab_strip
         .push(space::horizontal())
+        .push(chip_btn("参考线", ppt.show_guides, p, Message::Ppt(ToggleGuides)))
         .push(pill_group(
             row![
+                seg_btn("−", false, p, Message::Ppt(AdjustZoomDelta(-15))),
                 seg_btn("75%", ppt.zoom_pct == 75, p, Message::Ppt(SetZoom(75))),
                 seg_btn("100%", ppt.zoom_pct == 100, p, Message::Ppt(SetZoom(100))),
                 seg_btn("125%", ppt.zoom_pct == 125, p, Message::Ppt(SetZoom(125))),
+                seg_btn("+", false, p, Message::Ppt(AdjustZoomDelta(15))),
             ]
             .spacing(1)
             .into(),
@@ -214,6 +217,12 @@ fn view_ribbon_home<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message>
             .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 6.0.into()))
             .on_press_maybe(ppt.can_redo().then_some(Message::Ppt(Redo))),
             seg_btn("复制元素", false, p, Message::Ppt(DuplicateSelectedShape)),
+            seg_btn(
+                if ppt.format_painter.is_some() { "✓ 格式刷" } else { "格式刷" },
+                ppt.format_painter.is_some(),
+                p,
+                Message::Ppt(ToggleFormatPainter),
+            ),
             seg_btn("删除", false, p, Message::Ppt(DeleteSelectedShape)),
         ]
         .spacing(1)
@@ -252,6 +261,8 @@ fn view_ribbon_home<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message>
             seg_btn("置底", false, p, Message::Ppt(ReorderShape(ZOrderOp::SendToBack))),
             seg_btn("水平居中", false, p, Message::Ppt(AlignShape(AlignOnSlide::CenterH))),
             seg_btn("垂直居中", false, p, Message::Ppt(AlignShape(AlignOnSlide::CenterV))),
+            seg_btn("水平均分", false, p, Message::Ppt(DistributeShapesH)),
+            seg_btn("垂直均分", false, p, Message::Ppt(DistributeShapesV)),
         ]
         .spacing(1)
         .into(),
@@ -383,6 +394,7 @@ fn view_ribbon_slideshow<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mes
         PptViewMode::Grid
     };
     row![
+        chip_btn("▶ 从头放映", false, p, Message::Ppt(StartPresentFromFirst)),
         chip_btn("▶ 从当前页放映", ppt.presenting, p, Message::Ppt(TogglePresent)),
         chip_btn(
             if ppt.view_mode == PptViewMode::Grid { "返回画布" } else { "网格总览" },

@@ -148,6 +148,7 @@ fn view_sidebar<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                         editing: None,
                         base_width: ppt.deck.width,
                         interactive: false,
+                        show_guides: false,
                     })
                     .width(Length::Fixed(186.0))
                     .height(Length::Fixed(105.0)),
@@ -595,6 +596,7 @@ fn view_grid_sorter<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message>
                     editing: None,
                     base_width: ppt.deck.width,
                     interactive: false,
+                    show_guides: false,
                 })
                 .width(Length::Fixed(248.0))
                 .height(Length::Fixed(140.0)),
@@ -705,6 +707,7 @@ fn view_stage<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
         editing: None,
         base_width: ppt.deck.width,
         interactive: true,
+        show_guides: ppt.show_guides,
     })
     .width(Length::Fixed(slide_w))
     .height(Length::Fixed(slide_h));
@@ -856,6 +859,7 @@ fn view_presentation_mode<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
             editing: None,
             base_width: ppt.deck.width,
             interactive: false,
+            show_guides: false,
         })
         .width(Length::Fixed(w))
         .height(Length::Fixed(h)),
