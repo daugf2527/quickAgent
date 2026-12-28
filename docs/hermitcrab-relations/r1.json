@@ -1,0 +1,1261 @@
+{
+  "reference_cases": 6,
+  "max_abs": 5.5730342864990234e-06,
+  "hce1": "ee01bfeff07f286f1526faefc6ccb7d6237499ba0d3d110e9025bf64de787443",
+  "hcom1": "5d1137a0a3e4ed6a6ad1d6ec2fbd7e904b585e364ece326a7e5100c22baca293",
+  "feature_rank": 12,
+  "torch": "2.2.0+cu121",
+  "device": "cuda:0",
+  "actions": [
+    "打开红灯",
+    "打开绿灯",
+    "打开蓝灯",
+    "关闭红灯",
+    "关闭绿灯",
+    "关闭蓝灯",
+    "切换红灯",
+    "切换绿灯",
+    "切换蓝灯",
+    "若红灯亮则切换绿灯",
+    "若绿灯亮则切换蓝灯",
+    "若蓝灯亮则切换红灯"
+  ],
+  "seeds": [
+    11,
+    29,
+    47,
+    71,
+    101
+  ],
+  "source": {
+    "world.py": "783f277ad260fc95edaf848caf50e8a59774ac7a9b49c77c771938a1e54ca5ce",
+    "backbone.py": "b47a324af489b95f2672499204d221b17d16a53e8f4ae2bc66aa88481f25507b",
+    "train.py": "20e1653aa8727e8428c2261c5aeafbca5040eba07434da7d7886ff1ea28ee2d9"
+  },
+  "rounds": 16,
+  "batch": 8,
+  "updates": 16,
+  "roots": 48,
+  "runs": [
+    {
+      "seed": 11,
+      "mode": "original",
+      "seconds": 1.19,
+      "curve": [
+        {
+          "queries": 16,
+          "endpoint": 0.1484375,
+          "whole_map": 0.0260416679084301
+        },
+        {
+          "queries": 32,
+          "endpoint": 0.1432291716337204,
+          "whole_map": 0.0260416679084301
+        },
+        {
+          "queries": 48,
+          "endpoint": 0.1647135466337204,
+          "whole_map": 0.0260416679084301
+        },
+        {
+          "queries": 64,
+          "endpoint": 0.1588541716337204,
+          "whole_map": 0.0260416679084301
+        },
+        {
+          "queries": 80,
+          "endpoint": 0.1393229216337204,
+          "whole_map": 0.0260416679084301
+        },
+        {
+          "queries": 96,
+          "endpoint": 0.146484375,
+          "whole_map": 0.0260416679084301
+        },
+        {
+          "queries": 112,
+          "endpoint": 0.1751302182674408,
+          "whole_map": 0.0260416679084301
+        },
+        {
+          "queries": 128,
+          "endpoint": 0.1790364682674408,
+          "whole_map": 0.02083333395421505
+        }
+      ],
+      "single_step": 0,
+      "loss": 0.6488202214241028,
+      "sha256": "05c7be6bd55a007fffbc894aa92efd5b694293ef95cbaa6fea44942335e5554c",
+      "blind": {
+        "endpoint": 0.15478515625,
+        "whole_map": 0.0703125,
+        "equivalent_n": 370,
+        "equivalent": 0.37837839126586914,
+        "order_sensitive_n": 142,
+        "order_sensitive": 0.6197183132171631,
+        "partial_n": 47,
+        "partial": 0.6382978558540344,
+        "both_maps": 0.033203125
+      }
+    },
+    {
+      "seed": 11,
+      "mode": "uniform",
+      "seconds": 1.182,
+      "curve": [
+        {
+          "queries": 16,
+          "endpoint": 0.1302083432674408,
+          "whole_map": 0.02083333395421505
+        },
+        {
+          "queries": 32,
+          "endpoint": 0.1705729216337204,
+          "whole_map": 0.0364583358168602
+        },
+        {
+          "queries": 48,
+          "endpoint": 0.2154947966337204,
+          "whole_map": 0.0572916679084301
+        },
+        {
+          "queries": 64,
+          "endpoint": 0.2154947966337204,
+          "whole_map": 0.0520833358168602
+        },
+        {
+          "queries": 80,
+          "endpoint": 0.2213541716337204,
+          "whole_map": 0.046875
+        },
+        {
+          "queries": 96,
+          "endpoint": 0.203125,
+          "whole_map": 0.0520833358168602
+        },
+        {
+          "queries": 112,
+          "endpoint": 0.1979166716337204,
+          "whole_map": 0.0364583358168602
+        },
+        {
+          "queries": 128,
+          "endpoint": 0.2135416716337204,
+          "whole_map": 0.010416666977107525
+        }
+      ],
+      "single_step": 4,
+      "loss": 0.5744985938072205,
+      "sha256": "b6e5f232ffcf2d75a50362a4e8b873a70d0e5428a1d7243a2561a5f5e5da42fa",
+      "blind": {
+        "endpoint": 0.181396484375,
+        "whole_map": 0.064453125,
+        "equivalent_n": 370,
+        "equivalent": 0.3054054081439972,
+        "order_sensitive_n": 142,
+        "order_sensitive": 0.7816901206970215,
+        "partial_n": 47,
+        "partial": 0.7872340083122253,
+        "both_maps": 0.01953125
+      }
+    },
+    {
+      "seed": 11,
+      "mode": "shortest",
+      "seconds": 1.23,
+      "curve": [
+        {
+          "queries": 16,
+          "endpoint": 0.162109375,
+          "whole_map": 0.0364583358168602
+        },
+        {
+          "queries": 32,
+          "endpoint": 0.1920572966337204,
+          "whole_map": 0.046875
+        },
+        {
+          "queries": 48,
+          "endpoint": 0.1731770932674408,
+          "whole_map": 0.0260416679084301
+        },
+        {
+          "queries": 64,
+          "endpoint": 0.1940104216337204,
+          "whole_map": 0.0364583358168602
+        },
+        {
+          "queries": 80,
+          "endpoint": 0.240234375,
+          "whole_map": 0.0364583358168602
+        },
+        {
+          "queries": 96,
+          "endpoint": 0.3483073115348816,
+          "whole_map": 0.0572916679084301
+        },
+        {
+          "queries": 112,
+          "endpoint": 0.392578125,
+          "whole_map": 0.0572916679084301
+        },
+        {
+          "queries": 128,
+          "endpoint": 0.4049479365348816,
+          "whole_map": 0.0677083358168602
+        }
+      ],
+      "single_step": 96,
+      "loss": 0.31193849444389343,
+      "sha256": "312d66b5b1688f5d52a948c3a7bf5fbaf4ddf4e62175e16127a185d59309700d",
+      "blind": {
+        "endpoint": 0.3857421875,
+        "whole_map": 0.166015625,
+        "equivalent_n": 370,
+        "equivalent": 0.31081080436706543,
+        "order_sensitive_n": 142,
+        "order_sensitive": 0.8450704216957092,
+        "partial_n": 47,
+        "partial": 0.8085106015205383,
+        "both_maps": 0.09765625
+      }
+    },
+    {
+      "seed": 11,
+      "mode": "curious",
+      "seconds": 1.349,
+      "curve": [
+        {
+          "queries": 16,
+          "endpoint": 0.15625,
+          "whole_map": 0.015625
+        },
+        {
+          "queries": 32,
+          "endpoint": 0.1959635466337204,
+          "whole_map": 0.02083333395421505
+        },
+        {
+          "queries": 48,
+          "endpoint": 0.2044270932674408,
+          "whole_map": 0.02083333395421505
+        },
+        {
+          "queries": 64,
+          "endpoint": 0.2467447966337204,
+          "whole_map": 0.015625
+        },
+        {
+          "queries": 80,
+          "endpoint": 0.28125,
+          "whole_map": 0.02083333395421505
+        },
+        {
+          "queries": 96,
+          "endpoint": 0.36328125,
+          "whole_map": 0.046875
+        },
+        {
+          "queries": 112,
+          "endpoint": 0.412109375,
+          "whole_map": 0.0572916679084301
+        },
+        {
+          "queries": 128,
+          "endpoint": 0.4895833432674408,
+          "whole_map": 0.0520833358168602
+        }
+      ],
+      "single_step": 90,
+      "loss": 0.30877885222435,
+      "sha256": "778e940057dc96bda9920f405b404913b7dc8c2d8ef1d47c058432cb542b4656",
+      "blind": {
+        "endpoint": 0.48486328125,
+        "whole_map": 0.16015625,
+        "equivalent_n": 370,
+        "equivalent": 0.2108108103275299,
+        "order_sensitive_n": 142,
+        "order_sensitive": 0.9647887349128723,
+        "partial_n": 47,
+        "partial": 0.9787233471870422,
+        "both_maps": 0.09375
+      }
+    },
+    {
+      "seed": 29,
+      "mode": "original",
+      "seconds": 1.19,
+      "curve": [
+        {
+          "queries": 16,
+          "endpoint": 0.1783854216337204,
+          "whole_map": 0.0625
+        },
+        {
+          "queries": 32,
+          "endpoint": 0.1796875,
+          "whole_map": 0.0572916679084301
+        },
+        {
+          "queries": 48,
+          "endpoint": 0.169921875,
+          "whole_map": 0.0520833358168602
+        },
+        {
+          "queries": 64,
+          "endpoint": 0.1653645932674408,
+          "whole_map": 0.0416666679084301
+        },
+        {
+          "queries": 80,
+          "endpoint": 0.1692708432674408,
+          "whole_map": 0.0416666679084301
+        },
+        {
+          "queries": 96,
+          "endpoint": 0.1647135466337204,
+          "whole_map": 0.03125
+        },
+        {
+          "queries": 112,
+          "endpoint": 0.1595052182674408,
+          "whole_map": 0.03125
+        },
+        {
+          "queries": 128,
+          "endpoint": 0.1516927182674408,
+          "whole_map": 0.03125
+        }
+      ],
+      "single_step": 0,
+      "loss": 0.6683640480041504,
+      "sha256": "f77df8c78003582130e06e66b0c74aa4b64784589af18688bda44b5977053097",
+      "blind": {
+        "endpoint": 0.169677734375,
+        "whole_map": 0.0703125,
+        "equivalent_n": 370,
+        "equivalent": 0.44324326515197754,
+        "order_sensitive_n": 142,
+        "order_sensitive": 0.6901408433914185,
+        "partial_n": 47,
+        "partial": 0.7021276354789734,
+        "both_maps": 0.033203125
+      }
+    },
+    {
+      "seed": 29,
+      "mode": "uniform",
+      "seconds": 1.216,
+      "curve": [
+        {
+          "queries": 16,
+          "endpoint": 0.1471354216337204,
+          "whole_map": 0.0260416679084301
+        },
+        {
+          "queries": 32,
+          "endpoint": 0.1803385466337204,
+          "whole_map": 0.0260416679084301
+        },
+        {
+          "queries": 48,
+          "endpoint": 0.1770833432674408,
+          "whole_map": 0.02083333395421505
+        },
+        {
+          "queries": 64,
+          "endpoint": 0.1731770932674408,
+          "whole_map": 0.015625
+        },
+        {
+          "queries": 80,
+          "endpoint": 0.1790364682674408,
+          "whole_map": 0.010416666977107525
+        },
+        {
+          "queries": 96,
+          "endpoint": 0.1927083432674408,
+          "whole_map": 0.02083333395421505
+        },
+        {
+          "queries": 112,
+          "endpoint": 0.1829427182674408,
+          "whole_map": 0.0052083334885537624
+        },
+        {
+          "queries": 128,
+          "endpoint": 0.1907552182674408,
+          "whole_map": 0.010416666977107525
+        }
+      ],
+      "single_step": 6,
+      "loss": 0.6096363067626953,
+      "sha256": "d076288de178773d028cc625f434cd892f844ade07b79a366733de77c556c7d2",
+      "blind": {
+        "endpoint": 0.17822265625,
+        "whole_map": 0.064453125,
+        "equivalent_n": 370,
+        "equivalent": 0.4567567706108093,
+        "order_sensitive_n": 142,
+        "order_sensitive": 0.5211267471313477,
+        "partial_n": 47,
+        "partial": 0.5531914830207825,
+        "both_maps": 0.037109375
+      }
+    },
+    {
+      "seed": 29,
+      "mode": "shortest",
+      "seconds": 1.256,
+      "curve": [
+        {
+          "queries": 16,
+          "endpoint": 0.1888020932674408,
+          "whole_map": 0.0364583358168602
+        },
+        {
+          "queries": 32,
+          "endpoint": 0.2161458432674408,
+          "whole_map": 0.0416666679084301
+        },
+        {
+          "queries": 48,
+          "endpoint": 0.2154947966337204,
+          "whole_map": 0.046875
+        },
+        {
+          "queries": 64,
+          "endpoint": 0.2434895932674408,
+          "whole_map": 0.046875
+        },
+        {
+          "queries": 80,
+          "endpoint": 0.3020833432674408,
+          "whole_map": 0.0729166716337204
+        },
+        {
+          "queries": 96,
+          "endpoint": 0.3444010615348816,
+          "whole_map": 0.0625
+        },
+        {
+          "queries": 112,
+          "endpoint": 0.4759114682674408,
+          "whole_map": 0.078125
+        },
+        {
+          "queries": 128,
+          "endpoint": 0.5807291865348816,
+          "whole_map": 0.09375
+        }
+      ],
+      "single_step": 96,
+      "loss": 0.21548962593078613,
+      "sha256": "878049c32cf3a522b2dbefcf751d17ce949296ba63cd49bf051ee423da79884f",
+      "blind": {
+        "endpoint": 0.567626953125,
+        "whole_map": 0.234375,
+        "equivalent_n": 370,
+        "equivalent": 0.29729729890823364,
+        "order_sensitive_n": 142,
+        "order_sensitive": 0.9295774698257446,
+        "partial_n": 47,
+        "partial": 0.8936169743537903,
+        "both_maps": 0.15625
+      }
+    },
+    {
+      "seed": 29,
+      "mode": "curious",
+      "seconds": 1.276,
+      "curve": [
+        {
+          "queries": 16,
+          "endpoint": 0.1744791716337204,
+          "whole_map": 0.03125
+        },
+        {
+          "queries": 32,
+          "endpoint": 0.16796875,
+          "whole_map": 0.02083333395421505
+        },
+        {
+          "queries": 48,
+          "endpoint": 0.2421875,
+          "whole_map": 0.02083333395421505
+        },
+        {
+          "queries": 64,
+          "endpoint": 0.2493489682674408,
+          "whole_map": 0.03125
+        },
+        {
+          "queries": 80,
+          "endpoint": 0.3092448115348816,
+          "whole_map": 0.046875
+        },
+        {
+          "queries": 96,
+          "endpoint": 0.3704427182674408,
+          "whole_map": 0.0260416679084301
+        },
+        {
+          "queries": 112,
+          "endpoint": 0.41796875,
+          "whole_map": 0.0260416679084301
+        },
+        {
+          "queries": 128,
+          "endpoint": 0.470703125,
+          "whole_map": 0.0416666679084301
+        }
+      ],
+      "single_step": 87,
+      "loss": 0.3376668691635132,
+      "sha256": "538613a26671f05ac2b2578a5f7d2b9c74948c33153bd10451bc7813ea5ebba6",
+      "blind": {
+        "endpoint": 0.465087890625,
+        "whole_map": 0.162109375,
+        "equivalent_n": 370,
+        "equivalent": 0.30000001192092896,
+        "order_sensitive_n": 142,
+        "order_sensitive": 0.9366196990013123,
+        "partial_n": 47,
+        "partial": 0.8936169743537903,
+        "both_maps": 0.115234375
+      }
+    },
+    {
+      "seed": 47,
+      "mode": "original",
+      "seconds": 1.226,
+      "curve": [
+        {
+          "queries": 16,
+          "endpoint": 0.13671875,
+          "whole_map": 0.03125
+        },
+        {
+          "queries": 32,
+          "endpoint": 0.1243489608168602,
+          "whole_map": 0.02083333395421505
+        },
+        {
+          "queries": 48,
+          "endpoint": 0.134765625,
+          "whole_map": 0.02083333395421505
+        },
+        {
+          "queries": 64,
+          "endpoint": 0.12890625,
+          "whole_map": 0.010416666977107525
+        },
+        {
+          "queries": 80,
+          "endpoint": 0.1380208432674408,
+          "whole_map": 0.015625
+        },
+        {
+          "queries": 96,
+          "endpoint": 0.1412760466337204,
+          "whole_map": 0.010416666977107525
+        },
+        {
+          "queries": 112,
+          "endpoint": 0.1490885466337204,
+          "whole_map": 0.0052083334885537624
+        },
+        {
+          "queries": 128,
+          "endpoint": 0.15625,
+          "whole_map": 0.015625
+        }
+      ],
+      "single_step": 0,
+      "loss": 0.5998084545135498,
+      "sha256": "800694179c6dc43a6e8f9e316fc6f1486f11c636101a6d63334f5e0a1d5cdcb5",
+      "blind": {
+        "endpoint": 0.1572265625,
+        "whole_map": 0.064453125,
+        "equivalent_n": 370,
+        "equivalent": 0.4189189374446869,
+        "order_sensitive_n": 142,
+        "order_sensitive": 0.5492957830429077,
+        "partial_n": 47,
+        "partial": 0.5106382966041565,
+        "both_maps": 0.029296875
+      }
+    },
+    {
+      "seed": 47,
+      "mode": "uniform",
+      "seconds": 1.092,
+      "curve": [
+        {
+          "queries": 16,
+          "endpoint": 0.1178385466337204,
+          "whole_map": 0.03125
+        },
+        {
+          "queries": 32,
+          "endpoint": 0.1516927182674408,
+          "whole_map": 0.0416666679084301
+        },
+        {
+          "queries": 48,
+          "endpoint": 0.1588541716337204,
+          "whole_map": 0.0416666679084301
+        },
+        {
+          "queries": 64,
+          "endpoint": 0.1731770932674408,
+          "whole_map": 0.0520833358168602
+        },
+        {
+          "queries": 80,
+          "endpoint": 0.1770833432674408,
+          "whole_map": 0.0520833358168602
+        },
+        {
+          "queries": 96,
+          "endpoint": 0.1692708432674408,
+          "whole_map": 0.046875
+        },
+        {
+          "queries": 112,
+          "endpoint": 0.177734375,
+          "whole_map": 0.0416666679084301
+        },
+        {
+          "queries": 128,
+          "endpoint": 0.1920572966337204,
+          "whole_map": 0.0520833358168602
+        }
+      ],
+      "single_step": 3,
+      "loss": 0.6498645544052124,
+      "sha256": "2d20018741aaf3c91a924bd919bfbdb7f959adfb83237d3e196bf4aff4820703",
+      "blind": {
+        "endpoint": 0.179931640625,
+        "whole_map": 0.083984375,
+        "equivalent_n": 370,
+        "equivalent": 0.5135135054588318,
+        "order_sensitive_n": 142,
+        "order_sensitive": 0.5,
+        "partial_n": 47,
+        "partial": 0.5744680762290955,
+        "both_maps": 0.03515625
+      }
+    },
+    {
+      "seed": 47,
+      "mode": "shortest",
+      "seconds": 1.16,
+      "curve": [
+        {
+          "queries": 16,
+          "endpoint": 0.150390625,
+          "whole_map": 0.02083333395421505
+        },
+        {
+          "queries": 32,
+          "endpoint": 0.2317708432674408,
+          "whole_map": 0.0260416679084301
+        },
+        {
+          "queries": 48,
+          "endpoint": 0.2682291865348816,
+          "whole_map": 0.03125
+        },
+        {
+          "queries": 64,
+          "endpoint": 0.2578125,
+          "whole_map": 0.03125
+        },
+        {
+          "queries": 80,
+          "endpoint": 0.2805989682674408,
+          "whole_map": 0.02083333395421505
+        },
+        {
+          "queries": 96,
+          "endpoint": 0.349609375,
+          "whole_map": 0.0572916679084301
+        },
+        {
+          "queries": 112,
+          "endpoint": 0.3984375,
+          "whole_map": 0.046875
+        },
+        {
+          "queries": 128,
+          "endpoint": 0.4615885615348816,
+          "whole_map": 0.0729166716337204
+        }
+      ],
+      "single_step": 96,
+      "loss": 0.2659330368041992,
+      "sha256": "7f9c8362a5d7bf594abc9e8f1f1515f89c57cac3cd4acaa3626be612278ea824",
+      "blind": {
+        "endpoint": 0.470703125,
+        "whole_map": 0.18359375,
+        "equivalent_n": 370,
+        "equivalent": 0.36216217279434204,
+        "order_sensitive_n": 142,
+        "order_sensitive": 0.9436619281768799,
+        "partial_n": 47,
+        "partial": 0.9361701607704163,
+        "both_maps": 0.12890625
+      }
+    },
+    {
+      "seed": 47,
+      "mode": "curious",
+      "seconds": 1.257,
+      "curve": [
+        {
+          "queries": 16,
+          "endpoint": 0.1569010466337204,
+          "whole_map": 0.015625
+        },
+        {
+          "queries": 32,
+          "endpoint": 0.189453125,
+          "whole_map": 0.0260416679084301
+        },
+        {
+          "queries": 48,
+          "endpoint": 0.1796875,
+          "whole_map": 0.02083333395421505
+        },
+        {
+          "queries": 64,
+          "endpoint": 0.2298177182674408,
+          "whole_map": 0.0260416679084301
+        },
+        {
+          "queries": 80,
+          "endpoint": 0.2721354365348816,
+          "whole_map": 0.0364583358168602
+        },
+        {
+          "queries": 96,
+          "endpoint": 0.3430989682674408,
+          "whole_map": 0.0572916679084301
+        },
+        {
+          "queries": 112,
+          "endpoint": 0.4420573115348816,
+          "whole_map": 0.078125
+        },
+        {
+          "queries": 128,
+          "endpoint": 0.533203125,
+          "whole_map": 0.125
+        }
+      ],
+      "single_step": 91,
+      "loss": 0.28912246227264404,
+      "sha256": "d4dcf72fb0e7968501d96339ea9c012556c3bc8f32dbc703ae379572d344abe7",
+      "blind": {
+        "endpoint": 0.50146484375,
+        "whole_map": 0.205078125,
+        "equivalent_n": 370,
+        "equivalent": 0.30270272493362427,
+        "order_sensitive_n": 142,
+        "order_sensitive": 0.8873239159584045,
+        "partial_n": 47,
+        "partial": 0.8510637879371643,
+        "both_maps": 0.107421875
+      }
+    },
+    {
+      "seed": 71,
+      "mode": "original",
+      "seconds": 1.223,
+      "curve": [
+        {
+          "queries": 16,
+          "endpoint": 0.1373697966337204,
+          "whole_map": 0.02083333395421505
+        },
+        {
+          "queries": 32,
+          "endpoint": 0.1373697966337204,
+          "whole_map": 0.010416666977107525
+        },
+        {
+          "queries": 48,
+          "endpoint": 0.1497395932674408,
+          "whole_map": 0.015625
+        },
+        {
+          "queries": 64,
+          "endpoint": 0.1588541716337204,
+          "whole_map": 0.015625
+        },
+        {
+          "queries": 80,
+          "endpoint": 0.1653645932674408,
+          "whole_map": 0.015625
+        },
+        {
+          "queries": 96,
+          "endpoint": 0.1861979216337204,
+          "whole_map": 0.015625
+        },
+        {
+          "queries": 112,
+          "endpoint": 0.2063802182674408,
+          "whole_map": 0.03125
+        },
+        {
+          "queries": 128,
+          "endpoint": 0.2174479216337204,
+          "whole_map": 0.0260416679084301
+        }
+      ],
+      "single_step": 0,
+      "loss": 0.5651371479034424,
+      "sha256": "2cc69512c83cf1e1fb39c7216e16f1cd8778f9d7efe3043dac8a3ce4f6fda9fc",
+      "blind": {
+        "endpoint": 0.1923828125,
+        "whole_map": 0.072265625,
+        "equivalent_n": 370,
+        "equivalent": 0.49459460377693176,
+        "order_sensitive_n": 142,
+        "order_sensitive": 0.6338028311729431,
+        "partial_n": 47,
+        "partial": 0.7872340083122253,
+        "both_maps": 0.0390625
+      }
+    },
+    {
+      "seed": 71,
+      "mode": "uniform",
+      "seconds": 1.219,
+      "curve": [
+        {
+          "queries": 16,
+          "endpoint": 0.1497395932674408,
+          "whole_map": 0.0364583358168602
+        },
+        {
+          "queries": 32,
+          "endpoint": 0.1529947966337204,
+          "whole_map": 0.0416666679084301
+        },
+        {
+          "queries": 48,
+          "endpoint": 0.1751302182674408,
+          "whole_map": 0.046875
+        },
+        {
+          "queries": 64,
+          "endpoint": 0.1744791716337204,
+          "whole_map": 0.046875
+        },
+        {
+          "queries": 80,
+          "endpoint": 0.171875,
+          "whole_map": 0.0260416679084301
+        },
+        {
+          "queries": 96,
+          "endpoint": 0.1920572966337204,
+          "whole_map": 0.0260416679084301
+        },
+        {
+          "queries": 112,
+          "endpoint": 0.2037760466337204,
+          "whole_map": 0.02083333395421505
+        },
+        {
+          "queries": 128,
+          "endpoint": 0.21484375,
+          "whole_map": 0.0260416679084301
+        }
+      ],
+      "single_step": 5,
+      "loss": 0.4844897985458374,
+      "sha256": "3292fa6c25c17468fc6be5a005e3b0f1ae48e7c299b5c3263fdc21c320f2a236",
+      "blind": {
+        "endpoint": 0.227294921875,
+        "whole_map": 0.10546875,
+        "equivalent_n": 370,
+        "equivalent": 0.46216216683387756,
+        "order_sensitive_n": 142,
+        "order_sensitive": 0.5985915660858154,
+        "partial_n": 47,
+        "partial": 0.7234042286872864,
+        "both_maps": 0.05078125
+      }
+    },
+    {
+      "seed": 71,
+      "mode": "shortest",
+      "seconds": 1.229,
+      "curve": [
+        {
+          "queries": 16,
+          "endpoint": 0.1790364682674408,
+          "whole_map": 0.0520833358168602
+        },
+        {
+          "queries": 32,
+          "endpoint": 0.2180989682674408,
+          "whole_map": 0.0572916679084301
+        },
+        {
+          "queries": 48,
+          "endpoint": 0.2239583432674408,
+          "whole_map": 0.0625
+        },
+        {
+          "queries": 64,
+          "endpoint": 0.248046875,
+          "whole_map": 0.0520833358168602
+        },
+        {
+          "queries": 80,
+          "endpoint": 0.29296875,
+          "whole_map": 0.0625
+        },
+        {
+          "queries": 96,
+          "endpoint": 0.3522135615348816,
+          "whole_map": 0.0625
+        },
+        {
+          "queries": 112,
+          "endpoint": 0.3782552182674408,
+          "whole_map": 0.0677083358168602
+        },
+        {
+          "queries": 128,
+          "endpoint": 0.427734375,
+          "whole_map": 0.0677083358168602
+        }
+      ],
+      "single_step": 96,
+      "loss": 0.24757656455039978,
+      "sha256": "5cd2add06215fe33adcd9d8209704e79212227294adc8c45246ada3d9e6399cd",
+      "blind": {
+        "endpoint": 0.443359375,
+        "whole_map": 0.20703125,
+        "equivalent_n": 370,
+        "equivalent": 0.4216216206550598,
+        "order_sensitive_n": 142,
+        "order_sensitive": 0.7887324094772339,
+        "partial_n": 47,
+        "partial": 0.6808510422706604,
+        "both_maps": 0.140625
+      }
+    },
+    {
+      "seed": 71,
+      "mode": "curious",
+      "seconds": 1.235,
+      "curve": [
+        {
+          "queries": 16,
+          "endpoint": 0.1985677182674408,
+          "whole_map": 0.0520833358168602
+        },
+        {
+          "queries": 32,
+          "endpoint": 0.1946614682674408,
+          "whole_map": 0.0416666679084301
+        },
+        {
+          "queries": 48,
+          "endpoint": 0.2083333432674408,
+          "whole_map": 0.02083333395421505
+        },
+        {
+          "queries": 64,
+          "endpoint": 0.208984375,
+          "whole_map": 0.0052083334885537624
+        },
+        {
+          "queries": 80,
+          "endpoint": 0.2604166865348816,
+          "whole_map": 0.02083333395421505
+        },
+        {
+          "queries": 96,
+          "endpoint": 0.3098958432674408,
+          "whole_map": 0.0364583358168602
+        },
+        {
+          "queries": 112,
+          "endpoint": 0.373046875,
+          "whole_map": 0.0364583358168602
+        },
+        {
+          "queries": 128,
+          "endpoint": 0.4212239682674408,
+          "whole_map": 0.0572916679084301
+        }
+      ],
+      "single_step": 88,
+      "loss": 0.4016951620578766,
+      "sha256": "1f40ae96cf206e4db8b64f6c9a969eb21970f451fe6df38df2fecd46743547c1",
+      "blind": {
+        "endpoint": 0.40234375,
+        "whole_map": 0.134765625,
+        "equivalent_n": 370,
+        "equivalent": 0.30000001192092896,
+        "order_sensitive_n": 142,
+        "order_sensitive": 0.8591549396514893,
+        "partial_n": 47,
+        "partial": 0.8723403811454773,
+        "both_maps": 0.078125
+      }
+    },
+    {
+      "seed": 101,
+      "mode": "original",
+      "seconds": 1.204,
+      "curve": [
+        {
+          "queries": 16,
+          "endpoint": 0.1770833432674408,
+          "whole_map": 0.0572916679084301
+        },
+        {
+          "queries": 32,
+          "endpoint": 0.1953125,
+          "whole_map": 0.0572916679084301
+        },
+        {
+          "queries": 48,
+          "endpoint": 0.201171875,
+          "whole_map": 0.046875
+        },
+        {
+          "queries": 64,
+          "endpoint": 0.1888020932674408,
+          "whole_map": 0.0416666679084301
+        },
+        {
+          "queries": 80,
+          "endpoint": 0.185546875,
+          "whole_map": 0.046875
+        },
+        {
+          "queries": 96,
+          "endpoint": 0.19140625,
+          "whole_map": 0.03125
+        },
+        {
+          "queries": 112,
+          "endpoint": 0.1979166716337204,
+          "whole_map": 0.0416666679084301
+        },
+        {
+          "queries": 128,
+          "endpoint": 0.2122395932674408,
+          "whole_map": 0.046875
+        }
+      ],
+      "single_step": 0,
+      "loss": 0.5784525871276855,
+      "sha256": "29dbd946a06c9f67154beebcce8789916df38c142960762b4af1425a71af0ee0",
+      "blind": {
+        "endpoint": 0.165283203125,
+        "whole_map": 0.068359375,
+        "equivalent_n": 370,
+        "equivalent": 0.4648648798465729,
+        "order_sensitive_n": 142,
+        "order_sensitive": 0.5352112650871277,
+        "partial_n": 47,
+        "partial": 0.5744680762290955,
+        "both_maps": 0.0390625
+      }
+    },
+    {
+      "seed": 101,
+      "mode": "uniform",
+      "seconds": 1.197,
+      "curve": [
+        {
+          "queries": 16,
+          "endpoint": 0.1953125,
+          "whole_map": 0.0520833358168602
+        },
+        {
+          "queries": 32,
+          "endpoint": 0.189453125,
+          "whole_map": 0.0520833358168602
+        },
+        {
+          "queries": 48,
+          "endpoint": 0.189453125,
+          "whole_map": 0.046875
+        },
+        {
+          "queries": 64,
+          "endpoint": 0.2037760466337204,
+          "whole_map": 0.0520833358168602
+        },
+        {
+          "queries": 80,
+          "endpoint": 0.1901041716337204,
+          "whole_map": 0.0364583358168602
+        },
+        {
+          "queries": 96,
+          "endpoint": 0.1907552182674408,
+          "whole_map": 0.0416666679084301
+        },
+        {
+          "queries": 112,
+          "endpoint": 0.1901041716337204,
+          "whole_map": 0.0364583358168602
+        },
+        {
+          "queries": 128,
+          "endpoint": 0.1966145932674408,
+          "whole_map": 0.0416666679084301
+        }
+      ],
+      "single_step": 2,
+      "loss": 0.5348057746887207,
+      "sha256": "4a3722c282b3a9b7f09ad9ef10ce348a0dc29295e3017669115bc4dcafd6bf58",
+      "blind": {
+        "endpoint": 0.2529296875,
+        "whole_map": 0.134765625,
+        "equivalent_n": 370,
+        "equivalent": 0.5513513684272766,
+        "order_sensitive_n": 142,
+        "order_sensitive": 0.577464759349823,
+        "partial_n": 47,
+        "partial": 0.6382978558540344,
+        "both_maps": 0.083984375
+      }
+    },
+    {
+      "seed": 101,
+      "mode": "shortest",
+      "seconds": 1.191,
+      "curve": [
+        {
+          "queries": 16,
+          "endpoint": 0.15625,
+          "whole_map": 0.0260416679084301
+        },
+        {
+          "queries": 32,
+          "endpoint": 0.1458333432674408,
+          "whole_map": 0.03125
+        },
+        {
+          "queries": 48,
+          "endpoint": 0.2369791716337204,
+          "whole_map": 0.0520833358168602
+        },
+        {
+          "queries": 64,
+          "endpoint": 0.248046875,
+          "whole_map": 0.02083333395421505
+        },
+        {
+          "queries": 80,
+          "endpoint": 0.2994791865348816,
+          "whole_map": 0.0572916679084301
+        },
+        {
+          "queries": 96,
+          "endpoint": 0.3489583432674408,
+          "whole_map": 0.03125
+        },
+        {
+          "queries": 112,
+          "endpoint": 0.4108073115348816,
+          "whole_map": 0.0416666679084301
+        },
+        {
+          "queries": 128,
+          "endpoint": 0.482421875,
+          "whole_map": 0.0572916679084301
+        }
+      ],
+      "single_step": 96,
+      "loss": 0.2900172770023346,
+      "sha256": "0c7395c585ad6e4e01880de2f481c840845c7fd9fe32bc3dbc97b1fed749bf27",
+      "blind": {
+        "endpoint": 0.46533203125,
+        "whole_map": 0.16015625,
+        "equivalent_n": 370,
+        "equivalent": 0.2594594657421112,
+        "order_sensitive_n": 142,
+        "order_sensitive": 0.9366196990013123,
+        "partial_n": 47,
+        "partial": 0.8936169743537903,
+        "both_maps": 0.103515625
+      }
+    },
+    {
+      "seed": 101,
+      "mode": "curious",
+      "seconds": 1.223,
+      "curve": [
+        {
+          "queries": 16,
+          "endpoint": 0.1529947966337204,
+          "whole_map": 0.0260416679084301
+        },
+        {
+          "queries": 32,
+          "endpoint": 0.1575520932674408,
+          "whole_map": 0.02083333395421505
+        },
+        {
+          "queries": 48,
+          "endpoint": 0.1803385466337204,
+          "whole_map": 0.02083333395421505
+        },
+        {
+          "queries": 64,
+          "endpoint": 0.181640625,
+          "whole_map": 0.02083333395421505
+        },
+        {
+          "queries": 80,
+          "endpoint": 0.2330729216337204,
+          "whole_map": 0.015625
+        },
+        {
+          "queries": 96,
+          "endpoint": 0.3190104365348816,
+          "whole_map": 0.02083333395421505
+        },
+        {
+          "queries": 112,
+          "endpoint": 0.3736979365348816,
+          "whole_map": 0.046875
+        },
+        {
+          "queries": 128,
+          "endpoint": 0.423828125,
+          "whole_map": 0.0572916679084301
+        }
+      ],
+      "single_step": 87,
+      "loss": 0.3389371633529663,
+      "sha256": "2077edef193705b190e9bec211e034d1492debf042e6a2105174ae23c55321de",
+      "blind": {
+        "endpoint": 0.409423828125,
+        "whole_map": 0.15234375,
+        "equivalent_n": 370,
+        "equivalent": 0.30000001192092896,
+        "order_sensitive_n": 142,
+        "order_sensitive": 0.8802816867828369,
+        "partial_n": 47,
+        "partial": 0.8936169743537903,
+        "both_maps": 0.091796875
+      }
+    }
+  ]
+}
