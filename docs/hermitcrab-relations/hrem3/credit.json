@@ -1,0 +1,226 @@
+{
+  "random/all": {
+    "equal": 837,
+    "changed": 1335,
+    "net_cells": -133,
+    "worse": 291,
+    "better": 207
+  },
+  "random/mixed": {
+    "equal": 560,
+    "changed": 837,
+    "net_cells": -71,
+    "worse": 153,
+    "better": 124
+  },
+  "random/prefix_1": {
+    "equal": 164,
+    "changed": 254,
+    "net_cells": -60,
+    "worse": 57,
+    "better": 33
+  },
+  "random/prefix_2": {
+    "equal": 249,
+    "changed": 382,
+    "net_cells": 8,
+    "worse": 64,
+    "better": 69
+  },
+  "random/prefix_3": {
+    "worse": 67,
+    "changed": 260,
+    "net_cells": -29,
+    "equal": 143,
+    "better": 50
+  },
+  "random/prefix_4": {
+    "equal": 147,
+    "changed": 266,
+    "net_cells": -42,
+    "worse": 78,
+    "better": 41
+  },
+  "random/prefix_5": {
+    "equal": 134,
+    "changed": 173,
+    "net_cells": -10,
+    "worse": 25,
+    "better": 14
+  },
+  "structure/all": {
+    "equal": 689,
+    "changed": 1084,
+    "net_cells": -24,
+    "worse": 202,
+    "better": 193
+  },
+  "structure/mixed": {
+    "equal": 505,
+    "changed": 757,
+    "net_cells": -45,
+    "worse": 136,
+    "better": 116
+  },
+  "structure/prefix_1": {
+    "equal": 198,
+    "changed": 284,
+    "net_cells": -52,
+    "worse": 54,
+    "better": 32
+  },
+  "structure/prefix_5": {
+    "equal": 114,
+    "changed": 138,
+    "net_cells": 1,
+    "better": 12,
+    "worse": 12
+  },
+  "structure/prefix_4": {
+    "equal": 100,
+    "changed": 182,
+    "net_cells": -8,
+    "better": 34,
+    "worse": 48
+  },
+  "structure/prefix_3": {
+    "equal": 76,
+    "changed": 192,
+    "net_cells": 5,
+    "better": 62,
+    "worse": 54
+  },
+  "structure/prefix_2": {
+    "equal": 201,
+    "changed": 288,
+    "net_cells": 30,
+    "worse": 34,
+    "better": 53
+  },
+  "hce/all": {
+    "equal": 760,
+    "changed": 1213,
+    "net_cells": -110,
+    "better": 194,
+    "worse": 259
+  },
+  "hce/mixed": {
+    "equal": 504,
+    "changed": 796,
+    "net_cells": -78,
+    "better": 125,
+    "worse": 167
+  },
+  "hce/prefix_1": {
+    "equal": 127,
+    "changed": 192,
+    "net_cells": -68,
+    "worse": 49,
+    "better": 16
+  },
+  "hce/prefix_3": {
+    "better": 68,
+    "changed": 305,
+    "net_cells": -17,
+    "equal": 161,
+    "worse": 76
+  },
+  "hce/prefix_4": {
+    "better": 42,
+    "changed": 238,
+    "net_cells": -32,
+    "equal": 126,
+    "worse": 70
+  },
+  "hce/prefix_2": {
+    "equal": 217,
+    "changed": 307,
+    "net_cells": 14,
+    "worse": 41,
+    "better": 49
+  },
+  "hce/prefix_5": {
+    "equal": 129,
+    "changed": 171,
+    "net_cells": -7,
+    "worse": 23,
+    "better": 19
+  },
+  "hybrid/all": {
+    "equal": 681,
+    "changed": 1165,
+    "net_cells": 28,
+    "worse": 227,
+    "better": 257
+  },
+  "hybrid/mixed": {
+    "equal": 472,
+    "changed": 767,
+    "net_cells": -36,
+    "worse": 149,
+    "better": 146
+  },
+  "hybrid/prefix_1": {
+    "equal": 146,
+    "changed": 216,
+    "net_cells": -44,
+    "worse": 44,
+    "better": 26
+  },
+  "hybrid/prefix_4": {
+    "equal": 97,
+    "changed": 195,
+    "net_cells": 4,
+    "worse": 52,
+    "better": 46
+  },
+  "hybrid/prefix_2": {
+    "worse": 38,
+    "changed": 324,
+    "net_cells": 59,
+    "better": 74,
+    "equal": 212
+  },
+  "hybrid/prefix_3": {
+    "worse": 81,
+    "changed": 281,
+    "net_cells": -6,
+    "better": 85,
+    "equal": 115
+  },
+  "hybrid/prefix_5": {
+    "better": 26,
+    "changed": 149,
+    "net_cells": 15,
+    "worse": 12,
+    "equal": 111
+  },
+  "random/correction": {
+    "worse": 138,
+    "changed": 498,
+    "net_cells": -62,
+    "equal": 277,
+    "better": 83
+  },
+  "structure/correction": {
+    "equal": 184,
+    "changed": 327,
+    "net_cells": 21,
+    "better": 77,
+    "worse": 66
+  },
+  "hce/correction": {
+    "equal": 256,
+    "changed": 417,
+    "net_cells": -32,
+    "better": 69,
+    "worse": 92
+  },
+  "hybrid/correction": {
+    "worse": 78,
+    "changed": 398,
+    "net_cells": 64,
+    "equal": 209,
+    "better": 111
+  }
+}
