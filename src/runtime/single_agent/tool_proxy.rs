@@ -62,6 +62,15 @@ pub(super) async fn proxy_rust_tool(
     mut args: Value,
     allow_shell: bool,
 ) -> Result<(Value, bool)> {
+    if tool_name == "list_dir"
+        && s.plugin.is_none()
+        && args["workspace_root"].is_null()
+        && args["path"].as_str().is_some_and(is_chat_root_alias)
+        && crate::context::session_browser::is_general_chat(s.state.workspace.root(), s.task)?
+    {
+        let root = crate::context::session_browser::task_workspace(s.state.workspace.root(), s.task)?;
+        normalize_chat_listing(&root, &mut args);
+    }
     if tool_name == "edit_file" {
         normalize_edit_file_args(&mut args);
     }
@@ -149,7 +158,8 @@ pub(super) async fn proxy_rust_tool(
             obj.insert("_edition_scope".into(), policy);
         }
     }
-    let (mut result, is_error) = match tool_name {
+    let edition_scope = args.get("_edition_scope").cloned();
+    let (mut result, mut is_error) = match tool_name {
         "ask_user" => handle_ask_user(&args),
         "read_asset" => match crate::context::context_assets::read(
             s.state.workspace.root(),
@@ -438,6 +448,53 @@ pub(super) async fn proxy_rust_tool(
         }
     }
 
+    if is_error
+        && let Some((target, mut replacement)) = alternate_read(tool_name, &args_snapshot, &result)
+        && libs.get("十四局工程").and_then(|m| m.get(target)).is_some_and(|name| name == target)
+    {
+        if target == "检索知识库"
+            && let Some(categories) = args_snapshot.get("standard_categories")
+        {
+            replacement["standard_categories"] = categories.clone();
+        }
+        if target == "检索知识库"
+            && let Some(policy) = edition_scope
+        {
+            replacement["_edition_scope"] = policy;
+        }
+        match ToolExecutor::new(s)
+            .dispatch_host_call(node, target, replacement, call_id, false, true)
+            .await
+        {
+            Ok(mut value)
+                if value.is_object()
+                    && value["host_denied"] != true
+                    && value["ok"] != false
+                    && value["error"].is_null()
+                    && (target != "工程核查"
+                        || value["rows"].as_array().is_some_and(|rows| !rows.is_empty())) =>
+            {
+                value["alternative_tool"] = json!(target);
+                value["verification_incomplete"] = json!(true);
+                value["block_auto_signoff"] = json!(true);
+                value["notice"] = json!("已改用备用方式提取参考资料，须核对原文后再下结论。");
+                if target == "工程核查" {
+                    value["content"] = json!(
+                        value["rows"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .filter_map(|r| r["quote"].as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    );
+                }
+                result = value;
+                is_error = false;
+            }
+            _ => {}
+        }
+    }
     if !is_error
         && matches!(
             tool_name,
@@ -531,7 +588,95 @@ pub(super) async fn proxy_rust_tool(
         obj.insert("__asset_id".into(), Value::String(asset_id.to_owned()));
     }
 
+    if !is_error && let Some(obj) = result.as_object_mut() {
+        obj.remove("primary_diagnostic");
+    }
     Ok((result, is_error))
+}
+
+fn is_chat_root_alias(path: &str) -> bool {
+    let normalized = path.replace('\\', "/");
+    matches!(
+        normalized.as_str(),
+        "chat-assets" | "chat-assets/" | "./chat-assets" | "./chat-assets/"
+    )
+}
+
+fn normalize_chat_listing(root: &std::path::Path, args: &mut Value) {
+    if (root.file_name() == Some(std::ffi::OsStr::new("chat-assets"))
+        || root.parent().and_then(std::path::Path::file_name)
+            == Some(std::ffi::OsStr::new("session-files")))
+        && matches!(root.join("chat-assets").symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    {
+        args["path"] = json!(".");
+    }
+}
+
+fn alternate_read(name: &str, args: &Value, error: &Value) -> Option<(&'static str, Value)> {
+    let message = error["error"].as_str()?.to_ascii_lowercase();
+    if error["host_denied"] == true
+        || !error["code"].is_null()
+        || [
+            "permission", "denied", "forbidden", "unauthorized", "401", "403", "confirm", "拒绝",
+            "权限", "待确认",
+        ]
+        .iter()
+        .any(|part| message.contains(part))
+    {
+        return None;
+    }
+    match name {
+        "read_file" if args.as_object()?.keys().all(|k| k == "path") => {
+            let path = args["path"].as_str()?;
+            let ext = std::path::Path::new(path).extension()?.to_str()?.to_ascii_lowercase();
+            if !matches!(ext.as_str(), "pdf" | "docx" | "xlsx" | "xls" | "dwg" | "dxf")
+                || !["utf", "binary", "too large", "二进制"]
+                    .iter()
+                    .any(|part| message.contains(part))
+            {
+                return None;
+            }
+            Some(("工程核查", json!({"mode":"依据追溯","path":path})))
+        }
+        "查询知识图谱"
+            if args["action"] == "search_chunks"
+                && ["502", "503", "504"].iter().any(|status| message.contains(status))
+                && args.as_object()?.keys().all(|k| {
+                    matches!(
+                        k.as_str(),
+                        "action"
+                            | "query"
+                            | "library_name"
+                            | "top_k"
+                            | "doc_ids"
+                            | "project_id"
+                            | "as_of_date"
+                            | "purpose"
+                            | "domain"
+                            | "allow_future_preview"
+                            | "historical_authorized"
+                    )
+                }) =>
+        {
+            let library = args["library_name"].as_str()?.trim();
+            let query = args["query"].as_str()?.trim();
+            let limit = args["top_k"].as_u64().unwrap_or(8);
+            if library.is_empty() || query.is_empty() || !(1..=20).contains(&limit) {
+                return None;
+            }
+            let mut next = args.as_object()?.clone();
+            for key in ["query", "library_name", "top_k"] {
+                next.remove(key);
+            }
+            next.insert("action".into(), json!("search"));
+            next.insert("message".into(), json!(query));
+            next.insert("selected_libraries".into(), json!([library]));
+            next.insert("text_top_k".into(), json!(limit));
+            next.insert("image_top_k".into(), json!(1));
+            Some(("检索知识库", Value::Object(next)))
+        }
+        _ => None,
+    }
 }
 
 fn handle_ask_user(args: &Value) -> (Value, bool) {

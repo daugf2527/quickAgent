@@ -16,6 +16,7 @@ pub(crate) async fn consume_model_stream_observed(
     turn: usize,
     step: usize,
     frame: Option<&str>,
+    hold_draft: bool,
     cancel: &CancellationToken,
     diagnostics: Option<&crate::model::model_transport::ModelRequestLog>,
 ) -> anyhow::Result<(Value, Value)> {
@@ -53,8 +54,11 @@ pub(crate) async fn consume_model_stream_observed(
             // drops this future before a complete tool call is delivered.
             log.decoded(&accumulator.stats());
         }
-        delta_text.push_str(&delta.text);
-        delta_reasoning.push_str(&delta.reasoning);
+        // The accumulator still holds the complete draft for review. Only expose tool progress.
+        if !hold_draft {
+            delta_text.push_str(&delta.text);
+            delta_reasoning.push_str(&delta.reasoning);
+        }
         tool_dirty |= delta.tool_call;
         let tool_due =
             tool_dirty && (!flushed || last_tool_flush.elapsed() >= Duration::from_millis(500));

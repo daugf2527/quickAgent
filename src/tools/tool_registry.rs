@@ -200,7 +200,7 @@ const SPECS: &[ToolSpec] = tool_specs! {
         session.snapshot;
         session.diagnostics => session_diagnostics;
         pricing.list => pricing_list;
-        pricing.update => pricing_update;
+        pricing.update => pricing_update, workspace_write;
         // Control-plane methods resolve to the existing permission-checked handlers.
         host.contracts => read_tool_contracts;
         host.find_methods => find_library_methods;
@@ -208,6 +208,9 @@ const SPECS: &[ToolSpec] = tool_specs! {
         host.list_skills;
         host.read_skill;
         host.ask_user;
+        agents.list_roles => list_agent_roles;
+        agents.list_teams => list_agent_teams;
+        agents.spawn => spawn_agents;
     }
 };
 

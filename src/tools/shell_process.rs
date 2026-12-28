@@ -375,6 +375,15 @@ async fn launch(
     command.current_dir(&cwd).stdin(input).stdout(Stdio::piped()).stderr(Stdio::piped())
         .kill_on_drop(true);
     environment.apply_environment(&mut command)?;
+    let private = crate::context::session_browser::private_files(state.workspace.root(), task)?;
+    let temp = private.join("tmp");
+    std::fs::create_dir_all(&temp)?;
+    ensure!(temp.canonicalize()? == temp, "invalid session temporary directory");
+    command
+        .env("TMPDIR", &temp)
+        .env("TMP", &temp)
+        .env("TEMP", &temp)
+        .env("QUICKAGENT_SESSION_DIR", &private);
     command.env_remove("BASH_ENV").env_remove("ENV")
         .env("PYTHONUTF8", "1").env("PYTHONIOENCODING", "utf-8")
         .env("GIT_TERMINAL_PROMPT", "0").env("NO_COLOR", "1");

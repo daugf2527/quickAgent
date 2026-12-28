@@ -12,6 +12,7 @@ use tokio::{io::AsyncBufReadExt, runtime::Handle};
 use tokio_util::io::StreamReader;
 
 pub use codex_workspace_mcp::{TaskEvent, TaskEventsPage, memory_trim, platform, session_metrics, studio3d};
+pub use codex_workspace_mcp::engineering;
 pub type EventStream = Pin<Box<dyn Stream<Item = Result<TaskEvent>> + Send>>;
 
 #[derive(Clone)]
@@ -28,6 +29,12 @@ pub struct Bridge {
 }
 
 impl Bridge {
+    pub async fn suggest_revision(&self, task: &str, input: String) -> Result<String> {
+        match &self.driver {
+            Driver::Embedded { kernel, .. } => kernel.suggest_revision(task, input).await,
+            Driver::RemoteHttp => bail!("远程内核暂不支持审阅生成，可手动填写修订稿"),
+        }
+    }
     pub async fn connect(workspace: PathBuf, remote_url: Option<String>) -> Result<Self> {
         Self::connect_with_config(workspace, None, remote_url).await
     }

@@ -117,6 +117,19 @@ pub(crate) fn library_compile_scope(
             }
         }
     }
+    let mode = s.state.permission_mode;
+    if mode == crate::server::agent_service::PermissionMode::ReadOnly {
+        // The same map feeds JS imports, SDK declarations, discovery and contracts.
+        libs.retain(|_, methods| {
+            methods.retain(|_, name| {
+                mode.allows(name)
+                    && s.state.tool_catalog.as_ref().is_none_or(|catalog| {
+                        catalog.packages.allows(name, mode, s.ban_execution)
+                    })
+            });
+            !methods.is_empty()
+        });
+    }
     if crate::server::builtin_plugins::blueprint::observer::is_observer_session(
         s.state.workspace.root(), &s.scope, s.task,
     ) {

@@ -35,7 +35,10 @@
 .nameField input { padding: 0 14px; }
 .nameField input::placeholder, .pathArea input::placeholder { color: var(--codex-text-muted); opacity: .65; }
 
-.sourceLabel { margin: 20px 0 10px; font-size: 16px; font-weight: 600; }
+.sourceLabel { display: flex; justify-content: space-between; align-items: center; margin: 20px 0 10px; font-size: 16px; font-weight: 600; }
+.progress { display: grid; gap: 6px; margin-top: 14px; font-size: 13px; color: var(--codex-text-secondary); }
+.progress span { overflow-wrap: anywhere; }
+.progress progress { width: 100%; height: 6px; accent-color: #10a37f; }
 .sourceBox {
   display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 14px; min-height: 128px;
   border: 1px solid var(--codex-card-border); border-radius: 14px; background: var(--codex-card-bg);

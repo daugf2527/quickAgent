@@ -700,11 +700,15 @@ pub(super) fn chat_assets_hint(s: &Session<'_>) -> Option<String> {
         return None;
     }
     if !crate::context::session_browser::is_general_chat(base, s.task).ok()? {
-        return None;
+        let session_dir = crate::context::session_browser::private_files(base, s.task).ok()?;
+        return Some(format!(
+            "[项目资料在当前项目目录中共享。当前对话的附件和临时产物独立存放在 {}。临时脚本、草稿、中间结果用该目录的 tmp 子目录，命令可用 TMPDIR。仅将用户指定的项目交付物保存到项目目录。不得查找其他会话的私有目录。]",
+            session_dir.display()
+        ));
     }
     let dir = crate::context::session_browser::task_workspace(base, s.task).ok()?;
     Some(format!(
-        "[General Chat Assets Directory: {} — save generated documents, reports, spreadsheets, and Markdown files as relative paths under this folder unless the user explicitly specifies another directory.]",
+        "[General Chat: file tools already use the chat assets folder as their workspace. List it with io.list({{path: \".\"}}). Use relative paths here ({}) unless the user specifies another directory.]",
         dir.display()
     ))
 }
@@ -1346,6 +1350,7 @@ async fn send_model_request(
                 s.turn,
                 step,
                 frame,
+                s.state.engineering.review_enabled(s.task, s.turn),
                 s.cancel,
                 Some(&diagnostics),
             )

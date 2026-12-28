@@ -8,7 +8,7 @@ import { RichFileIcon, fileVisualMeta, formatFileSize } from './RichFileIcon.tsx
 import css from './Attachments.module.css'
 
 export interface AttachmentRef { attachmentId: string; name: string; bytes: number; mediaType?: string; width?: number; height?: number }
-export interface AttachmentSubmission { files: readonly File[]; signal: AbortSignal; requestId: string; onProgress: (label: string) => void }
+export interface AttachmentSubmission { engineering?: import('../api.ts').EngineeringSelection | undefined; folderKey?: string | undefined; files: readonly File[]; signal: AbortSignal; requestId: string; onProgress: (label: string) => void }
 
 /**
  * The files a session has picked but not sent. They belong to the session, not

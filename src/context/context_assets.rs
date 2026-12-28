@@ -207,6 +207,12 @@ pub fn is_material_tool(name: &str) -> bool {
             | "run_project_script"
             | "get_project_process"
             | "http_probe"
+            | "检索知识库"
+            | "查询知识图谱"
+            | "解析CAD图纸"
+            | "识别扫描蓝图"
+            | "方案合规审稿"
+            | "生成十章方案"
     ) || (name.starts_with("read_") && name.ends_with("_symbol"))
         || name.contains("__") // Plugin results obey the same asset protocol.
         || name == "read_session_history"
@@ -246,8 +252,9 @@ pub fn register(
     if let Some(reference) = lookup(&conn, task, &id)? {
         return Ok(reference);
     }
+    let state_root = crate::context::database::resolve_state_root(root);
     let relative = format!(".codex-workspace-mcp/assets/{payload_hash}.json");
-    let path = crate::tools::file_edit::workspace_path(root, &relative)?;
+    let path = crate::tools::file_edit::workspace_path(&state_root, &relative)?;
     std::fs::create_dir_all(path.parent().context("asset directory missing")?)?;
     // Publish a complete immutable blob. A crash while writing a temporary
     // file must not leave a truncated file at the permanent reference path.
@@ -380,7 +387,8 @@ pub(crate) fn register_file(
     args: &Value,
     snapshot: &Path,
 ) -> Result<Value> {
-    let directory = crate::tools::file_edit::workspace_path(root, ".codex-workspace-mcp/assets")?;
+    let state_root = crate::context::database::resolve_state_root(root);
+    let directory = crate::tools::file_edit::workspace_path(&state_root, ".codex-workspace-mcp/assets")?;
     std::fs::create_dir_all(&directory)?;
     let temporary = directory.join(format!("{}.tmp", crate::server::agent_service::uuid_like()));
     let result = (|| -> Result<Value> {
@@ -390,7 +398,7 @@ pub(crate) fn register_file(
         stored.sync_all()?;
         drop(stored);
         let relative = format!(".codex-workspace-mcp/assets/{payload_hash}.json");
-        let path = crate::tools::file_edit::workspace_path(root, &relative)?;
+        let path = crate::tools::file_edit::workspace_path(&state_root, &relative)?;
         let identity = json!({"task":task,"tool":tool,"arguments":args,"payload_hash":payload_hash});
         let id = format!("asset-{}", crate::media::visual_artifacts::hash(identity.to_string().as_bytes()));
         match std::fs::hard_link(&temporary, &path) {
@@ -513,8 +521,9 @@ pub fn read(root: &Path, task: &str, args: &Value, through: Option<i64>) -> Resu
         reference["storage"] != "plugin",
         "REMOTE_ASSET: read through the authenticated plugin resource adapter"
     );
+    let state_root = crate::context::database::resolve_state_root(root);
     let path = crate::tools::file_edit::workspace_path(
-        root,
+        &state_root,
         reference["snapshot_path"]
             .as_str()
             .context("snapshot path missing")?,

@@ -99,7 +99,7 @@ fn forget(root: &Path, generation: u64) {
 
 /// Queue a job on the writer of `root`'s database, starting the writer when there is none.
 fn submit(root: &Path, job: Job) -> Result<()> {
-    let root = root.to_path_buf();
+    let root = crate::context::database::resolve_state_root(root);
     let mut registry = writers().lock().unwrap();
     let job = match registry.1.get(&root) {
         Some(writer) => match writer.sender.send(job) {
@@ -130,13 +130,14 @@ pub fn write<T: Send + 'static>(
     root: &Path,
     job: impl FnOnce(&mut Connection) -> Result<T> + Send + 'static,
 ) -> Result<T> {
+    let root = crate::context::database::resolve_state_root(root);
     if ON_WRITER.with(|flag| flag.get()) {
-        let mut conn = crate::server::agent_service::open_db(root)?;
+        let mut conn = crate::server::agent_service::open_db(&root)?;
         return job(&mut conn);
     }
     let (reply, result) = mpsc::sync_channel(1);
     submit(
-        root,
+        &root,
         Box::new(move |conn| {
             let _ = reply.send(job(conn));
         }),
@@ -151,12 +152,13 @@ pub async fn write_async<T: Send + 'static>(
     root: &Path,
     job: impl FnOnce(&mut Connection) -> Result<T> + Send + 'static,
 ) -> Result<T> {
+    let root = crate::context::database::resolve_state_root(root);
     if ON_WRITER.with(|flag| flag.get()) {
-        return write(root, job);
+        return write(&root, job);
     }
     let (reply, result) = tokio::sync::oneshot::channel();
     submit(
-        root,
+        &root,
         Box::new(move |conn| {
             let _ = reply.send(job(conn));
         }),

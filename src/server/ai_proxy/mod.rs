@@ -7,7 +7,8 @@ mod settings_api;
 
 #[allow(unused_imports)]
 pub(crate) use config::{
-    AiProxyConfig, HermitCrabTeacherRoute, apply_agent_config, catalog_view, config_dir,
+    AiProxyConfig, HermitCrabTeacherRoute, apply_agent_config, apply_token_plan_config,
+    catalog_view, config_dir,
     config_path, current_hermitcrab_teacher_route, default_blueprint_archivist_mode,
     default_hermitcrab_teacher_mode, effective_blueprint_archivist_mode,
     effective_hermitcrab_teacher_mode, import_dsh_config, ModelReferenceUpdate,
@@ -219,6 +220,18 @@ impl AgentServices {
                 tower_http::services::ServeDir::new(crate::server::agent_web::web_dir().join("assets")),
             )
             .route("/agent/star.png", get(crate::server::agent_web::star_png))
+            .route(
+                "/agent/cad-templates/render",
+                post(crate::server::cad_templates::render_template),
+            )
+            .route(
+                "/agent/cad-templates/output/{name}",
+                get(crate::server::cad_templates::get_output_file),
+            )
+            .route(
+                "/agent/cad-templates/output/{scope}/{name}",
+                get(crate::server::cad_templates::get_output_file_scoped),
+            )
             .route("/agent/logo.png", get(crate::server::agent_web::star_png))
             .route("/agent/favicon.png", get(crate::server::agent_web::favicon_png))
             .route("/agent/favicon.ico", get(crate::server::agent_web::favicon_png))
@@ -287,6 +300,21 @@ impl AgentServices {
                 get(crate::server::agent_service::external_poll_inbox),
             )
             .route(
+                "/agent/workspaces/import",
+                post(crate::context::session_browser::import_project_file)
+                    .layer(axum::extract::DefaultBodyLimit::disable()),
+            )
+            .route(
+                "/agent/workspaces/sync-manifest",
+                post(crate::context::session_browser::sync_manifest_handler)
+                    .layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024)),
+            )
+            .route(
+                "/agent/workspaces/upload-chunk",
+                post(crate::context::session_browser::upload_chunk_handler)
+                    .layer(axum::extract::DefaultBodyLimit::max(32 * 1024 * 1024)),
+            )
+            .route(
                 "/agent/workspaces",
                 get(crate::context::session_browser::projects)
                     .post(crate::context::session_browser::add_project)
@@ -334,12 +362,30 @@ impl AgentServices {
                     .layer(axum::extract::DefaultBodyLimit::max(6 * 1024 * 1024)),
             )
             .route(
+                "/agent/tasks/{task_id}/project-review",
+                post(crate::server::agent_service::project_review::handle),
+            )
+            .route(
+                "/agent/tasks/{task_id}/project-archive",
+                get(crate::server::agent_service::project_archive::load)
+                    .post(crate::server::agent_service::project_archive::scan),
+            )
+            .route(
                 "/agent/tasks/{task_id}/workspace-doc",
                 get(crate::server::agent_service::read_workspace_doc)
                     .patch(crate::server::agent_service::patch_workspace_doc)
                     .layer(axum::extract::DefaultBodyLimit::max(6 * 1024 * 1024)),
             )
             .route("/agent/office/local-file", get(crate::server::agent_service::office_local_file))
+            .route(
+                "/agent/office/convert-upload",
+                post(crate::server::agent_service::office_convert_upload)
+                    .layer(axum::extract::DefaultBodyLimit::max(100 * 1024 * 1024)),
+            )
+            .route(
+                "/agent/office/converted/{cache_key}/{filename}",
+                get(crate::server::agent_service::office_converted_file),
+            )
             .route("/agent/office/reveal-folder", post(crate::server::agent_service::office_reveal_folder))
             .route("/agent/office/recent-docs", get(crate::server::agent_service::office_recent_docs))
             .route(

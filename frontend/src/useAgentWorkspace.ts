@@ -1,6 +1,8 @@
 import { randomId } from './randomId.ts'
 import { resolveEffort } from './reasoningEffort.ts'
 import type {AttachmentSubmission} from './components/Attachments'
+import { keepDraft, NEW_CHAT_DRAFT } from './composerDraft.ts'
+import { clearFolderMount, formatMountedFolderPrefix, startFolderMount, waitFolderMountReady, type LocalFolderEntry } from './localFolderSync.ts'
 import { requestNotificationPermission, useTaskNotifications } from './useTaskNotifications.ts'
 import type { PermissionMode } from './api'
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -97,8 +99,11 @@ export function useAgentWorkspace() {
     try { localStorage.setItem('codex_active_workspace', ws) } catch {}
     openTask(undefined)
   }, [changeSidebarMode])
-  const addWorkspace = useCallback(async (path: string, title?: string) => {
-    const project = await api.addProject(path.trim(), title?.trim())
+  const addWorkspace = useCallback(async (path: string, title?: string, upload?: (project: string) => Promise<void>, resume?: string) => {
+    const project = resume ? { path: resume } : await api.addProject(path.trim(), title?.trim())
+    if (upload) {
+      await upload(project.path)
+    }
     await refreshProjects()
     selectWorkspace(project.path)
     setFolderDialogOpen(false)
@@ -370,6 +375,49 @@ export function useAgentWorkspace() {
   const uploadedAttachments=useRef(new Map<File,{task:string;receiptId:string}>())
   useEffect(()=>{pendingSession.current=null},[taskId,activeWorkspace,sidebarMode])
   useTaskNotifications(allTasks, taskId, openTask)
+  const ensureSession = useCallback(async () => {
+    if (taskId) return taskId
+    return await (pendingSession.current ??= api.createSession(sidebarMode === 'code' ? activeWorkspace : undefined, sidebarMode).catch(error => {
+      pendingSession.current = null
+      throw error
+    }))
+  }, [activeWorkspace, api, sidebarMode, taskId])
+
+  const mountLocalFolder = useCallback(async (
+    fromDraftKey: string,
+    folderName: string,
+    entries: readonly LocalFolderEntry[],
+    currentDraftText: string,
+  ): Promise<string | undefined> => {
+    setNotice(undefined)
+    if (entries.length === 0) {
+      setNotice('所选文件夹中没有有效工程文件（已自动忽略隐藏文件与临时锁文件）')
+      return undefined
+    }
+    try {
+      if (!taskId && sidebarMode === 'code') {
+        const cleanTitle = folderName.trim() || '工程资料'
+        const created = await api.addProject('', cleanTitle)
+        await refreshProjects()
+        const nextKey = `${NEW_CHAT_DRAFT}:${created.path}`
+        if (currentDraftText) keepDraft(nextKey, currentDraftText)
+        if (fromDraftKey !== nextKey && currentDraftText) keepDraft(fromDraftKey, '')
+        setActiveWorkspace(created.path)
+        try { localStorage.setItem('codex_active_workspace', created.path) } catch {}
+        startFolderMount(nextKey, cleanTitle, entries, async () => ({ path: created.path }))
+        return nextKey
+      }
+      startFolderMount(fromDraftKey, folderName || '工程资料', entries, async () => ({
+        task_id: await ensureSession(),
+        folder_name: folderName || '工程资料',
+      }))
+      return fromDraftKey
+    } catch (cause) {
+      setNotice(messageOf(cause))
+      return undefined
+    }
+  }, [api, ensureSession, refreshProjects, sidebarMode, taskId])
+
   const submit = useCallback(async (text: string, permissionMode: PermissionMode, attachment?:AttachmentSubmission): Promise<boolean> => {
     setNotice(undefined)
     if (!taskId && sidebarMode === 'code' && !projects.some(project => project.path === activeWorkspace)) {
@@ -379,7 +427,10 @@ export function useAgentWorkspace() {
     }
     requestNotificationPermission()
     try {
-      const id = taskId ?? await (pendingSession.current??=api.createSession(sidebarMode === 'code' ? activeWorkspace : undefined, sidebarMode).catch(error=>{pendingSession.current=null;throw error}))
+      const folderKey = attachment?.folderKey ?? taskId ?? (sidebarMode === 'code' ? `${NEW_CHAT_DRAFT}:${activeWorkspace}` : NEW_CHAT_DRAFT)
+      const mountedRes = await waitFolderMountReady(folderKey, attachment?.signal)
+      const effectiveText = mountedRes ? `${formatMountedFolderPrefix(mountedRes)}${text}` : text
+      const id = await ensureSession()
       const content=[]
       for(const file of attachment?.files??[]){
         let uploaded=uploadedAttachments.current.get(file)
@@ -388,14 +439,16 @@ export function useAgentWorkspace() {
       }
       if(attachment?.signal.aborted)throw Error('上传已取消')
       if (!taskId) newTaskLaunch.current = { taskId: id, at: Date.now() }
-      await api.prompt(id, text, {
+      await api.prompt(id, effectiveText, {
         content,requestId:attachment?.requestId??randomId(),
+        engineering: attachment?.engineering,
         permission_mode: permissionMode,
         model: modelName ?? undefined,
         provider: modelProviderId,
         reasoning_effort: reasoningEffort ? reasoningEffort : undefined,
         fast_mode: fastMode,
       })
+      if (mountedRes) clearFolderMount(folderKey)
       if (modelName && modelProviderId) {
         const pick = { model: modelName, provider: modelProviderId }
         setNewSessionModel(pick)
@@ -450,7 +503,7 @@ export function useAgentWorkspace() {
     canContinue: ready && task !== undefined && acceptsPrompt(task),
     settingsOpen, settingsTab, setSettingsTab,
     openSettings, closeSettings, saveSettings, refreshInfoAndSettings, selectModel, setGenerationOptions,
-    openTask, startNewSession, submit, stop, interject, newTaskLaunch,
+    openTask, startNewSession, submit, mountLocalFolder, stop, interject, newTaskLaunch,
   }
 }
 

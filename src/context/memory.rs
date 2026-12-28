@@ -245,7 +245,7 @@ pub fn record(
         ],
     )?;
 
-    let db_path = workspace_root_path
+    let db_path = crate::context::database::resolve_state_root(workspace_root_path)
         .join(".codex-workspace-mcp")
         .join("codex_state.db");
     let display_path = db_path.to_string_lossy().replace('\\', "/");
@@ -351,7 +351,7 @@ pub fn list(_server_root: &Path, request: ListWorkMemoryRequest) -> Result<ListW
         memories.push(row?);
     }
 
-    let db_path = workspace_root_path
+    let db_path = crate::context::database::resolve_state_root(workspace_root_path)
         .join(".codex-workspace-mcp")
         .join("codex_state.db");
     let display_path = db_path.to_string_lossy().replace('\\', "/");
@@ -415,7 +415,7 @@ pub fn search(
         }
     }
 
-    let db_path = workspace_root_path
+    let db_path = crate::context::database::resolve_state_root(workspace_root_path)
         .join(".codex-workspace-mcp")
         .join("codex_state.db");
     let display_path = db_path.to_string_lossy().replace('\\', "/");
@@ -763,7 +763,7 @@ fn unix_now() -> u64 {
 }
 
 fn db_display_path(workspace_root_path: &Path) -> String {
-    workspace_root_path
+    crate::context::database::resolve_state_root(workspace_root_path)
         .join(".codex-workspace-mcp")
         .join("codex_state.db")
         .to_string_lossy()

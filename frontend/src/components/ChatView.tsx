@@ -112,6 +112,15 @@ function UserTurnRow({
     >
       <div className={messageCss.userRow}>
         <div className={messageCss.userStack}>
+          {item.engineeringSkills?.length ? (
+            <div className={css.sentSkills} aria-label="本轮已选技能">
+              <span>已选 {item.engineeringSkills.length} 个技能</span>
+              {item.engineeringSkills.map(id => {
+                const progress = item.skillProgress?.[id]
+                return <span key={id} title={progress?.reason || id}>{id}{progress ? ` · ${progress.status}` : ''}</span>
+              })}
+            </div>
+          ) : null}
           {item.attachments?.length ? <AttachmentCards items={item.attachments} onFilePreview={onFilePreview} /> : null}
           {parsed.context && (
             <details className={css.viewContextPill}>

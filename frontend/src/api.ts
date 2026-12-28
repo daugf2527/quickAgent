@@ -1,4 +1,35 @@
 import type {AttachmentRef} from './components/Attachments.tsx'
+export interface EngineeringSkill {
+  readonly id: string
+  readonly title: string
+  readonly description: string
+  readonly group: string
+  readonly mode: string
+  readonly triggers: string
+  readonly body: string
+}
+export interface EngineeringSelection {
+  readonly selected: readonly string[]
+  readonly disabled: readonly string[]
+}
+export interface SyncManifestTarget {
+  readonly path?: string | undefined
+  readonly task_id?: string | undefined
+  readonly folder_name?: string | undefined
+}
+export interface SyncManifestResponse {
+  readonly mounted_dir: string
+  readonly total_files: number
+  readonly cas_hits: number
+  readonly already_present: number
+  readonly saved_bytes: number
+  readonly missing: readonly {
+    readonly relative: string
+    readonly size: number
+    readonly sha256: string
+    readonly received_chunks: readonly number[]
+  }[]
+}
 export interface SkillPackage {
   remote?: boolean
   mcp?: boolean
@@ -505,11 +536,12 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return body as T
 }
 
-function post<T>(path: string, body?: unknown): Promise<T> {
+function post<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   return request<T>(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    ...(signal ? { signal } : {}),
   })
 }
 
@@ -610,6 +642,20 @@ function historyQuery(params: Readonly<Record<string, string | number | undefine
   return search === '' ? '' : '?' + search
 }
 
+export type ArchiveFact = { part: string; name: string; value: string; unit: string; quote: string; locator: string }
+export type ArchiveFile = { path: string; kind: string; number: string; revision: string; duplicate: string; warnings: string[]; facts: ArchiveFact[] }
+export type ArchiveData = { root: string; archive: {
+  files: ArchiveFile[]; issues: string[]
+  links: { part: string; name: string; mismatch: boolean; members: [number, number][] }[]
+} }
+export const projectReview = <T,>(id: string, action: string, payload: Record<string, unknown> = {}) =>
+  post<T>(task(id) + '/project-review', { ...payload, action })
+
+export const projectArchive = (id: string, folder?: string) => {
+  const url = `${task(id)}/project-archive`
+  return folder === undefined ? request<ArchiveData>(url, { cache: 'no-store' }) : post<ArchiveData>(url, { folder })
+}
+
 export const api = {
   models: () => request<ModelCatalog>('/agent/models'),
   upload: (id:string,file:File,signal:AbortSignal,onProgress:(percent:number)=>void) => new Promise<{receiptId:string;file:AttachmentRef}>((resolve,reject)=>{
@@ -656,6 +702,70 @@ export const api = {
   listTasks: async (limit = 50) => (await request<{ tasks: Task[] }>(`/agent/tasks?limit=${limit}`)).tasks,
   projects: async () => (await request<{projects: Project[]}>('/agent/workspaces')).projects,
   addProject: (path: string, title?: string) => post<Project>('/agent/workspaces', {path, title}),
+  syncWorkspaceManifest: (
+    payload: SyncManifestTarget & { readonly files: readonly { readonly relative: string; readonly size: number; readonly sha256: string }[] },
+    signal?: AbortSignal,
+  ) => post<SyncManifestResponse>('/agent/workspaces/sync-manifest', payload, signal),
+  uploadWorkspaceChunk: (
+    query: SyncManifestTarget & {
+      readonly relative: string
+      readonly sha256: string
+      readonly chunk_index: number
+      readonly total_chunks: number
+      readonly total_size: number
+      readonly gzip: boolean
+    },
+    body: Blob,
+    signal: AbortSignal,
+    onProgress?: (loaded: number) => void,
+  ) => new Promise<{ readonly ok: boolean; readonly completed: boolean; readonly bytes: number }>((resolve, reject) => {
+    const params = new URLSearchParams()
+    if (query.path) params.set('path', query.path)
+    if (query.task_id) params.set('task_id', query.task_id)
+    if (query.folder_name) params.set('folder_name', query.folder_name)
+    params.set('relative', query.relative)
+    params.set('sha256', query.sha256)
+    params.set('chunk_index', String(query.chunk_index))
+    params.set('total_chunks', String(query.total_chunks))
+    params.set('total_size', String(query.total_size))
+    params.set('gzip', query.gzip ? 'true' : 'false')
+    const xhr = new XMLHttpRequest()
+    xhr.open('POST', '/agent/workspaces/upload-chunk?' + params.toString())
+    xhr.responseType = 'json'
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream')
+    const cancel = () => xhr.abort()
+    if (signal.aborted) { reject(Error('同步已取消')); return }
+    signal.addEventListener('abort', cancel, { once: true })
+    xhr.onloadend = () => signal.removeEventListener('abort', cancel)
+    xhr.upload.onprogress = event => { if (event.lengthComputable) onProgress?.(event.loaded) }
+    xhr.onload = () => {
+      if (xhr.status === 200 && xhr.response?.ok) resolve(xhr.response)
+      else reject(Error(xhr.response?.error || (xhr.status === 413 ? '分片超过服务器限制' : `分片上传失败 (HTTP ${xhr.status})`)))
+    }
+    xhr.onabort = () => reject(Error('同步已取消'))
+    xhr.onerror = () => reject(Error('连接中断'))
+    xhr.send(body)
+  }),
+  importProjectFile: (path: string, file: File, progress: (bytes: number) => void, signal: AbortSignal) =>
+    new Promise<void>((resolve, reject) => {
+      const relative = file.webkitRelativePath.split('/').slice(1).join('/')
+      const xhr = new XMLHttpRequest()
+      xhr.open('POST', '/agent/workspaces/import?' + new URLSearchParams({ path, relative }))
+      xhr.responseType = 'json'
+      xhr.setRequestHeader('Content-Type', 'application/octet-stream')
+      const cancel = () => xhr.abort()
+      if (signal.aborted) { reject(Error('导入已暂停')); return }
+      signal.addEventListener('abort', cancel, { once: true })
+      xhr.onloadend = () => signal.removeEventListener('abort', cancel)
+      xhr.upload.onprogress = event => progress(event.loaded)
+      xhr.onload = () => {
+        if (xhr.status === 200 && xhr.response?.bytes === file.size) resolve()
+        else reject(Error(xhr.response?.error || (xhr.status === 413 ? '文件超过服务器限制' : '文件保存失败')))
+      }
+      xhr.onabort = () => reject(Error('导入已暂停'))
+      xhr.onerror = () => reject(Error('连接中断'))
+      xhr.send(file)
+    }),
   renameProject: (path: string, title: string) => patch('/agent/workspaces', {path, title}),
   removeProject: (path: string) => request('/agent/workspaces', {method: 'DELETE', headers: {'Content-Type':'application/json'}, body: JSON.stringify({path})}),
   updateSession: (id: string, payload: {title?: string; pinned?: boolean; archived?: boolean}) => patch(`/agent/sessions/${encodeURIComponent(id)}`, payload),
@@ -702,7 +812,7 @@ export const api = {
       ...(watchedTaskId ? { watched_task_id: watchedTaskId } : {}),
     })
   ).task_id,
-  prompt: (id: string, prompt: string, options?: { permission_mode?: PermissionMode | undefined; model?: string | undefined; provider?: string | undefined; reasoning_effort?: string | undefined; fast_mode?: boolean | undefined; content?: readonly unknown[]; requestId?: string }) =>
+  prompt: (id: string, prompt: string, options?: { engineering?: EngineeringSelection | undefined; permission_mode?: PermissionMode | undefined; model?: string | undefined; provider?: string | undefined; reasoning_effort?: string | undefined; fast_mode?: boolean | undefined; content?: readonly unknown[]; requestId?: string }) =>
     post<{ task_id: string }>(`${task(id)}/messages`, { prompt, ...options }),
   cancel: (id: string) => request<unknown>(task(id), { method: 'DELETE' }),
   frames: (id: string) => request<{ frames: readonly FrameSummary[] }>(`${task(id)}/frames`, { cache: 'no-store' }),
@@ -713,14 +823,37 @@ export const api = {
   discoverModels: (input: { id: string; url: string; api_key?: string }) =>
     post<{ models: string[] }>('/agent/settings/discover', input),
   getPlugins: () => request<PluginsSnapshot>('/agent/plugins'),
-  files: (query: string) => request<{ files: readonly { path: string; kind: 'file' | 'dir' }[] }>(`/agent/workspace/files?q=${encodeURIComponent(query)}`),
+  files: (query: string, taskId?: string, workspace?: string) => {
+    const params = new URLSearchParams({ q: query })
+    if (taskId) params.set('task_id', taskId)
+    if (workspace) params.set('workspace', workspace)
+    return request<{ files: readonly { path: string; kind: 'file' | 'dir' }[] }>(`/agent/workspace/files?${params}`)
+  },
   revealOfficeFolder: (path: string) => post<{ ok: boolean; dir: string }>('/agent/office/reveal-folder', { path }),
+  uploadAndPrepareOfficeFile: async (file: File): Promise<{
+    fileUrl: string
+    filename: string
+    targetExt: string
+    convertedFrom?: string | null
+  }> => {
+    const res = await fetch(`/agent/office/convert-upload?name=${encodeURIComponent(file.name)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: file,
+    })
+    const body = await res.json().catch(() => ({}))
+    if (!res.ok) {
+      const msg = typeof body?.error === 'string' && body.error ? body.error : `转换失败（HTTP ${res.status}）`
+      throw new ApiError(msg, res.status, body)
+    }
+    return body
+  },
   recentOfficeDocs: (workspace?: string) =>
     request<{ items: readonly OfficeRecentDoc[] }>(
       `/agent/office/recent-docs${workspace ? `?workspace=${encodeURIComponent(workspace)}` : ''}`,
       { cache: 'no-store' },
     ),
-  commands: () => request<{ commands: readonly { name: string; description: string }[] }>('/agent/commands'),
+  commands: () => request<{ commands: readonly { name: string; description: string }[]; engineering?: EngineeringSkill[] }>('/agent/commands'),
   /** Subscribe to events after `since`; the server replays anything newer first. */
   follow(id: string, since: number, handlers: {
     onEvent: (event: AgentEvent) => void

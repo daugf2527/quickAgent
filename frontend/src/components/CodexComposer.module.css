@@ -866,6 +866,127 @@
   box-shadow: 0 12px 42px rgba(0, 0, 0, 0.44);
 }
 
+.folderMountBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--codex-border-subtle, #e2e6ed);
+  border-radius: 999px;
+  background: var(--codex-panel-bg, #f7f8fa);
+  color: var(--codex-text-primary, #18181b);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.folderMountBtn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--codex-blue-primary, #1d9e75) 11%, transparent);
+  border-color: color-mix(in srgb, var(--codex-blue-primary, #1d9e75) 45%, transparent);
+  color: var(--codex-blue-primary, #0f6e56);
+}
+
+.folderMountBtn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+:global(body[data-ds-dark-theme]) .folderMountBtn {
+  background: #272a32;
+  border-color: #3a3f4b;
+  color: #f4f4f5;
+}
+
+.folderMountBar {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 0 10px 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--codex-blue-primary, #1d9e75) 28%, var(--codex-border-subtle, #e2e6ed));
+  background: color-mix(in srgb, var(--codex-blue-primary, #1d9e75) 7%, var(--codex-panel-bg, #f7f8fa));
+  font-size: 12px;
+  color: var(--codex-text-primary, #18181b);
+}
+
+.folderMountBarError {
+  border-color: rgba(180, 35, 24, 0.35);
+  background: rgba(180, 35, 24, 0.06);
+  color: #b42318;
+}
+
+.folderMountRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.folderMountTitle {
+  font-weight: 600;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folderMountMeta {
+  color: var(--codex-text-secondary, #52525b);
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folderMountRemove {
+  border: none;
+  background: transparent;
+  color: var(--codex-text-secondary, #71717a);
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.folderMountRemove:hover {
+  background: rgba(0, 0, 0, 0.06);
+  color: var(--codex-text-primary, #18181b);
+}
+
+.folderMountTrack {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(15, 23, 42, 0.1);
+}
+
+.folderMountFill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--codex-blue-primary, #1d9e75);
+  transition: width 160ms linear;
+}
+
+:global(body[data-ds-dark-theme]) .folderMountBar {
+  background: rgba(29, 158, 117, 0.12);
+  border-color: rgba(52, 211, 153, 0.32);
+  color: #f4f4f5;
+}
+
+:global(body[data-ds-dark-theme]) .folderMountMeta {
+  color: #cbd5e1;
+}
+
+:global(body[data-ds-dark-theme]) .folderMountTrack {
+  background: rgba(255, 255, 255, 0.14);
+}
+
 .ghostOverlay {
   position: absolute;
   inset: 0;

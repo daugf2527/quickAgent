@@ -17,12 +17,18 @@ const EMBEDDED_PRESETS_JSON: &str = include_str!("../../config/model-presets.jso
 pub(crate) struct ModelPreset {
     pub context_window: usize,
     pub max_output_tokens: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_output_tokens: Option<usize>,
     #[serde(default)]
     pub reasoning_efforts: Vec<String>,
     #[serde(default)]
     pub default_effort: Option<String>,
     #[serde(default)]
     pub fast_mode: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_input: Option<crate::media::visual_artifacts::ImageCapability>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forced_api_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub long_context_threshold: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -415,6 +421,20 @@ pub(crate) fn lookup_preset(model: &str) -> Option<&'static ModelPreset> {
         .get(&normalized)
         .map(|(_, preset)| preset)
         .or_else(|| lookup_preset_resolved(None, model).map(|r| r.preset))
+}
+
+pub(crate) fn forced_api_type(model: &str) -> Option<&'static str> {
+    lookup_preset(model).and_then(|preset| preset.forced_api_type.as_deref())
+}
+
+pub(crate) fn supports_native_image_input(model: &str) -> bool {
+    lookup_preset(model).is_some_and(|preset| {
+        preset.image_input == Some(crate::media::visual_artifacts::ImageCapability::Supported)
+    })
+}
+
+pub(crate) fn min_output_tokens(model: &str) -> Option<usize> {
+    lookup_preset(model).and_then(|preset| preset.min_output_tokens)
 }
 
 /// Serialize compiled-in vendor & model presets for the Settings UI.

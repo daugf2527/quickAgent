@@ -100,7 +100,7 @@ pub(crate) async fn create_draft_session(
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
     let archived = i32::from(matches!(kind, "observer" | "blueprint"));
-    let selected_workspace = match input.workspace {
+    let selected_workspace = match input.workspace.filter(|_| kind != "chat") {
         Some(path) => match std::fs::canonicalize(path) {
             Ok(path) if path.is_dir() => crate::tools::file_edit::strip_verbatim_prefix(&path),
             _ => {
@@ -110,7 +110,7 @@ pub(crate) async fn create_draft_session(
                 );
             }
         },
-        None if kind == "chat" => match crate::context::session_browser::chat_assets_dir(&root) {
+        None if kind == "chat" => match crate::context::session_browser::private_files(&root, &task_id) {
             Ok(dir) => dir,
             Err(error) => {
                 tracing::error!(%error, "could not prepare chat assets folder");
@@ -122,6 +122,20 @@ pub(crate) async fn create_draft_session(
         },
         None => root.clone(),
     };
+    if kind != "chat"
+        && selected_workspace != root
+        && !open_db(&root)
+            .and_then(|db| {
+                Ok::<_, anyhow::Error>(db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM agent_projects WHERE path=?1)",
+                    [selected_workspace.to_string_lossy().as_ref()],
+                    |r| r.get::<_, bool>(0),
+                )?)
+            })
+            .unwrap_or(false)
+    {
+        return (StatusCode::FORBIDDEN, json!({"error":"请先添加项目"}));
+    }
     let initial_app = input
         .initial_app
         .as_deref()
@@ -285,10 +299,46 @@ pub async fn workspace_files(
 ) -> impl IntoResponse {
     let root = state.workspace.root().to_path_buf();
     let q = query.q.unwrap_or_default();
-    let files =
-        tokio::task::spawn_blocking(move || crate::server::composer_catalog::search_files(&root, &q))
-            .await
-            .unwrap_or_default();
+    let files = tokio::task::spawn_blocking(move || {
+        let dir = if let Some(id) = query.task_id.filter(|s| !s.is_empty()) {
+            let Ok((dir, _, true)) = super::workspace_editor::resolve_task_roots(&root, &id, false)
+            else {
+                return Vec::new();
+            };
+            dir
+        } else if let Some(ws) = query.workspace {
+            let Ok(db) = open_db(&root) else {
+                return Vec::new();
+            };
+            if !db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM agent_projects WHERE path=?1)",
+                    [&ws],
+                    |row| row.get::<_, bool>(0),
+                )
+                .unwrap_or(false)
+            {
+                return Vec::new();
+            }
+            std::path::PathBuf::from(ws)
+        } else {
+            return Vec::new();
+        };
+        let mut files = crate::server::composer_catalog::search_files(&dir, &q);
+        files.retain(|hit| {
+            !hit.path
+                .split(['/', '\\'])
+                .any(|part| part == ".codex-workspace-mcp")
+                && (dir != root
+                    || !matches!(
+                        hit.path.split(['/', '\\']).next(),
+                        Some("uploads" | "chat-assets" | "tmp")
+                    ))
+        });
+        files
+    })
+    .await
+    .unwrap_or_default();
     Json(json!({"files": files})).into_response()
 }
 
@@ -1257,6 +1307,8 @@ pub(crate) fn task_event_stream(
 #[derive(serde::Deserialize)]
 pub struct WorkspaceFileQuery {
     path: String,
+    #[serde(default)]
+    convert: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -1331,9 +1383,17 @@ pub async fn save_workspace_file(
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(|| store.clone())
         };
-        let fallback_root = (is_chat && primary_root != store).then_some(store.as_path());
+        let (primary_root, effective_path) =
+            crate::context::session_browser::resolve_session_file_target(
+                &store,
+                &task_id,
+                &primary_root,
+                &request.path,
+            )
+            .map_err(|err| (StatusCode::NOT_FOUND, err.to_string()))?;
+        let fallback_root = None;
         let doc_req = super::workspace_editor::PatchWorkspaceDocRequest {
-            path: request.path,
+            path: effective_path.unwrap_or(request.path),
             base_version: request.base_version,
             edits: Vec::new(),
             content: Some(request.content),
@@ -1388,21 +1448,41 @@ pub async fn workspace_file(
         } else {
             workspace.map(std::path::PathBuf::from).unwrap_or_else(|| store.clone())
         };
-        let open_under = |root: &std::path::Path| -> anyhow::Result<_> {
-            let path = file_stream::workspace_relative(root, &query.path)
+        let open_under = |root: &std::path::Path, raw_path: &str| -> anyhow::Result<_> {
+            let path = file_stream::workspace_relative(root, raw_path)
                 .ok_or_else(|| anyhow::anyhow!("invalid workspace path"))?;
-            let media = mime_guess::from_path(&path).first_or_octet_stream();
+            let full = root.join(&path);
+            let want_convert = matches!(
+                query.convert.as_deref().map(str::trim),
+                Some("1" | "true" | "TRUE" | "yes" | "YES")
+            );
+            if want_convert && super::office_files::legacy_target_extension(&full).is_some() {
+                drop(file_stream::open_regular(root, &path)?);
+                let (converted, target_ext) = super::office_files::convert_legacy_office_file(&full)
+                    .map_err(|(_, msg)| anyhow::anyhow!(msg))?;
+                let media = match target_ext {
+                    "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                    _ => "application/octet-stream",
+                };
+                return Ok((std::fs::File::open(converted)?, media.to_owned()));
+            }
+            let media = mime_guess::from_path(&path).first_or_octet_stream().to_string();
             Ok((file_stream::open_regular(root, &path)?, media))
         };
-        match open_under(&primary_root) {
-            Ok(found) => Ok(found),
-            Err(err) if is_chat && primary_root != store => open_under(&store).or(Err(err)),
-            Err(err) => Err(err),
-        }
+        let (primary_root, effective_path) =
+            crate::context::session_browser::resolve_session_file_target(
+                &store,
+                &task_id,
+                &primary_root,
+                &query.path,
+            )?;
+        open_under(&primary_root, effective_path.as_deref().unwrap_or(&query.path))
     }).await;
     if let Ok(Ok((file, media))) = found {
-        let inline = media.type_() == "image";
-        if let Ok(response) = file_stream::respond(file, media.as_ref(), inline, method, &headers).await {
+        let inline = media.starts_with("image/");
+        if let Ok(response) = file_stream::respond(file, &media, inline, method, &headers).await {
             return response;
         }
     }

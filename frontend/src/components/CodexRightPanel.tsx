@@ -5,15 +5,17 @@ import { changeSummaries } from '../changes.ts'
 import type { OpenFilePreview, PreviewFile, PreviewTheme } from '../filePreview.ts'
 import { FilePreviewPane } from './FilePreviewPane.tsx'
 import { ChangesCard } from './ChangesCard.tsx'
+import { ReviewPanel } from './ReviewDesk.tsx'
+import { ProjectArchive } from './ProjectArchive.tsx'
 import css from './CodexRightPanel.module.css'
 
 interface CodexRightPanelProps {
   workspacePath: string
-  mode: 'preview' | 'changes'
+  mode: 'preview' | 'changes' | 'archive'
   files?: readonly PreviewFile[] | undefined
   activeFile?: string | undefined
   theme: PreviewTheme
-  onMode: (mode: 'preview' | 'changes') => void
+  onMode: (mode: 'preview' | 'changes' | 'archive') => void
   onSelectFile: (url: string) => void
   onCloseFile: (url: string) => void
   onFilePreview: OpenFilePreview
@@ -36,6 +38,7 @@ export function CodexRightPanel({
   width,
 }: CodexRightPanelProps) {
   const [expanded, setExpanded] = useState(true)
+  const [reviewOpen, setReviewOpen] = useState(false)
   const projectName = workspacePath.split(/[\\/]/).filter(Boolean).at(-1) ?? '工作区'
   const summaries = useMemo(() => running ? [] : [...changeSummaries(events).values()].filter(summary => summary.total > 0), [events, running])
   const active = summaries.flatMap(summary => summary.files.filter(file => !file.reverted))
@@ -55,6 +58,7 @@ export function CodexRightPanel({
           <div className={css.modes} aria-label="抽屉模式">
             <button type="button" aria-pressed={mode === 'preview'} onClick={() => onMode('preview')}>预览</button>
             <button type="button" aria-pressed={mode === 'changes'} onClick={() => onMode('changes')}>变更</button>
+            {taskId && <button type="button" aria-pressed={mode === 'archive'} onClick={() => onMode('archive')}>资料</button>}
           </div>
           <div className={css.headerActions}>
             <button type="button" className={css.iconBtn} title="关闭面板" onClick={onClose}>
@@ -65,8 +69,11 @@ export function CodexRightPanel({
           </div>
         </div>
       </div>
+      {taskId && mode === 'preview' && <ReviewPanel key={taskId + activeFile} file={files.find(f => f.url === activeFile)}
+        files={files} open={reviewOpen} setOpen={setReviewOpen} />}
       <FilePreviewPane taskId={taskId} files={files} active={activeFile} hidden={mode !== 'preview'} theme={theme}
         events={events} root={workspacePath} onSelect={onSelectFile} onClose={onCloseFile} onEdit={onEdit} />
+      {taskId && mode === 'archive' && <ProjectArchive key={taskId} id={taskId} open={onFilePreview} />}
       {mode === 'changes' && <div className={css.content}>
         <section className={css.section}>
           <button

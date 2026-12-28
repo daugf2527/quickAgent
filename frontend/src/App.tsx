@@ -14,6 +14,7 @@ import { announceDraftReady } from './builtin_plugins/daily-report/api.ts'
 import { CodexDock } from './components/CodexDock.tsx'
 import { ParchmentQuillIcon } from './components/ParchmentQuillIcon.tsx'
 import { CodexRightPanel } from './components/CodexRightPanel.tsx'
+import { ReviewProvider } from './components/ReviewDesk.tsx'
 import { SettingsModal } from './components/SettingsModal.tsx'
 import { WorkspaceModal } from './components/WorkspaceModal.tsx'
 import { ShellSetupDialog } from './components/ShellSetupDialog.tsx'
@@ -95,7 +96,7 @@ export function App() {
     return limitPanelWidth((saved && Number(saved)) || 380)
   })
   const [newChatVersion, setNewChatVersion] = useState(0)
-  const [mode, setMode] = useState<'preview' | 'changes'>('changes')
+  const [mode, setMode] = useState<'preview' | 'changes' | 'archive'>('changes')
   const [preview, setPreview] = useState<PreviewTabs>()
   const taskId = workspace.taskId
   useEffect(() => {
@@ -312,6 +313,7 @@ export function App() {
   const showHomeSidebar = !sidebarCollapsed && isHome
 
   return (
+    <ReviewProvider task={taskId ? workspace.task?.task_id : undefined} events={workspace.session.events} open={openPreview} onInsert={() => { setTab('chat'); setWorkbench(false); setGit(false); setSsh(false); setDb(false) }}>
     <div className={css.appFrame} data-ds-dark-theme={dark ? '' : undefined}>
       {/* 1. Activity Dock (48px fixed on left on desktop; bottom tab bar on mobile phones) */}
       <CodexDock
@@ -606,5 +608,6 @@ export function App() {
       />
       <AppDialogHost />
     </div>
+    </ReviewProvider>
   )
 }

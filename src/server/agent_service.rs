@@ -40,7 +40,10 @@ pub use external::{
     external_run_js,
 };
 pub(crate) use external::{is_external_provider, notify_external_task};
-pub use office_files::{office_local_file, office_recent_docs, office_reveal_folder};
+pub use office_files::{
+    office_convert_upload, office_converted_file, office_local_file, office_recent_docs,
+    office_reveal_folder,
+};
 pub use routes::{
     cancel_task, continue_task, create_draft_task, create_task, get_event, get_events, get_task, list_tasks, save_workspace_file, workspace_file,
     slash_commands, stream_events, update_task, workspace_files,
@@ -328,6 +331,8 @@ pub struct StreamEventsQuery {
 #[derive(Deserialize)]
 pub(crate) struct FileQuery {
     q: Option<String>,
+    task_id: Option<String>,
+    workspace: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

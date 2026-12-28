@@ -113,7 +113,7 @@
         let response = reqwest::get(format!("http://{address}/")).await.unwrap();
         let root_for_task = root.clone();
         let consumer = tokio::spawn(async move {
-            consume_model_stream_observed(response, &root_for_task, "task", 1, 1, Some("main"), &CancellationToken::new(), None).await.unwrap()
+            consume_model_stream_observed(response, &root_for_task, "task", 1, 1, Some("main"), false, &CancellationToken::new(), None).await.unwrap()
         });
         let progress = tokio::time::timeout(Duration::from_secs(3), async {
             loop {

@@ -28,6 +28,7 @@ use office_render::*;
 
 pub const MAX_BYTES: usize = 100 * 1024 * 1024;
 pub const MAX_TOTAL_BYTES: u64 = 100 * 1024 * 1024;
+pub const PROJECT_MAX_FILE_BYTES: u64 = 1024 * 1024 * 1024;
 pub const MAX_FILES: usize = 20;
 #[cfg(test)]
 pub const DOCUMENT_EXTENSIONS: &[&str] = &[
