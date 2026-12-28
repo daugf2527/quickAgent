@@ -911,8 +911,9 @@ fn build_request_body_for_doc_with_plan_and_visuals(
         .is_some_and(|route| route.gemini);
     let thinking_active = thinking_mode_active(s.state.reasoning_effort.as_deref());
     if !is_responses && !is_messages && !is_gemini {
-        apply_chat_output_budget_after_strip(s, &mut body, thinking_active);
+        strip_non_completions_reasoning_fields(&mut body, thinking_active);
     }
+    apply_output_budget(s, &mut body);
     if let Some(effort) = &s.state.reasoning_effort {
         let mapped = match effort.as_str() {
             "minimal" => "low",
@@ -933,8 +934,7 @@ fn build_request_body_for_doc_with_plan_and_visuals(
     body
 }
 
-fn apply_chat_output_budget_after_strip(s: &Session<'_>, body: &mut Value, thinking_active: bool) {
-    strip_non_completions_reasoning_fields(body, thinking_active);
+fn apply_output_budget(s: &Session<'_>, body: &mut Value) {
     let estimated_input = crate::context::context_window::estimate(body);
     body["max_tokens"] = json!(crate::model::model_settings::output_tokens(
         s.state,
@@ -942,6 +942,12 @@ fn apply_chat_output_budget_after_strip(s: &Session<'_>, body: &mut Value, think
         s.input_budget,
         estimated_input
     ));
+}
+
+#[cfg(test)]
+fn apply_chat_output_budget_after_strip(s: &Session<'_>, body: &mut Value, thinking_active: bool) {
+    strip_non_completions_reasoning_fields(body, thinking_active);
+    apply_output_budget(s, body);
 }
 
 fn thinking_mode_active(reasoning_effort: Option<&str>) -> bool {
@@ -1112,8 +1118,9 @@ fn build_pure_json_virtual_request_body(
         .is_some_and(|route| route.gemini);
     let thinking_active = thinking_mode_active(s.state.reasoning_effort.as_deref());
     if !is_responses && !is_messages && !is_gemini {
-        apply_chat_output_budget_after_strip(s, &mut body, thinking_active);
+        strip_non_completions_reasoning_fields(&mut body, thinking_active);
     }
+    apply_output_budget(s, &mut body);
     if let Some(effort) = &s.state.reasoning_effort {
         let mapped = match effort.as_str() {
             "minimal" => "low",

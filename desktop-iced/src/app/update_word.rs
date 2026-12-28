@@ -377,6 +377,7 @@ impl QuickAgentApp {
                         }],
                         shading: None,
                         col_span: None,
+                        valign: Default::default(),
                     });
                 }
                 if let Some(Block::Table { rows, .. }) = st.document.blocks.get_mut(idx) {
@@ -432,6 +433,7 @@ impl QuickAgentApp {
                         }],
                         shading: if ri == 0 { Some("#F1F5F9".into()) } else { None },
                         col_span: None,
+                        valign: Default::default(),
                     });
                 }
                 if let Some(Block::Table { rows, .. }) = st.document.blocks.get_mut(idx) {
@@ -913,6 +915,7 @@ impl QuickAgentApp {
                             }],
                             shading: None,
                             col_span: None,
+                            valign: Default::default(),
                         };
                         if let Some(Block::Table { rows, .. }) = st.document.blocks.get_mut(idx)
                             && let Some(row) = rows.get_mut(r)
@@ -951,6 +954,7 @@ impl QuickAgentApp {
                         }],
                         shading: None,
                         col_span: None,
+                        valign: Default::default(),
                     });
                 }
                 if let Some(Block::Table { rows, .. }) = st.document.blocks.get_mut(idx) {
@@ -986,6 +990,7 @@ impl QuickAgentApp {
                         }],
                         shading: if ri == 0 { Some("#F1F5F9".into()) } else { None },
                         col_span: None,
+                        valign: Default::default(),
                     });
                 }
                 if let Some(Block::Table { rows, .. }) = st.document.blocks.get_mut(idx) {
@@ -1555,6 +1560,7 @@ impl QuickAgentApp {
                             width_px,
                             height_px,
                             alt,
+                            align: Some(Align::Center),
                         },
                     );
                     st.selected_block = Some(insert_at);

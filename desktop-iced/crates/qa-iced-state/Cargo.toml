@@ -9,7 +9,7 @@ description = "Elm-architecture state, studio models, DB SQL builders, and snow 
 [dependencies]
 anyhow = "1"
 base64 = "0.22"
-excel-editor-engine = { git = "https://github.com/quickagent-lab/quickoffice.git", tag = "v0.1.0" }
+excel-editor-engine = { git = "https://github.com/quickagent-lab/quickoffice.git", tag = "v0.1.1" }
 flate2 = "1"
 iced = { version = "0.14.0", features = ["image", "svg", "advanced", "canvas", "tokio", "sysinfo"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
@@ -22,9 +22,9 @@ qa-editor-core = { path = "../qa-editor-core" }
 resvg = { version = "0.45", default-features = false }
 roxmltree = "0.20"
 rust-design = { path = "../../../office/crates/design-server" }
-rust-docx = { git = "https://github.com/quickagent-lab/quickoffice.git", tag = "v0.1.0" }
-rust-pdf = { git = "https://github.com/quickagent-lab/quickoffice.git", tag = "v0.1.0" }
-rust-pptx = { git = "https://github.com/quickagent-lab/quickoffice.git", tag = "v0.1.0" }
+rust-docx = { git = "https://github.com/quickagent-lab/quickoffice.git", tag = "v0.1.1" }
+rust-pdf = { git = "https://github.com/quickagent-lab/quickoffice.git", tag = "v0.1.1" }
+rust-pptx = { git = "https://github.com/quickagent-lab/quickoffice.git", tag = "v0.1.1" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"

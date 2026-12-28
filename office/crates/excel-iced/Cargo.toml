@@ -7,7 +7,7 @@ license.workspace = true
 [dependencies]
 anyhow.workspace = true
 iced.workspace = true
-excel-editor-engine = { git = "https://github.com/quickagent-lab/quickoffice.git", tag = "v0.1.0" }
+excel-editor-engine = { git = "https://github.com/quickagent-lab/quickoffice.git", tag = "v0.1.1" }
 quickagent-iced-sdk = { path = "../quickagent-iced-sdk" }
 reqwest.workspace = true
 serde_json.workspace = true

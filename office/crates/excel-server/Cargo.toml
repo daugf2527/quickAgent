@@ -9,5 +9,5 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1"
-excel-editor-engine = { git = "https://github.com/quickagent-lab/quickoffice.git", tag = "v0.1.0" }
+excel-editor-engine = { git = "https://github.com/quickagent-lab/quickoffice.git", tag = "v0.1.1" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

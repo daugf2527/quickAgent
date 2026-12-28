@@ -9,4 +9,4 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1"
-rust-pptx = { git = "https://github.com/quickagent-lab/quickoffice.git", tag = "v0.1.0" }
+rust-pptx = { git = "https://github.com/quickagent-lab/quickoffice.git", tag = "v0.1.1" }

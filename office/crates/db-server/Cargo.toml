@@ -14,7 +14,7 @@ base64 = "0.22"
 cap-std = "4"
 cap-fs-ext = "4"
 chrono = { version = "0.4", features = ["serde"] }
-excel-editor-engine = { git = "https://github.com/quickagent-lab/quickoffice.git", tag = "v0.1.0" }
+excel-editor-engine = { git = "https://github.com/quickagent-lab/quickoffice.git", tag = "v0.1.1" }
 fs2 = "0.4"
 futures-util = "0.3"
 libsqlite3-sys = "0.30"

@@ -44,10 +44,10 @@ arboard = { version = "3.6.1", features = ["wayland-data-control"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
 base64 = "0.22"
 quickagent-bridge = { path = "../quickagent-bridge" }
-rust-docx = { git = "https://github.com/quickagent-lab/quickoffice.git", tag = "v0.1.0" }
-excel-editor-engine = { git = "https://github.com/quickagent-lab/quickoffice.git", tag = "v0.1.0" }
-rust-pdf = { git = "https://github.com/quickagent-lab/quickoffice.git", tag = "v0.1.0" }
-rust-pptx = { git = "https://github.com/quickagent-lab/quickoffice.git", tag = "v0.1.0" }
+rust-docx = { git = "https://github.com/quickagent-lab/quickoffice.git", tag = "v0.1.1" }
+excel-editor-engine = { git = "https://github.com/quickagent-lab/quickoffice.git", tag = "v0.1.1" }
+rust-pdf = { git = "https://github.com/quickagent-lab/quickoffice.git", tag = "v0.1.1" }
+rust-pptx = { git = "https://github.com/quickagent-lab/quickoffice.git", tag = "v0.1.1" }
 rust-design = { path = "../office/crates/design-server" }
 roxmltree = "0.20"
 zip = { version = "4.6", default-features = false, features = ["deflate"] }

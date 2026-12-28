@@ -444,6 +444,7 @@ fn word_context(word: &WordStudioState) -> StudioContextTag {
             }
             Block::Image { width_px, .. } => format!("图片（宽 {:.0}px）", width_px),
             Block::PageBreak { .. } => "分页符".to_owned(),
+            Block::Toc { .. } => "目录".to_owned(),
         };
         add(
             &mut prompt,

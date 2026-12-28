@@ -149,6 +149,7 @@ pub fn block_plain_summary(block: &Block) -> String {
         }
         Block::Image { alt, .. } => format!("[图片: {alt}]"),
         Block::PageBreak { .. } => "[分页符]".into(),
+        Block::Toc { title, .. } => format!("[目录: {}]", title.as_deref().unwrap_or("目录")),
     }
 }
 

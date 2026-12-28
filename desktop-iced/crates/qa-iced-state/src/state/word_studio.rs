@@ -1115,6 +1115,7 @@ impl WordStudioState {
                 Block::Table { rows, .. } => rows.len() * 2 + 1,
                 Block::Image { height_px, .. } => ((*height_px / 24.0).ceil() as usize).max(4),
                 Block::PageBreak { .. } => 0,
+                Block::Toc { .. } => 4,
             })
             .sum();
         let by_flow = (weight.saturating_sub(1) / 36) + 1;
@@ -1219,6 +1220,9 @@ impl WordStudioState {
                 }
                 Block::PageBreak { .. } => {
                     out.push_str("---\n\n");
+                }
+                Block::Toc { title, .. } => {
+                    out.push_str(&format!("## {}\n\n", title.as_deref().unwrap_or("目录")));
                 }
             }
         }
@@ -1392,6 +1396,12 @@ impl WordStudioState {
                 Block::PageBreak { .. } => {
                     body.push_str(r#"<div class="page-break"></div>"#);
                 }
+                Block::Toc { title, .. } => {
+                    body.push_str(&format!(
+                        r#"<nav class="doc-toc"><h2>{}</h2></nav>"#,
+                        esc(title.as_deref().unwrap_or("目录"))
+                    ));
+                }
             }
         }
         if let Some(ftr) = self.document.page.footer_text.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -1462,6 +1472,7 @@ pub fn make_table_block(
                     }],
                     shading: if ri == 0 { Some("#F1F5F9".into()) } else { None },
                     col_span: None,
+                    valign: Default::default(),
                 })
                 .collect();
             Row {
@@ -1473,6 +1484,7 @@ pub fn make_table_block(
     Block::Table {
         id: next_id("tbl"),
         rows,
+        keep_together: None,
     }
 }
 
