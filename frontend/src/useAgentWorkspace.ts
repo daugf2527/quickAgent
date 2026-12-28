@@ -97,8 +97,8 @@ export function useAgentWorkspace() {
     try { localStorage.setItem('codex_active_workspace', ws) } catch {}
     openTask(undefined)
   }, [changeSidebarMode])
-  const addWorkspace = useCallback(async (path: string, title?: string) => {
-    const project = await api.addProject(path.trim(), title?.trim())
+  const addWorkspace = useCallback(async (path: string, title?: string, createDirectory = false) => {
+    const project = await api.addProject(createDirectory ? path : path.trim(), title?.trim(), createDirectory)
     await refreshProjects()
     selectWorkspace(project.path)
     setFolderDialogOpen(false)

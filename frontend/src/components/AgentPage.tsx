@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import clsx from 'clsx'
 import { BrandMark } from './BrandMark.tsx'
+import { Menu } from '../dsh/ui-primitives/Menu.tsx'
+import { FolderGlyph } from './FolderGlyph.tsx'
+import { UiIcon } from './UiIcon.tsx'
 import { PlanProgress } from './PlanProgress.tsx'
 import { stripStudioViewContext } from '../plugins/studioContextText.ts'
 import { ScrollToBottom, useScrollToBottom } from './ScrollToBottom.tsx'
@@ -42,35 +45,67 @@ interface PageProps {
 
 export function HeroPage({ workspace }: PageProps) {
   const currentWs = workspace.projects.find(project => project.path === workspace.activeWorkspace)?.path ?? ''
-  const wsName = workspaceName(currentWs)
+  const [open, setOpen] = useState(false)
+  const anchor = useRef<HTMLButtonElement>(null)
+  const picker = (
+    <button
+      type="button"
+      ref={anchor}
+      className={welcomeCss.workspace}
+      title={currentWs || '选择项目'}
+      aria-label="选择工作区"
+      aria-haspopup="menu"
+      aria-expanded={open}
+      onClick={() => setOpen(value => !value)}
+    >
+      <span>{currentWs ? workspaceName(currentWs) : '选择项目'}</span>
+      <UiIcon name="ChevronDown" size={13} />
+    </button>
+  )
 
   return (
     <main className={welcomeCss.page} data-phase="hero">
       <div className={welcomeCss.welcome}>
         <div className={welcomeCss.heading}>
           <div className={welcomeCss.emblem}>
-            <BrandMark size={44} />
+            <BrandMark size={50} />
           </div>
           <h1 className={welcomeCss.title}>
             {workspace.sidebarMode === 'chat'
               ? '今天想聊点什么'
               : !currentWs
                 ? '准备好开始新的代码任务了吗'
-                : <>在 <span className={welcomeCss.workspace} title={currentWs}>{wsName}</span> 开始</>}
+                : <>在 {picker} 开始</>}
           </h1>
+          {workspace.sidebarMode === 'code' && !currentWs && picker}
+          {workspace.sidebarMode === 'code' && (
+            <Menu
+              open={open}
+              onClose={() => setOpen(false)}
+              anchor={null}
+              portal
+              getAnchorRect={() => anchor.current?.getBoundingClientRect() ?? null}
+              items={workspace.workspaces.map(path => ({
+                id: path, label: workspaceName(path), icon: <FolderGlyph size={16} />,
+              }))}
+              selectedId={currentWs}
+              onSelect={id => {
+                setOpen(false)
+                if (id === '::add_workspace') workspace.openFolderDialog()
+                else workspace.selectWorkspace(id)
+              }}
+              footer={[{ id: '::add_workspace', label: '选择文件夹 / 添加工作区…', icon: <UiIcon name="Plus" /> }]}
+            />
+          )}
         </div>
         <div className={welcomeCss.composerWrap}>
           <Composer {...{
             variant: 'hero',
+            chatMode: workspace.sidebarMode === 'chat',
             draftKey: workspace.taskId ?? NEW_CHAT_DRAFT,
             disabled: !workspace.ready,
             note: workspace.composerNote,
             running: false,
-            workspacePath: currentWs,
-            workspaces: workspace.workspaces,
-            activeWorkspace: currentWs,
-            onSelectWorkspace: workspace.selectWorkspace,
-            onOpenAddWorkspace: workspace.openFolderDialog,
             modelName: workspace.modelName ?? undefined,
             modelProviderId: workspace.modelProviderId,
             reasoningEffort: workspace.reasoningEffort ?? undefined,
@@ -279,10 +314,7 @@ export function ConversationPage({
         {/* Left: Document icon + Session title */}
         <div className={headerCss.titleArea}>
           <span className={headerCss.titleIcon}>
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2">
-              <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" />
-              <polyline points="14 2 14 8 20 8" />
-            </svg>
+            <UiIcon name="Doc" size={15} />
           </span>
           {recentTurns.length === 0 ? (
             <span className={headerCss.titleText} title={currentTitle}>
@@ -334,10 +366,7 @@ export function ConversationPage({
             aria-label="查找聊天记录与素材"
             onClick={() => setHistoryOpen(true)}
           >
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2">
-              <circle cx="11" cy="11" r="7" />
-              <line x1="16.5" x2="21" y1="16.5" y2="21" />
-            </svg>
+            <UiIcon name="Search" size={15} />
           </button>
           {durationInfo.currentTurnDurationMs !== undefined && (
             <div className={headerCss.durationBadge}>
@@ -354,10 +383,7 @@ export function ConversationPage({
               title={rightPanelOpen ? '隐藏右侧检查器' : '显示右侧检查器'}
               onClick={onToggleRightPanel}
             >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2">
-                <rect width="18" height="18" x="3" y="3" rx="2" ry="2" />
-                <line x1="15" x2="15" y1="3" y2="21" />
-              </svg>
+              <UiIcon name="RightPanel" size={15} />
             </button>
           )}
 
@@ -417,11 +443,6 @@ export function ConversationPage({
                   disabled: !ready || (!canContinue && !running),
                   note: composerNote,
                   running,
-                  workspacePath: workspace.activeWorkspace ?? workspace.info?.workspace,
-                  workspaces: workspace.workspaces,
-                  activeWorkspace: workspace.activeWorkspace,
-                  onSelectWorkspace: workspace.selectWorkspace,
-                  onOpenAddWorkspace: workspace.openFolderDialog,
                   modelName: workspace.modelName ?? undefined,
                   modelProviderId: workspace.modelProviderId,
                   reasoningEffort: workspace.reasoningEffort ?? undefined,

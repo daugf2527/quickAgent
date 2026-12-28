@@ -129,6 +129,7 @@ test('conversation files, attachment and changes open the resizable preview draw
     await page.getByRole('button',{name:/Review code/}).click().catch(async error => { throw new Error(String(error) + '\n' + await page.locator('body').innerText() + '\n' + errors.join('\n')) })
     const drawer=page.getByRole('complementary',{name:'会话文件抽屉'})
     await drawer.locator('[data-line="25"][data-highlighted]').waitFor().catch(async error => { throw new Error(String(error) + '\n' + await page.locator('body').innerText() + '\n' + errors.join('\n')) })
+    assert.match(await drawer.locator('[data-line="25"]').innerText(), /line 25/)
     assert.ok((await drawer.boundingBox()).width>=520)
     await page.getByRole('button',{name:'note.md',exact:true}).click()
     await drawer.getByRole('heading',{name:'Document from attachment'}).waitFor()

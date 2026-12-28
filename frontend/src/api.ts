@@ -655,7 +655,8 @@ export const api = {
   info: () => request<AgentInfo>('/agent/info'),
   listTasks: async (limit = 50) => (await request<{ tasks: Task[] }>(`/agent/tasks?limit=${limit}`)).tasks,
   projects: async () => (await request<{projects: Project[]}>('/agent/workspaces')).projects,
-  addProject: (path: string, title?: string) => post<Project>('/agent/workspaces', {path, title}),
+  addProject: (path: string, title?: string, createDirectory = false) =>
+    post<Project>('/agent/workspaces', { path, title, ...(createDirectory ? { create_directory: true } : {}) }),
   renameProject: (path: string, title: string) => patch('/agent/workspaces', {path, title}),
   removeProject: (path: string) => request('/agent/workspaces', {method: 'DELETE', headers: {'Content-Type':'application/json'}, body: JSON.stringify({path})}),
   updateSession: (id: string, payload: {title?: string; pinned?: boolean; archived?: boolean}) => patch(`/agent/sessions/${encodeURIComponent(id)}`, payload),

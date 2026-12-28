@@ -2,6 +2,7 @@
 
 pub(super) mod bundled_provider;
 mod config;
+mod hub;
 mod plugin_routes;
 mod settings_api;
 
@@ -580,6 +581,11 @@ impl AgentServices {
         #[cfg(feature = "internal-daily-report")]
         if addr.ip().is_loopback() {
             app = app.merge(crate::server::builtin_plugins::daily_report::routes::router());
+        }
+        if crate::tools::sys_info::runtime_identity().launch_mode.as_deref() == Some("cloud") {
+            let path = config_dir().join("hub-v1.sqlite3");
+            std::fs::create_dir_all(config_dir())?;
+            app = app.merge(hub::router(&path)?);
         }
         crate::tools::process_sandbox::register_control_port(addr.port());
         let app = if desktop_origin_only {

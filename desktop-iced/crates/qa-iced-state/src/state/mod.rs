@@ -14,6 +14,8 @@ mod event_index;
 mod excel_studio;
 mod markdown_studio;
 mod message;
+mod hub;
+pub use hub::*;
 mod pdf_studio;
 mod ppt_studio;
 mod ssh;

@@ -33,6 +33,7 @@ pub enum SideTranscriptAction {
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    Hub(HubAction),
     EventTree(TreeAction),
     // Kernel bootstrap & sync
     KernelConnected(Result<Arc<KernelClient>, String>),

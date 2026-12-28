@@ -5,57 +5,20 @@ import { RiskConfirmation } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PermissionMode } from '../api.ts'
 import codexCss from './CodexComposer.module.css'
 
-const FULL_ACCESS_ICON = (
-  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeLinecap="round" strokeWidth="1.6" strokeLinejoin="round" aria-hidden="true">
-    <path d="M9 1.5 3.5 9H8l-1 5.5L12.5 7H8l1-5.5Z" />
-  </svg>
-)
+import { UiIcon } from './UiIcon.tsx'
 
-const PERMISSION_SHIELD =
-  'M6.59624 2.14853C7.50155 1.80917 8.49914 1.80919 9.40444 2.14859L13.9245 3.84317V7.11961C13.9245 11.6089 10.5565 13.5975 8.00035 14.5779C5.44423 13.5975 2.07544 11.6089 2.07544 7.11961V3.84317L6.59624 2.14853Z'
-
-const ASK_ICON = (
-  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <path d={PERMISSION_SHIELD} />
-    <path d="M6.5 6.2a1.5 1.5 0 1 1 2.46 1.15c-.45.42-.96.6-.96.85" strokeWidth="1.5" />
-    <circle cx="8" cy="10.35" r="0.66" fill="currentColor" stroke="none" />
-  </svg>
-)
-
-const AUTO_REVIEW_ICON = (
-  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <path d={PERMISSION_SHIELD} />
-    <path d="M5.55 8.2 7.32 9.97 10.45 6.15" strokeWidth="1.7" />
-  </svg>
-)
-
-const WORKSPACE_WRITE_ICON = (
-  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" aria-hidden="true">
-    <path d="M6.4209 1.68067C7.43922 1.299 8.56177 1.29898 9.58008 1.68067L14.0996 3.375C14.2946 3.44811 14.4236 3.63455 14.4238 3.84278V6.89063C14.1115 6.71853 13.7761 6.58312 13.4238 6.48926V4.18946L9.22852 2.61621C8.43657 2.31947 7.56341 2.31939 6.77148 2.61621L2.5752 4.18946V7.11914C2.5752 11.1796 5.52369 13.056 8 14.0391C8.27653 13.9293 8.55827 13.8067 8.8418 13.6729C9.07101 13.9468 9.33228 14.1929 9.62012 14.4053C9.12409 14.6579 8.63578 14.8696 8.17871 15.0449C8.0637 15.0889 7.93628 15.0889 7.82129 15.0449C5.22011 14.0472 1.5752 11.9381 1.5752 7.11914V3.84278C1.57541 3.63469 1.70463 3.44821 1.89941 3.375L6.4209 1.68067Z" fill="currentColor" />
-    <path d="M5.26392 6.60339H10.7361" stroke="currentColor" strokeLinecap="round" />
-    <path d="M5.26392 9.86902H8.32833" stroke="currentColor" strokeLinecap="round" />
-  </svg>
-)
-
-const READ_ONLY_ICON = (
-  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" stroke="currentColor" aria-hidden="true">
-    <path d="M5.08545 8.13775L7.18455 10.2368C7.26636 10.3187 7.4003 10.3142 7.47649 10.2271L11.5148 5.61194" strokeLinecap="round" strokeLinejoin="round" />
-    <path d={PERMISSION_SHIELD} strokeLinejoin="round" />
-  </svg>
-)
-
+const FULL_ACCESS_ICON = <UiIcon name="Bolt" size={14} />
+const ASK_ICON = <UiIcon name="ShieldAsk" size={14} />
+const AUTO_REVIEW_ICON = <UiIcon name="ShieldCheck" size={14} />
+const WORKSPACE_WRITE_ICON = AUTO_REVIEW_ICON
+const READ_ONLY_ICON = AUTO_REVIEW_ICON
 const CHECK_ICON = (
   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <polyline points="20 6 9 17 4 12" />
   </svg>
 )
 
-const CHEVRON_ICON = (
-  <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ opacity: 0.7 }}>
-    <polyline points="4 6 8 10 12 6" />
-  </svg>
-)
-
+const CHEVRON_ICON = <UiIcon name="ChevronDown" size={11} />
 const LABELS: Readonly<Record<PermissionMode, string>> = {
   read_only: '仅可查看',
   workspace_write: '工作区内修改',
@@ -157,6 +120,7 @@ export function PermissionPicker({
           codexCss.permPill,
           mode === 'auto_review' || mode === 'workspace_write' || mode === 'read_only' ? codexCss.permPillNeutral : undefined,
           mode === 'ask' && codexCss.permPillSafe,
+          mode === 'full_access' && codexCss.permPillDanger,
           className,
         )}
         onClick={toggleMenu}

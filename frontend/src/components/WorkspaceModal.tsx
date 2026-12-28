@@ -15,13 +15,16 @@ function FolderPlusIcon() {
 }
 
 /** Create a project from a folder: the desktop shell opens the system chooser; a browser falls back to a typed path. */
-export function WorkspaceModal({ open, onClose, onAddWorkspace }: {
+export function WorkspaceModal({ open, onClose, onAddWorkspace, cloud = false }: {
+  cloud?: boolean
   open: boolean
   onClose: () => void
-  onAddWorkspace: (path: string, title?: string) => Promise<void>
+  onAddWorkspace: (path: string, title?: string, createDirectory?: boolean) => Promise<void>
 }) {
   const [name, setName] = useState('')
   const [path, setPath] = useState('')
+  const [createDirectory, setCreateDirectory] = useState(false)
+  const [folder, setFolder] = useState('')
   const [typing, setTyping] = useState(false)
   const [picking, setPicking] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -33,7 +36,10 @@ export function WorkspaceModal({ open, onClose, onAddWorkspace }: {
       setName('')
       setPath('')
       // In browser/cloud mode without a native OS folder dialog, open directly in server-path input mode.
-      setTyping(systemFolderPicker() === undefined)
+      const web = systemFolderPicker() === undefined
+      setTyping(web)
+      setCreateDirectory(false)
+      setFolder('')
       setPicking(false)
       setError(null)
       nameEdited.current = false
@@ -60,11 +66,18 @@ export function WorkspaceModal({ open, onClose, onAddWorkspace }: {
   const removeFolder = () => { setPath(''); suggestName(''); setError(null) }
 
   const confirm = async () => {
-    if (!name.trim()) { setError('请输入项目名称'); return }
-    if (!path.trim()) { setError('请添加源文件夹'); return }
+    if (busy || picking) return
+    if (createDirectory && !folder.trim()) { setError('请输入新文件夹名称'); return }
+    const title = name.trim() || (createDirectory && !nameEdited.current ? folder.trim() : '')
+    if (!title) { setError('请输入项目名称'); return }
+    if (!createDirectory && !path.trim()) { setError('请添加源文件夹'); return }
     setBusy(true)
     setError(null)
-    try { await onAddWorkspace(path.trim(), name.trim()); onClose() }
+    try {
+      if (createDirectory) await onAddWorkspace(folder, title, true)
+      else await onAddWorkspace(path.trim(), title)
+      onClose()
+    }
     catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)) }
     finally { setBusy(false) }
   }
@@ -81,8 +94,20 @@ export function WorkspaceModal({ open, onClose, onAddWorkspace }: {
         <input autoFocus aria-label="项目名称" placeholder="项目名称" value={name} onChange={event => { nameEdited.current = true; setName(event.target.value); setError(null) }} />
       </label>
       <div className={css.sourceLabel}>源文件夹</div>
+      {cloud && <label className={css.newFolder}>
+        <input type="checkbox" checked={createDirectory} disabled={locked} onChange={event => {
+          setCreateDirectory(event.target.checked)
+          suggestName(event.target.checked ? folder : path)
+          setError(null)
+        }} />
+        在服务器工作区下新建文件夹
+      </label>}
       <div className={css.sourceBox}>
-        {path !== '' && !typing ? <div className={css.picked}>
+        {createDirectory ? <div className={css.pathArea}>
+          <label htmlFor="project-folder-name">新文件夹名称（仅填写名称，不含路径）</label>
+          <input id="project-folder-name" autoFocus placeholder="例如 my-project" value={folder} disabled={locked}
+            onChange={event => { setFolder(event.target.value); suggestName(event.target.value); setError(null) }} />
+        </div> : path !== '' && !typing ? <div className={css.picked}>
           <span className={css.pickedIcon}><IconFolderOpenRegular size={20} /></span>
           <span className={css.pickedText}>
             <strong>{workspaceName(path)}</strong>

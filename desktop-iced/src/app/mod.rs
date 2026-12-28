@@ -28,6 +28,8 @@ mod update_excel;
 mod update_excel_ext;
 mod update_git_daily;
 mod update_import;
+mod update_hub;
+pub(crate) use update_hub::Hub;
 mod update_markdown;
 mod update_medical;
 mod update_nes;
@@ -229,6 +231,9 @@ impl QuickAgentApp {
     pub(crate) fn update(&mut self, msg: Message) -> Task<Message> {
         let prev_dock = self.state.active_dock;
         let task = match msg {
+            Message::Hub(action) => self.update_hub(action),
+            Message::KeyShortcut(ShortcutKey::Escape) if self.hub.open => self.update_hub(HubAction::Close),
+            Message::KeyShortcut(_) if self.hub.open => Task::none(),
             Message::EventTree(action) => self.update_event_tree(action),
             Message::Weather(action) => self.update_weather(action),
             Message::Import(message) => self.update_import(message),

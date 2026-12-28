@@ -122,6 +122,7 @@ fn main() -> iced::Result {
 
 pub(crate) struct QuickAgentApp {
     pub(crate) state: AppRuntime,
+    hub: app::Hub,
     pub(crate) text_cache: MacTextCache,
     pub(crate) headless_preset: Option<String>,
     pub(crate) persist_ui_prefs: bool,
@@ -420,6 +421,7 @@ impl QuickAgentApp {
             state,
             text_cache,
             headless_preset: None,
+            hub: app::Hub::load(load_prefs),
             persist_ui_prefs: load_prefs,
             lsp: Arc::new(qa_lsp::LspManager::new()),
             terminal: Arc::new(qa_terminal::TerminalManager::new()),
@@ -784,6 +786,10 @@ impl QuickAgentApp {
         let mem_ticker = time::every(Duration::from_secs(10)).map(|_| Message::MemoryTick);
 
         let mut subscriptions = vec![win_and_keys, ticker, mem_ticker];
+        if self.hub.device.is_some() {
+            let seconds = if self.hub.open { 2 } else { 8 };
+            subscriptions.push(time::every(Duration::from_secs(seconds)).map(|_| Message::Hub(HubAction::Tick)));
+        }
         if self.state.client.as_ref().is_some_and(|c| c.is_embedded()) {
             // No polling or mirrored document: hand each RPC to the ordinary Elm update loop.
             subscriptions.push(Subscription::run(|| {
@@ -969,7 +975,8 @@ impl QuickAgentApp {
         let columns = self.state.workspace_columns();
         let home = self.state.active_dock == ActiveDock::Home;
         let overview = home && self.state.editor_overview;
-        let mut body_row = row![views::sidebar::view_dock(&self.state, p)]
+        let mut body_row = row![views::sidebar::view_dock(&self.state, p, !self.hub.invitations.is_empty()
+            || self.hub.rooms.iter().any(|room| self.hub.unread(&room.id) || (!room.voice.is_empty() && self.hub.voice.is_none())))]
             .spacing(0)
             .height(Length::Fill);
 
@@ -1078,6 +1085,9 @@ impl QuickAgentApp {
         }
         if let Some(tab_menu) = views::editor::view_tab_context_menu(&self.state, p) {
             layers.push(tab_menu);
+        }
+        if self.hub.open {
+            layers.push(views::hub::overlay(&self.hub, p));
         }
         stack(layers).into()
     }

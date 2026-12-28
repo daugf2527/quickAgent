@@ -36,6 +36,8 @@
 .nameField input::placeholder, .pathArea input::placeholder { color: var(--codex-text-muted); opacity: .65; }
 
 .sourceLabel { margin: 20px 0 10px; font-size: 16px; font-weight: 600; }
+.newFolder { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; font-size: 14px; cursor: pointer; }
+.newFolder input { margin: 0; accent-color: var(--codex-blue-primary); }
 .sourceBox {
   display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 14px; min-height: 128px;
   border: 1px solid var(--codex-card-border); border-radius: 14px; background: var(--codex-card-bg);

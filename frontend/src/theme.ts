@@ -1,5 +1,4 @@
-// The QuickAgent geometric 4-leaf mark; the SVG follows the system's light or dark itself.
-import sproutIcon from './assets/windmill-mark.svg'
+import agentMark from '../../design/quickagent-q-leaf/agent-foreground.svg'
 
 const KEY = 'agent-theme'
 const STYLE_KEY = 'agent-ui-style'
@@ -33,7 +32,7 @@ function syncUiStyleAttribute(style: UiStyle): void {
 }
 
 /** The brand mark. */
-export const brandIcon = (): string => sproutIcon
+export const brandIcon = (): string => agentMark
 
 export function applyStoredTheme(): void {
   document.body.toggleAttribute('data-ds-dark-theme', prefersDark())

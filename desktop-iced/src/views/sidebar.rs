@@ -57,7 +57,7 @@ fn paper_tooltip<'a, M: 'a>(
 // T02 · 48px LEFT NAVIGATION RAIL (STRICT REACT `CodexDock.tsx` 6 + 2 SPEC)
 // =========================================================================
 
-pub fn view_dock<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
+pub fn view_dock<'a>(app: &'a AppRuntime, p: Palette, unread: bool) -> Element<'a, Message> {
     let dark = app.tone.is_dark();
     let ink1 = rgba(p.ink_1);
     let ink3 = rgba(p.ink_3);
@@ -128,6 +128,13 @@ pub fn view_dock<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
 
         top_group = top_group.push(paper_tooltip(btn, tip, p));
     }
+
+    let hub = button(container(ui_icon(UiIcon::Chat, 21.0, if unread { brand } else { ink3 }))
+        .center(Length::Fill))
+        .width(36).height(36).padding(0)
+        .style(flat_button(if unread { p.brand_soft } else { Color::TRANSPARENT }, p.bg_tint_solid, ink1, leaf_stamp_radius()))
+        .on_press(Message::Hub(HubAction::Open));
+    top_group = top_group.push(paper_tooltip(hub, if unread { "Hub · 有未读消息" } else { "Hub · 私聊与会议" }, p));
 
     let dock_update_slot = crate::views::extra_views::view_dock_update_control(app, p);
     let settings_btn = paper_tooltip(

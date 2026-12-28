@@ -485,13 +485,45 @@ pub(crate) async fn read_projects(state: &AgentServiceState) -> anyhow::Result<V
 pub struct ProjectInput {
     path: String,
     title: Option<String>,
+    #[serde(default)]
+    create_directory: bool,
 }
+
+fn create_cloud_project_dir(root: &FsPath, name: &str, mode: Option<&str>) -> Result<PathBuf> {
+    ensure!(mode == Some("cloud"), "仅云端模式支持新建项目文件夹");
+    // Apply Windows rules even on Unix, including device names with extensions.
+    let stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"))
+            .is_some_and(|n| n.chars().count() == 1 && "0123456789¹²³".contains(n));
+    ensure!(
+        !name.is_empty() && name == name.trim() && !name.ends_with('.')
+            && !name.contains(['/', '\\', ':', '<', '>', '"', '|', '?', '*'])
+            && !name.chars().any(char::is_control) && !reserved,
+        "请输入有效的单个文件夹名称，不要填写路径或系统保留名称"
+    );
+    let root = root.canonicalize().context("无法访问服务器工作区")?;
+    let path = root.join(name);
+    // Exclusive, non-recursive creation also rejects dangling symlinks.
+    std::fs::create_dir(&path).context("无法新建项目文件夹，请检查名称是否已存在或是否有写入权限")?;
+    ensure!(path.symlink_metadata()?.is_dir() && path.canonicalize()? == path, "项目目录已改变");
+    Ok(path)
+}
+
 pub async fn add_project(
     State(state): State<AgentServiceState>,
     Json(input): Json<ProjectInput>,
 ) -> Response {
     response((|| {
-        let canonical = std::fs::canonicalize(input.path.trim()).context("项目目录不存在")?;
+        let canonical = if input.create_directory {
+            create_cloud_project_dir(
+                state.workspace.root(),
+                &input.path,
+                crate::tools::sys_info::runtime_identity().launch_mode.as_deref(),
+            )?
+        } else {
+            std::fs::canonicalize(input.path.trim()).context("项目目录不存在")?
+        };
         ensure!(canonical.is_dir(), "请选择项目目录");
         let path = crate::tools::file_edit::strip_verbatim_prefix(&canonical);
         let title = input
@@ -1573,6 +1605,59 @@ pub fn list_sessions(root: &FsPath, args: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cloud_project_requires_opt_in_and_cloud_mode() {
+        let input: ProjectInput = serde_json::from_value(json!({"path":"existing"})).unwrap();
+        assert!(!input.create_directory);
+        let root = tempfile::tempdir().unwrap();
+        for mode in [None, Some("desktop"), Some("isolated")] {
+            assert!(create_cloud_project_dir(root.path(), "new", mode).is_err());
+        }
+        assert!(!root.path().join("new").exists());
+    }
+
+    #[test]
+    fn cloud_project_creates_only_a_fresh_direct_child() {
+        let root = tempfile::tempdir().unwrap();
+        let create = |name: &str| create_cloud_project_dir(root.path(), name, Some("cloud"));
+        let path = create("示例 project.v2").unwrap();
+        assert_eq!(path, root.path().canonicalize().unwrap().join("示例 project.v2"));
+        assert!(path.is_dir());
+        assert!(create("示例 project.v2").is_err());
+        std::fs::write(root.path().join("file"), "keep").unwrap();
+        assert!(create("file").is_err());
+    }
+
+    #[test]
+    fn cloud_project_rejects_paths_and_reserved_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        for name in [
+            "", " ", ".", "..", "../escape", r"..\escape", "a/b", r"a\b", "a/", "/",
+            r"C:\", "C:relative", r"\\server\share", "a:b", "a*", "a\0b", "a.", "a ",
+            "con", "PRN.txt", "NUL .zip", "aux", "COM1.log", "lpt9", "COM¹", "CONOUT$",
+        ] {
+            assert!(create_cloud_project_dir(&root, name, Some("cloud")).is_err(), "{name:?}");
+        }
+        assert!(!tmp.path().join("escape").exists());
+        assert_eq!(root.read_dir().unwrap().count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cloud_project_rejects_live_and_dangling_symlinks() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        for (name, target) in [("live", outside.path().to_owned()), ("dangling", outside.path().join("missing"))] {
+            let link = root.path().join(name);
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            assert!(create_cloud_project_dir(root.path(), name, Some("cloud")).is_err());
+            assert_eq!(link.read_link().unwrap(), target);
+        }
+        assert!(!outside.path().join("missing").exists());
+    }
 
     #[test]
     fn content_search_snippets_center_on_the_match() {

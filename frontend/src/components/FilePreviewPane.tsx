@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import clsx from 'clsx'
 import { renderPreviewDiagram } from './PreviewDiagram.tsx'
 import { FileTypeIcon, MarkdownText, writeClipboard } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -16,7 +16,7 @@ import {
   type PreviewTheme,
 } from '../filePreview.ts'
 import { buildInlineCodeDiff, findSessionFileChange, type InlineDiffResult } from '../filePreviewDiff.ts'
-import { VirtualizedDiffView } from './VirtualizedDiffView.tsx'
+import { renderCodeSpans, VirtualizedDiffView } from './VirtualizedDiffView.tsx'
 import css from './FilePreviewPane.module.css'
 
 const labels = markdownLabels(t)
@@ -81,13 +81,16 @@ function ReadOnlyCodeView({
   truncatedNotice?: string | undefined
 }) {
   const highlight = useCodeHighlighter(text.length <= DIFF_HIGHLIGHT_LIMIT ? languageForPath(filename) : undefined)
-  const highlightedHtml = useMemo(() => {
+  const highlightedLines = useMemo(() => {
     if (!text || text.length > DIFF_HIGHLIGHT_LIMIT) return undefined
     return highlight(text)
   }, [highlight, text])
 
   const lines = useMemo(() => text.split('\n'), [text])
-
+  const targetLine = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    targetLine.current?.scrollIntoView({ block: 'center', inline: 'nearest' })
+  }, [highlightLine, filename, text])
   return (
     <div className={css.scroller}>
       {truncatedNotice && <p className={css.noticeBanner}>{truncatedNotice}</p>}
@@ -104,10 +107,13 @@ function ReadOnlyCodeView({
           const lineNo = idx + 1
           const isTarget = highlightLine === lineNo
           const changeKind = changedLines?.get(lineNo)
-          const htmlLine = highlightedHtml?.[idx]
+          const spans = highlightedLines?.[idx]
           return (
             <div
               key={lineNo}
+              data-line={lineNo}
+              data-highlighted={isTarget || undefined}
+              ref={isTarget ? targetLine : undefined}
               style={{
                 display: 'flex',
                 padding: '0 14px 0 0',
@@ -138,14 +144,7 @@ function ReadOnlyCodeView({
               >
                 {lineNo}
               </span>
-              {htmlLine !== undefined ? (
-                <span
-                  style={{ whiteSpace: 'pre' }}
-                  dangerouslySetInnerHTML={{ __html: htmlLine || '&nbsp;' }}
-                />
-              ) : (
-                <span style={{ whiteSpace: 'pre' }}>{line || '\u00a0'}</span>
-              )}
+              <span style={{ whiteSpace: 'pre' }}>{renderCodeSpans(spans, line)}</span>
             </div>
           )
         })}

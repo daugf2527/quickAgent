@@ -11,29 +11,20 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { createPortal } from 'react-dom'
 import clsx from 'clsx'
 import {
-  IconChevronDownOutlineRegular,
-  IconFolderOpenRegular,
-  IconFolderCloseRegular,
-  IconPlusOutlineRegular,
   RiskConfirmation,
   Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import { Menu } from '../dsh/ui-primitives/Menu.tsx'
 import { ModelSelect } from '../dsh/model-selection/ModelSelect.tsx'
-import heroShellCss from '../dsh/conversation/HeroShell.module.css'
 import type { SettingsData } from '../api.ts'
 import { useAgentApi } from '../host/runtime.tsx'
 import { t } from '../i18n.ts'
 import type { SettingsTab } from '../useAgentWorkspace.ts'
-import { workspaceName } from './Sidebar.tsx'
 import local from './Composer.module.css'
 import codexCss from './CodexComposer.module.css'
 
-const STOP_ICON = (
-  <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden>
-    <rect x="3" y="3" width="10" height="10" rx="3" fill="currentColor" />
-  </svg>
-)
+import { UiIcon } from './UiIcon.tsx'
+
+const STOP_ICON = <UiIcon name="StopSquare" />
 
 interface ActiveToken {
   kind: '@' | '/'
@@ -84,39 +75,16 @@ function useDraft(key: string): [string, (next: string, at?: string) => void] {
   return [draftFor(key, held).text, setDraft]
 }
 
-const FULL_ACCESS_ICON = <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeLinecap="round" strokeWidth="1.6" strokeLinejoin="round" aria-hidden="true"><path d="M9 1.5 3.5 9H8l-1 5.5L12.5 7H8l1-5.5Z" /></svg>
-// One shield for the levels that gate the agent: only the mark inside changes, so the
-// picker reads "asks first", "checks first" and "never asks" at a glance.
-const PERMISSION_SHIELD =
-  'M6.59624 2.14853C7.50155 1.80917 8.49914 1.80919 9.40444 2.14859L13.9245 3.84317V7.11961C13.9245 11.6089 10.5565 13.5975 8.00035 14.5779C5.44423 13.5975 2.07544 11.6089 2.07544 7.11961V3.84317L6.59624 2.14853Z'
-
-// Ask first: a question mark, sized to stay legible at 14px.
-const ASK_ICON = (
-  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <path d={PERMISSION_SHIELD} />
-    <path d="M6.5 6.2a1.5 1.5 0 1 1 2.46 1.15c-.45.42-.96.6-.96.85" strokeWidth="1.5" />
-    <circle cx="8" cy="10.35" r="0.66" fill="currentColor" stroke="none" />
-  </svg>
-)
-
-// Reviewed by the AI first: the same shield, marked with a check once it approves.
-const AUTO_REVIEW_ICON = (
-  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <path d={PERMISSION_SHIELD} />
-    <path d="M5.55 8.2 7.32 9.97 10.45 6.15" strokeWidth="1.7" />
-  </svg>
-)
+const FULL_ACCESS_ICON = <UiIcon name="Bolt" size={14} />
+const ASK_ICON = <UiIcon name="ShieldAsk" size={14} />
+const AUTO_REVIEW_ICON = <UiIcon name="ShieldCheck" size={14} />
 
 export function Composer({
   variant,
+  chatMode = false,
   disabled,
   note,
   running,
-  workspacePath = '',
-  workspaces = [],
-  activeWorkspace,
-  onSelectWorkspace,
-  onOpenAddWorkspace,
   modelName = '',
   modelProviderId,
   reasoningEffort,
@@ -134,16 +102,12 @@ export function Composer({
   draftKey = 'session',
 }: {
   variant: 'hero' | 'composer'
+  chatMode?: boolean
   /** Which session's draft this box shows: leaving and coming back keeps the text. */
   draftKey?: string | undefined
   disabled: boolean
   note: string | undefined
   running: boolean
-  workspacePath?: string | undefined
-  workspaces?: readonly string[] | undefined
-  activeWorkspace?: string | undefined
-  onSelectWorkspace?: ((ws: string) => void) | undefined
-  onOpenAddWorkspace?: (() => void) | undefined
   modelName?: string | undefined
   /** The provider of the selected model; several providers can offer the same model id. */
   modelProviderId?: string | undefined
@@ -190,9 +154,7 @@ export function Composer({
   useEffect(()=>()=>uploadAbort.current?.abort(),[])
 
   const [submitting, setSubmitting] = useState(false)
-  const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false)
   const [modelMenuOpen, setModelMenuOpen] = useState(false)
-  const workspaceAnchorRef = useRef<HTMLButtonElement>(null)
   const [permMenuOpen, setPermMenuOpen] = useState(false)
   const [permMenuPos, setPermMenuPos] = useState<{ top?: number; bottom?: number; left: number }>({ left: 16 })
   const permTriggerRef = useRef<HTMLButtonElement>(null)
@@ -466,7 +428,7 @@ export function Composer({
       }
     }
     const input = event.currentTarget
-    const overlayOpen = menuOpen || workspaceMenuOpen || permMenuOpen || modelMenuOpen || showRiskConfirm
+    const overlayOpen = menuOpen || permMenuOpen || modelMenuOpen || showRiskConfirm
     const cursor = activeHistory?.cursor ?? null
     const direction = event.defaultPrevented ? null : historyDirection(event.nativeEvent, input, cursor !== null, overlayOpen)
     if (direction !== null) {
@@ -487,8 +449,9 @@ export function Composer({
     }
   }
 
-  const wsName = workspaceName(activeWorkspace || workspacePath || '')
-  const placeholder = t(variant === 'hero' ? 'placeholder.hero' : 'placeholder.default')
+  const placeholder = variant === 'hero'
+    ? chatMode ? '输入你想聊的话题，回车发送…' : '输入代码任务，@ 引用源码或 / 唤醒技能，回车发送…'
+    : t('placeholder.default')
 
   return (
     <div className={clsx(codexCss.root, local.anchor, variant === 'hero' && codexCss.hero)}>
@@ -505,56 +468,6 @@ export function Composer({
 
       {/* Outer Composer Container */}
       <div className={codexCss.composerBox}>
-        {/* DSH Workspace Row (Sits 12px above the card in hero mode) */}
-        {variant === 'hero' && (
-          <div className={heroShellCss.workspaceRow} style={{ marginBottom: 12, paddingLeft: 8 }}>
-            <button
-              ref={workspaceAnchorRef}
-              type="button"
-              className={heroShellCss.workspace}
-              aria-label="选择工作区"
-              aria-haspopup="menu"
-              aria-expanded={workspaceMenuOpen}
-              onClick={() => setWorkspaceMenuOpen(open => !open)}
-            >
-              <IconFolderOpenRegular className={heroShellCss.folder} size={16} />
-              <span className={heroShellCss.workspaceLabel}>{wsName || '选择项目'}</span>
-              <IconChevronDownOutlineRegular className={heroShellCss.chevron} size={12} />
-            </button>
-
-            <Menu
-              open={workspaceMenuOpen}
-              onClose={() => setWorkspaceMenuOpen(false)}
-              anchor={null}
-              portal
-              getAnchorRect={() => workspaceAnchorRef.current?.getBoundingClientRect() ?? null}
-              items={workspaces.map(ws => ({
-                id: ws,
-                label: workspaceName(ws),
-                icon: <IconFolderCloseRegular size={16} />,
-              }))}
-              selectedId={activeWorkspace || workspacePath}
-              onSelect={(id) => {
-                if (id === '::add_workspace') {
-                  setWorkspaceMenuOpen(false)
-                  onOpenAddWorkspace?.()
-                } else {
-                  setWorkspaceMenuOpen(false)
-                  onSelectWorkspace?.(id)
-                }
-              }}
-              footer={[
-                {
-                  id: '::add_workspace',
-                  label: '选择文件夹 / 添加工作区...',
-                  icon: <IconPlusOutlineRegular size={16} />,
-                },
-              ]}
-            />
-          </div>
-        )}
-
-        {/* Layer 2: White Floating Input Card */}
         <div
           className={clsx(codexCss.card, dragActive && codexCss.cardDragActive)}
           data-composer-card
@@ -672,10 +585,7 @@ export function Composer({
                   disabled={disabled || running || submitting}
                   onClick={() => fileInput.current?.click()}
                 >
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinejoin="round" strokeWidth="2.2" strokeLinecap="round">
-                    <line x1="12" y1="5" x2="12" y2="19" />
-                    <line x1="5" y1="12" x2="19" y2="12" />
-                  </svg>
+                  <UiIcon name="Plus" size={15} />
                 </button>
               </Tooltip>
 
@@ -685,7 +595,7 @@ export function Composer({
                 type="button"
                 className={clsx(
                   codexCss.permPill,
-                  permissionMode !== 'ask' && codexCss.permPillNeutral,
+                  permissionMode === 'full_access' && codexCss.permPillDanger,
                   permissionMode === 'ask' && codexCss.permPillSafe,
                 )}
                 onClick={togglePermDropdown}
@@ -730,6 +640,7 @@ export function Composer({
                     <span>仅可查看</span>
                   </>
                 )}
+                <UiIcon name="ChevronDown" size={11} />
               </button>
 
 
@@ -758,10 +669,7 @@ export function Composer({
                 </Tooltip>
                 <Tooltip label="插话：送进正在进行的这一轮" side="top" delayMs={300}>
                   <button type="button" className={codexCss.actionBtn} aria-label="插话" onClick={() => { void submit('interject') }}>
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round">
-                      <line x1="12" y1="19" x2="12" y2="5" />
-                      <polyline points="5 12 12 5 19 12" />
-                    </svg>
+                    <UiIcon name="ArrowUp" size={14.5} />
                   </button>
                 </Tooltip>
               </>}
@@ -785,18 +693,12 @@ export function Composer({
                     disabled={!canSend}
                     onClick={() => { void submit() }}
                   >
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round">
-                      <line x1="12" y1="19" x2="12" y2="5" />
-                      <polyline points="5 12 12 5 19 12" />
-                    </svg>
+                    <UiIcon name="ArrowUp" size={14.5} />
                   </button>
                 </Tooltip>
               ) : (
                 <button type="button" className={codexCss.actionBtn} aria-label={t('input.send')} disabled>
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round">
-                    <line x1="12" y1="19" x2="12" y2="5" />
-                    <polyline points="5 12 12 5 19 12" />
-                  </svg>
+                  <UiIcon name="ArrowUp" size={14.5} />
                 </button>
               )}
             </div>
