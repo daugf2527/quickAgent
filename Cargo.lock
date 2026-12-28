@@ -819,7 +819,7 @@ dependencies = [
  "qa-agent-vm",
  "qa-code-index",
  "qa-hermitcrab",
- "qa-plugin-medical",
+ "qa-med-core",
  "qa-plugin-nes",
  "qa-plugin-soulsmod",
  "qa-plugin-ssh",
@@ -4261,7 +4261,7 @@ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 [[package]]
 name = "qa-3d-core"
 version = "0.1.0"
-source = "git+https://github.com/quickagent-lab/quick3d.git?tag=v0.1.0#314a44e24651e524ac8167933176bba784baf646"
+source = "git+https://github.com/quickagent-lab/quick3d.git?tag=v0.2.0#1d1727c7e7e38246a74d9ead5de5775f8252b542"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -4345,6 +4345,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "qa-med-core"
+version = "0.2.0"
+source = "git+https://github.com/quickagent-lab/quickdicom.git?tag=v0.2.0#a5ba39d9f9db132f1ff34536fe4a6185ba43e848"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "dicom-core",
+ "dicom-dictionary-std",
+ "dicom-object",
+ "dicom-pixeldata",
+ "image",
+ "qa-3d-core",
+ "rayon",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.18",
+ "tokio",
+ "uuid",
+ "zip",
+]
+
+[[package]]
 name = "qa-plugin-design"
 version = "0.1.0"
 dependencies = [
@@ -4361,30 +4386,6 @@ dependencies = [
  "tokio",
  "tokio-util",
  "uuid",
-]
-
-[[package]]
-name = "qa-plugin-medical"
-version = "0.2.1"
-dependencies = [
- "anyhow",
- "axum",
- "base64 0.22.1",
- "chrono",
- "dicom-core",
- "dicom-dictionary-std",
- "dicom-object",
- "dicom-pixeldata",
- "image",
- "rayon",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "thiserror 2.0.18",
- "tokio",
- "uuid",
- "zip",
 ]
 
 [[package]]

@@ -24,7 +24,7 @@ use crate::{
 
 pub mod routes {
     pub fn router() -> axum::Router {
-        qa_plugin_medical::routes::router()
+        qa_med_core::routes::router()
     }
 }
 
@@ -108,11 +108,11 @@ fn resolve_path(workspace_root: &Path, raw: &str) -> String {
     } else {
         workspace_root.join(p)
     };
-    qa_plugin_medical::dicom_io::clean_path_display(&abs)
+    qa_med_core::dicom_io::clean_path_display(&abs)
 }
 
 fn notify_ui(action: &str, focus: bool, extra: Value) {
-    let rev = qa_plugin_medical::global_workspace().snapshot().revision;
+    let rev = qa_med_core::global_workspace().snapshot().revision;
     let mut payload = match extra {
         Value::Object(m) => m,
         _ => serde_json::Map::new(),
@@ -127,7 +127,7 @@ pub(crate) async fn execute_tool(
     name: &str,
     mut args: Value,
 ) -> Result<Value> {
-    let ws = qa_plugin_medical::global_workspace();
+    let ws = qa_med_core::global_workspace();
     let root_owned = workspace_root.to_path_buf();
 
     match name {
@@ -141,7 +141,7 @@ pub(crate) async fn execute_tool(
                 let cache_dir = crate::server::ai_proxy::config_dir().join("medical_demo");
                 json!({
                     "action": "load_demo",
-                    "cache_dir": qa_plugin_medical::dicom_io::clean_path_display(&cache_dir),
+                    "cache_dir": qa_med_core::dicom_io::clean_path_display(&cache_dir),
                 })
             } else {
                 let raw = args["path"]

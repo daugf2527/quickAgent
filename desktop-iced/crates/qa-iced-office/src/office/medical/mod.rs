@@ -40,6 +40,9 @@ pub fn view_medical_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, M
     };
 
     let mut root_col = column![top_bar].spacing(8).width(Length::Fill).height(Length::Fill);
+    if let Some(snap) = st.snapshot.as_ref().filter(|s| !s.studies.is_empty()) {
+        root_col = root_col.push(view_study_tabs(snap, p));
+    }
     if has_study {
         if let Some(err) = st.error.as_deref() {
             root_col = root_col.push(view_error_banner(err, p));
@@ -55,6 +58,112 @@ pub fn view_medical_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, M
         .width(Length::Fill)
         .height(Length::Fill)
         .style(move |_| flat_surface(p.bg_paper, 0.0.into()))
+        .into()
+}
+
+fn view_study_tabs<'a>(snap: &'a MedicalSnapshot, p: Palette) -> Element<'a, Message> {
+    let ink1 = rgba(p.ink_1);
+    let ink2 = rgba(p.ink_2);
+    let ink3 = rgba(p.ink_3);
+    let brand_deep = rgba(p.brand_deep);
+    let active_uid = snap.active_study_uid.as_deref();
+
+    let mut tabs = row![].spacing(6).align_y(Alignment::Center);
+    for (i, study) in snap.studies.iter().enumerate() {
+        let is_active = active_uid == Some(study.study_uid.as_str())
+            || (active_uid.is_none() && i == 0);
+        let label = if !study.study_description.trim().is_empty() {
+            study.study_description.clone()
+        } else if !study.patient_name.trim().is_empty() {
+            study.patient_name.clone()
+        } else {
+            format!("病例 {}", i + 1)
+        };
+        let short_label = if label.chars().count() > 22 {
+            let head: String = label.chars().take(21).collect();
+            format!("{head}…")
+        } else {
+            label
+        };
+        let tab_bg = if is_active {
+            p.brand_soft
+        } else {
+            p.bg_tint_panel
+        };
+        let tab_fg = if is_active { brand_deep } else { ink2 };
+        let uid_switch = study.study_uid.clone();
+        let uid_close = study.study_uid.clone();
+
+        let tab_btn = button(
+            row![
+                text(short_label)
+                    .size(11.4)
+                    .font(if is_active { semibold_font() } else { ui_font() })
+                    .wrapping(text::Wrapping::None)
+                    .shaping(text::Shaping::Advanced)
+                    .color(tab_fg),
+                text(format!("({}序列)", study.series.len()))
+                    .size(10.0)
+                    .font(mono_font())
+                    .color(ink3),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .padding([4, 8])
+        .style(flat_button(
+            Color::TRANSPARENT,
+            p.bg_tint_hover,
+            ink1,
+            6.0.into(),
+        ))
+        .on_press(Message::Medical(MedicalMessage::SwitchStudy(uid_switch)));
+
+        let close_btn = button(
+            text("×")
+                .size(12.0)
+                .font(bold_font())
+                .color(ink3),
+        )
+        .padding([2, 6])
+        .style(flat_button(
+            Color::TRANSPARENT,
+            Color::from_rgba8(239, 68, 68, 0.14),
+            Color::from_rgb8(220, 38, 38),
+            5.0.into(),
+        ))
+        .on_press(Message::Medical(MedicalMessage::CloseStudy(uid_close)));
+
+        tabs = tabs.push(
+            container(row![tab_btn, close_btn].spacing(2).align_y(Alignment::Center))
+                .padding([2, 4])
+                .style(move |_| flat_surface(tab_bg, 8.0.into())),
+        );
+    }
+
+    let add_tab_btn = button(
+        text("+ 打开病例")
+            .size(11.2)
+            .font(semibold_font())
+            .wrapping(text::Wrapping::None)
+            .shaping(text::Shaping::Advanced)
+            .color(brand_deep),
+    )
+    .padding([5, 10])
+    .style(flat_button(
+        p.bg_tint_panel,
+        p.brand_soft,
+        brand_deep,
+        8.0.into(),
+    ))
+    .on_press(Message::Medical(MedicalMessage::PickFolderAppend));
+
+    tabs = tabs.push(add_tab_btn);
+
+    container(tabs)
+        .width(Length::Fill)
+        .padding([2, 4])
+        .style(move |_| flat_surface(Color::TRANSPARENT, 0.0.into()))
         .into()
 }
 

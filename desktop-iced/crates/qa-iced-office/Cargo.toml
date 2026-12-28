@@ -11,8 +11,9 @@ excel-editor-engine = { git = "https://github.com/quickagent-lab/quickoffice.git
 iced = { version = "0.14.0", features = ["image", "svg", "advanced", "canvas", "wgpu", "tokio", "sysinfo"] }
 iced_highlighter = "0.14.0"
 iced_runtime = "0.14.0"
-qa-3d-core = { git = "https://github.com/quickagent-lab/quick3d.git", tag = "v0.1.0" }
-qa-3d-renderer = { git = "https://github.com/quickagent-lab/quick3d.git", tag = "v0.1.0" }
+qa-3d-core = { git = "https://github.com/quickagent-lab/quick3d.git", tag = "v0.2.0" }
+qa-3d-iced = { git = "https://github.com/quickagent-lab/quick3d.git", tag = "v0.2.0" }
+qa-3d-renderer = { git = "https://github.com/quickagent-lab/quick3d.git", tag = "v0.2.0" }
 qa-iced-core = { path = "../qa-iced-core" }
 qa-iced-kernel = { path = "../qa-iced-kernel" }
 qa-iced-state = { path = "../qa-iced-state" }

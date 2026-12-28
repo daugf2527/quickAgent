@@ -103,6 +103,7 @@ impl QuickAgentApp {
                 Task::none()
             }
             MedicalMessage::InteractiveDragEnded(viewport) => {
+                self.state.medical_studio.window_drag_undo_recorded = false;
                 let is_3d = self
                     .state
                     .medical_studio
@@ -165,6 +166,13 @@ impl QuickAgentApp {
             }
             MedicalMessage::PickedPathWithMode { path, append } => {
                 self.open_picked_medical_path(path, append)
+            }
+            MedicalMessage::SwitchStudy(study_uid) => {
+                self.state.medical_studio.pending_points.clear();
+                self.run_medical_action(json!({
+                    "action": "switch_study",
+                    "study_uid": study_uid
+                }))
             }
             MedicalMessage::CloseStudy(study_uid) => {
                 self.state.medical_studio.pending_points.clear();
@@ -274,6 +282,25 @@ impl QuickAgentApp {
                 viewport,
                 delta_yaw,
                 delta_pitch,
+            }),
+            MedicalMessage::SnapAnatomical3d {
+                viewport,
+                yaw_deg,
+                pitch_deg,
+            } => self.run_medical_action(json!({
+                "action": "set_3d",
+                "viewport": viewport,
+                "yaw_deg": yaw_deg,
+                "pitch_deg": pitch_deg
+            })),
+            MedicalMessage::ViewportDragCrosshair {
+                viewport,
+                norm_x,
+                norm_y,
+            } => self.queue_or_launch_interactive(MedicalInteractiveOp::DragCrosshair {
+                viewport,
+                norm_x,
+                norm_y,
             }),
             MedicalMessage::ToggleSyncScroll => {
                 let next = !self
@@ -439,11 +466,16 @@ impl QuickAgentApp {
                 viewport,
                 delta_width,
                 delta_center,
-            } => self.queue_or_launch_interactive(MedicalInteractiveOp::DragWindow {
-                viewport,
-                delta_width,
-                delta_center,
-            }),
+            } => {
+                let record_undo = !self.state.medical_studio.window_drag_undo_recorded;
+                self.state.medical_studio.window_drag_undo_recorded = true;
+                self.queue_or_launch_interactive(MedicalInteractiveOp::DragWindow {
+                    viewport,
+                    delta_width,
+                    delta_center,
+                    record_undo,
+                })
+            }
             MedicalMessage::ViewportDragPan {
                 viewport,
                 delta_pan_x,
@@ -890,15 +922,18 @@ impl QuickAgentApp {
                         viewport: v0,
                         delta_width: w0,
                         delta_center: c0,
+                        record_undo: u0,
                     }),
                     MedicalInteractiveOp::DragWindow {
                         viewport: v1,
                         delta_width: w1,
                         delta_center: c1,
+                        record_undo: u1,
                     },
                 ) if *v0 == v1 => {
                     *w0 += w1;
                     *c0 += c1;
+                    *u0 = *u0 || u1;
                 }
                 (
                     Some(MedicalInteractiveOp::DragPan {
@@ -930,6 +965,21 @@ impl QuickAgentApp {
                     *y0 += y1;
                     *p0 += p1;
                 }
+                (
+                    Some(MedicalInteractiveOp::DragCrosshair {
+                        viewport: v0,
+                        norm_x: x0,
+                        norm_y: y0,
+                    }),
+                    MedicalInteractiveOp::DragCrosshair {
+                        viewport: v1,
+                        norm_x: x1,
+                        norm_y: y1,
+                    },
+                ) if *v0 == v1 => {
+                    *x0 = x1;
+                    *y0 = y1;
+                }
                 (slot, next) => *slot = Some(next),
             }
             return Task::none();
@@ -941,26 +991,30 @@ impl QuickAgentApp {
         let Some(client) = self.state.client.clone() else {
             return Task::none();
         };
-        let (payload, target_vp, sync_all, draft) = match op {
+        let (payload, target_vp, sync_all, render_size, upgrade_hq_on_release) = match op {
             MedicalInteractiveOp::StepSlice { viewport, delta } => (
                 json!({ "action": "goto_slice", "viewport": viewport, "delta": delta }),
                 viewport,
                 true,
+                512u32,
                 false,
             ),
             MedicalInteractiveOp::DragWindow {
                 viewport,
                 delta_width,
                 delta_center,
+                record_undo,
             } => (
                 json!({
                     "action": "set_window",
                     "viewport": viewport,
                     "delta_width": delta_width,
-                    "delta_center": delta_center
+                    "delta_center": delta_center,
+                    "record_undo": record_undo
                 }),
                 viewport,
                 false,
+                512u32,
                 false,
             ),
             MedicalInteractiveOp::DragPan {
@@ -984,6 +1038,7 @@ impl QuickAgentApp {
                     }),
                     viewport,
                     false,
+                    if is_3d { 384u32 } else { 512u32 },
                     is_3d,
                 )
             }
@@ -1000,7 +1055,24 @@ impl QuickAgentApp {
                 }),
                 viewport,
                 false,
+                384u32,
                 true,
+            ),
+            MedicalInteractiveOp::DragCrosshair {
+                viewport,
+                norm_x,
+                norm_y,
+            } => (
+                json!({
+                    "action": "set_mpr",
+                    "viewport": viewport,
+                    "click_norm_x": norm_x,
+                    "click_norm_y": norm_y
+                }),
+                viewport,
+                true,
+                512u32,
+                false,
             ),
         };
         self.state.medical_studio.interactive_in_flight = true;
@@ -1011,7 +1083,7 @@ impl QuickAgentApp {
                         .medical_action_snapshot(&payload)
                         .map_err(|e| e.to_string())?;
                     let visible = snap.visible_viewport_count();
-                    let indices: Vec<usize> = if sync_all && snap.sync_scroll {
+                    let indices: Vec<usize> = if sync_all {
                         (0..visible)
                             .filter(|&i| {
                                 snap.viewports
@@ -1032,7 +1104,7 @@ impl QuickAgentApp {
                     let mut frames = Vec::with_capacity(indices.len());
                     for idx in indices {
                         let (w, h, rev, rgba) = client
-                            .medical_viewport_rgba(idx, 512, 512, draft)
+                            .medical_viewport_rgba(idx, render_size, render_size, false)
                             .map_err(|e| e.to_string())?;
                         frames.push((idx, w, h, rev, rgba));
                     }
@@ -1041,7 +1113,10 @@ impl QuickAgentApp {
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()))
             },
-            move |result| Message::Medical(MedicalMessage::InteractiveFrameDone { result, draft }),
+            move |result| Message::Medical(MedicalMessage::InteractiveFrameDone {
+                result,
+                draft: upgrade_hq_on_release,
+            }),
         )
     }
 

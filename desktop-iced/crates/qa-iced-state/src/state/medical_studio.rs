@@ -65,9 +65,10 @@ impl MedicalToolMode {
 #[derive(Debug, Clone)]
 pub enum MedicalInteractiveOp {
     StepSlice { viewport: usize, delta: i32 },
-    DragWindow { viewport: usize, delta_width: f64, delta_center: f64 },
+    DragWindow { viewport: usize, delta_width: f64, delta_center: f64, record_undo: bool },
     DragPan { viewport: usize, delta_pan_x: f64, delta_pan_y: f64 },
     Orbit3d { viewport: usize, delta_yaw: f64, delta_pitch: f64 },
+    DragCrosshair { viewport: usize, norm_x: f64, norm_y: f64 },
 }
 
 #[derive(Debug, Clone)]
@@ -90,6 +91,7 @@ pub struct MedicalStudioState {
     pub interactive_in_flight: bool,
     pub pending_interactive: Option<MedicalInteractiveOp>,
     pub pending_hq_viewport: Option<usize>,
+    pub window_drag_undo_recorded: bool,
     pub error: Option<String>,
     pub status: Option<String>,
     pub action_seq: u64,
@@ -117,6 +119,7 @@ impl Default for MedicalStudioState {
             interactive_in_flight: false,
             pending_interactive: None,
             pending_hq_viewport: None,
+            window_drag_undo_recorded: false,
             error: None,
             status: None,
             action_seq: 0,
@@ -150,6 +153,7 @@ pub enum MedicalMessage {
     PickFileAppend,
     PickedPath(Option<String>),
     PickedPathWithMode { path: Option<String>, append: bool },
+    SwitchStudy(String),
     CloseStudy(String),
     SetLayout(String),
     SelectViewport(usize),
@@ -166,6 +170,8 @@ pub enum MedicalMessage {
     SetSlab { mode: String, thickness_mm: Option<f64> },
     Set3dAction(serde_json::Value),
     ViewportOrbit3d { viewport: usize, delta_yaw: f64, delta_pitch: f64 },
+    SnapAnatomical3d { viewport: usize, yaw_deg: f64, pitch_deg: f64 },
+    ViewportDragCrosshair { viewport: usize, norm_x: f64, norm_y: f64 },
     ToggleSyncScroll,
     ToggleMaskIdentity,
     ToggleOverlay,

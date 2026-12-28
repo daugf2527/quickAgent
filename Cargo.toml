@@ -12,7 +12,6 @@ members = [
     "crates/qa-code-index",
     "crates/qa-hermitcrab",
     "crates/qa-plugin-design",
-    "crates/qa-plugin-medical",
     "crates/qa-plugin-nes",
     "crates/qa-plugin-soulsmod",
     "crates/qa-plugin-ssh",
@@ -23,7 +22,7 @@ resolver = "3"
 [profile.dev]
 debug = "line-tables-only"
 
-[profile.dev.package.qa-plugin-medical]
+[profile.dev.package.qa-med-core]
 opt-level = 3
 
 [profile.dev.package.qa-plugin-nes]
@@ -89,11 +88,11 @@ image = { version = "0.25.9", default-features = false, features = ["png", "jpeg
 jsonschema = { version = "0.60.2", default-features = false }
 htmd = "0.5.6"
 tempfile = "3"
-qa-3d-core = { git = "https://github.com/quickagent-lab/quick3d.git", tag = "v0.1.0" }
+qa-3d-core = { git = "https://github.com/quickagent-lab/quick3d.git", tag = "v0.2.0" }
 qa-agent-vm = { path = "crates/qa-agent-vm" }
 qa-code-index = { path = "crates/qa-code-index" }
 qa-hermitcrab = { path = "crates/qa-hermitcrab", optional = true }
-qa-plugin-medical = { path = "crates/qa-plugin-medical" }
+qa-med-core = { git = "https://github.com/quickagent-lab/quickdicom.git", tag = "v0.2.0" }
 qa-plugin-nes = { path = "crates/qa-plugin-nes" }
 qa-plugin-soulsmod = { path = "crates/qa-plugin-soulsmod" }
 qa-plugin-ssh = { path = "crates/qa-plugin-ssh" }

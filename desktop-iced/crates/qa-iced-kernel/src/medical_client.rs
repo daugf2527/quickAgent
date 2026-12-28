@@ -147,6 +147,8 @@ pub struct MedicalSnapshot {
     pub revision: u64,
     pub loaded_root: Option<String>,
     pub studies: Vec<MedicalStudySummary>,
+    #[serde(default)]
+    pub active_study_uid: Option<String>,
     pub layout: String,
     pub active_viewport: usize,
     pub sync_scroll: bool,

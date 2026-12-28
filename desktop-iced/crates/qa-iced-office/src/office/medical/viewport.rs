@@ -7,6 +7,8 @@ use iced::mouse;
 use iced::widget::canvas::{self, Action, Canvas, Event, Frame, Geometry};
 use iced::widget::{button, column, container, image, row, space, stack, text};
 use iced::{Alignment, Border, Color, Element, Length, Padding, Point, Rectangle, Renderer, Theme};
+use qa_3d_core::{Camera3D, StandardView};
+use qa_3d_iced::{CubeLabels, OrientationCube};
 use qa_iced_kernel::MedicalViewportState;
 use serde_json::json;
 
@@ -15,6 +17,7 @@ enum DragKind {
     Orbit3d,
     WindowLevel,
     Pan,
+    Crosshair,
     Freehand { closed: bool },
 }
 
@@ -23,6 +26,7 @@ struct PointerState {
     drag_kind: Option<DragKind>,
     drag_start: Option<Point>,
     freehand_pts: Vec<Point>,
+    hovered_cube_face: Option<StandardView>,
 }
 
 struct ViewportPointerLayer {
@@ -30,7 +34,44 @@ struct ViewportPointerLayer {
     active_tool: MedicalToolMode,
     markup_color: Color,
     is_3d: bool,
+    show_crosshair: bool,
+    zoom: f64,
+    vr_yaw_deg: f64,
+    vr_pitch_deg: f64,
     is_active: bool,
+}
+
+impl ViewportPointerLayer {
+    fn cube(&self) -> OrientationCube {
+        let mut cam = Camera3D::default();
+        cam.yaw_deg = self.vr_yaw_deg as f32;
+        cam.pitch_deg = self.vr_pitch_deg as f32;
+        OrientationCube::new(cam)
+            .with_labels(CubeLabels::ANATOMICAL)
+            .with_font(semibold_font())
+            .with_bottom_offset(38.0)
+    }
+
+    fn norm_coords(bounds: Rectangle, pos: Point) -> (f64, f64) {
+        let side = bounds.width.min(bounds.height).max(1.0);
+        let ox = (bounds.width - side) * 0.5;
+        let oy = (bounds.height - side) * 0.5;
+        let nx = ((pos.x - ox) / side).clamp(0.0, 1.0) as f64;
+        let ny = ((pos.y - oy) / side).clamp(0.0, 1.0) as f64;
+        (nx, ny)
+    }
+}
+
+fn anatomical_view_angles(view: StandardView) -> (f64, f64) {
+    match view {
+        StandardView::Front => (0.0, 0.0),      // A (Anterior)
+        StandardView::Back => (180.0, 0.0),     // P (Posterior)
+        StandardView::Right => (90.0, 0.0),     // L (Patient Left)
+        StandardView::Left => (-90.0, 0.0),     // R (Patient Right)
+        StandardView::Top => (0.0, 89.0),       // S (Superior)
+        StandardView::Bottom => (0.0, -89.0),   // I (Inferior)
+        StandardView::Iso => (25.0, -12.0),
+    }
 }
 
 fn parse_markup_hex(hex: &str) -> Color {
@@ -66,58 +107,56 @@ impl canvas::Program<Message> for ViewportPointerLayer {
                     DragKind::WindowLevel
                 });
                 state.drag_start = Some(pos);
-                if !self.is_active {
-                    Some(
-                        Action::publish(Message::Medical(MedicalMessage::SelectViewport(
-                            self.viewport_index,
-                        )))
-                        .and_capture(),
-                    )
-                } else {
-                    Some(Action::capture())
-                }
+                Some(Action::capture())
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Middle)) => {
                 let pos = cursor.position_in(bounds)?;
                 state.drag_kind = Some(DragKind::Pan);
                 state.drag_start = Some(pos);
-                if !self.is_active {
-                    Some(
-                        Action::publish(Message::Medical(MedicalMessage::SelectViewport(
-                            self.viewport_index,
-                        )))
-                        .and_capture(),
-                    )
-                } else {
-                    Some(Action::capture())
-                }
+                Some(Action::capture())
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let pos = cursor.position_in(bounds)?;
                 if self.is_3d {
-                    state.drag_kind = Some(DragKind::Orbit3d);
-                    state.drag_start = Some(pos);
-                    if !self.is_active {
+                    let local_rect = Rectangle::with_size(bounds.size());
+                    if let Some(view) = self.cube().hit(local_rect, pos) {
+                        let (yaw_deg, pitch_deg) = anatomical_view_angles(view);
                         return Some(
-                            Action::publish(Message::Medical(MedicalMessage::SelectViewport(
-                                self.viewport_index,
-                            )))
+                            Action::publish(Message::Medical(MedicalMessage::SnapAnatomical3d {
+                                viewport: self.viewport_index,
+                                yaw_deg,
+                                pitch_deg,
+                            }))
                             .and_capture(),
                         );
                     }
+                    state.drag_kind = Some(DragKind::Orbit3d);
+                    state.drag_start = Some(pos);
                     return Some(Action::capture());
+                }
+                if self.show_crosshair
+                    && matches!(
+                        self.active_tool,
+                        MedicalToolMode::Crosshair
+                            | MedicalToolMode::Probe
+                            | MedicalToolMode::WindowLevel
+                    )
+                {
+                    state.drag_kind = Some(DragKind::Crosshair);
+                    state.drag_start = Some(pos);
+                    let (nx, ny) = Self::norm_coords(bounds, pos);
+                    return Some(
+                        Action::publish(Message::Medical(MedicalMessage::ViewportDragCrosshair {
+                            viewport: self.viewport_index,
+                            norm_x: nx,
+                            norm_y: ny,
+                        }))
+                        .and_capture(),
+                    );
                 }
                 if self.active_tool == MedicalToolMode::WindowLevel {
                     state.drag_kind = Some(DragKind::WindowLevel);
                     state.drag_start = Some(pos);
-                    if !self.is_active {
-                        return Some(
-                            Action::publish(Message::Medical(MedicalMessage::SelectViewport(
-                                self.viewport_index,
-                            )))
-                            .and_capture(),
-                        );
-                    }
                     return Some(Action::capture());
                 }
                 if matches!(
@@ -131,11 +170,7 @@ impl canvas::Program<Message> for ViewportPointerLayer {
                     state.freehand_pts.push(pos);
                     return Some(Action::request_redraw().and_capture());
                 }
-                let side = bounds.width.min(bounds.height).max(1.0);
-                let ox = (bounds.width - side) * 0.5;
-                let oy = (bounds.height - side) * 0.5;
-                let nx = ((pos.x - ox) / side).clamp(0.0, 1.0) as f64;
-                let ny = ((pos.y - oy) / side).clamp(0.0, 1.0) as f64;
+                let (nx, ny) = Self::norm_coords(bounds, pos);
                 Some(Action::publish(Message::Medical(
                     MedicalMessage::ViewportClick {
                         viewport: self.viewport_index,
@@ -146,9 +181,18 @@ impl canvas::Program<Message> for ViewportPointerLayer {
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 if state.drag_kind.is_none() {
+                    if self.is_3d {
+                        let local_rect = Rectangle::with_size(bounds.size());
+                        let hovered = cursor
+                            .position_in(bounds)
+                            .and_then(|pos| self.cube().hit(local_rect, pos));
+                        if hovered != state.hovered_cube_face {
+                            state.hovered_cube_face = hovered;
+                            return Some(Action::request_redraw());
+                        }
+                    }
                     return None;
                 }
-                // Track cursor smoothly even when dragging outside viewport bounds horizontally/vertically
                 let pos = cursor.position_over(bounds).or_else(|| {
                     cursor
                         .position()
@@ -165,22 +209,47 @@ impl canvas::Program<Message> for ViewportPointerLayer {
                         }
                         Some(Action::request_redraw().and_capture())
                     }
-                    Some(kind @ (DragKind::Orbit3d | DragKind::WindowLevel | DragKind::Pan)) => {
+                    Some(DragKind::Crosshair) => {
                         let start = state.drag_start.unwrap_or(pos);
-                        let dx = (pos.x - start.x) as f64;
-                        let dy = (pos.y - start.y) as f64;
-                        if dx.abs() < 0.75 && dy.abs() < 0.75 {
+                        if (pos.x - start.x).hypot(pos.y - start.y) < 1.5 {
                             return None;
                         }
                         state.drag_start = Some(pos);
+                        let (nx, ny) = Self::norm_coords(bounds, pos);
+                        Some(
+                            Action::publish(Message::Medical(
+                                MedicalMessage::ViewportDragCrosshair {
+                                    viewport: self.viewport_index,
+                                    norm_x: nx,
+                                    norm_y: ny,
+                                },
+                            ))
+                            .and_capture(),
+                        )
+                    }
+                    Some(kind @ (DragKind::Orbit3d | DragKind::WindowLevel | DragKind::Pan)) => {
+                        let Some(start) = state.drag_start else {
+                            state.drag_start = Some(pos);
+                            return Some(Action::capture());
+                        };
+                        let dx = (pos.x - start.x) as f64;
+                        let dy = (pos.y - start.y) as f64;
+                        let dist = dx.hypot(dy);
+                        if dist < 1.0 {
+                            return None;
+                        }
+                        // Guard against initial pointer re-entry / focus jump spikes
+                        if dist > 160.0 {
+                            state.drag_start = Some(pos);
+                            return Some(Action::capture());
+                        }
+                        state.drag_start = Some(pos);
                         match kind {
-                            // Dragging mouse right (dx > 0) orbits camera left (-yaw) so the front
-                            // of the 3D anatomy turns naturally to the right under the cursor.
                             DragKind::Orbit3d => Some(
                                 Action::publish(Message::Medical(MedicalMessage::ViewportOrbit3d {
                                     viewport: self.viewport_index,
-                                    delta_yaw: -dx * 0.65,
-                                    delta_pitch: dy * 0.45,
+                                    delta_yaw: -dx * 0.42,
+                                    delta_pitch: dy * 0.35,
                                 }))
                                 .and_capture(),
                             ),
@@ -188,26 +257,27 @@ impl canvas::Program<Message> for ViewportPointerLayer {
                                 Action::publish(Message::Medical(
                                     MedicalMessage::ViewportDragWindow {
                                         viewport: self.viewport_index,
-                                        delta_width: dx * 3.5,
-                                        delta_center: dy * 2.2,
+                                        delta_width: dx * 3.0,
+                                        delta_center: dy * 2.0,
                                     },
                                 ))
                                 .and_capture(),
                             ),
                             DragKind::Pan => {
                                 let side = bounds.width.min(bounds.height).max(1.0) as f64;
+                                let z = self.zoom.max(0.25);
                                 Some(
                                     Action::publish(Message::Medical(
                                         MedicalMessage::ViewportDragPan {
                                             viewport: self.viewport_index,
-                                            delta_pan_x: dx / side,
-                                            delta_pan_y: dy / side,
+                                            delta_pan_x: dx / (side * z),
+                                            delta_pan_y: dy / (side * z),
                                         },
                                     ))
                                     .and_capture(),
                                 )
                             }
-                            DragKind::Freehand { .. } => None,
+                            DragKind::Freehand { .. } | DragKind::Crosshair => None,
                         }
                     }
                     None => None,
@@ -246,7 +316,12 @@ impl canvas::Program<Message> for ViewportPointerLayer {
                 }
                 if matches!(
                     kind,
-                    Some(DragKind::Orbit3d | DragKind::WindowLevel | DragKind::Pan)
+                    Some(
+                        DragKind::Orbit3d
+                            | DragKind::WindowLevel
+                            | DragKind::Pan
+                            | DragKind::Crosshair
+                    )
                 ) {
                     return Some(
                         Action::publish(Message::Medical(MedicalMessage::InteractiveDragEnded(
@@ -332,6 +407,11 @@ impl canvas::Program<Message> for ViewportPointerLayer {
                     ..Default::default()
                 },
             );
+        }
+        if self.is_3d {
+            let local_rect = Rectangle::with_size(bounds.size());
+            self.cube()
+                .draw(&mut frame, local_rect, state.hovered_cube_face);
         }
         vec![frame.into_geometry()]
     }
@@ -431,6 +511,10 @@ pub fn view_viewport_cell<'a>(
         active_tool: st.active_tool,
         markup_color: parse_markup_hex(&st.markup_color),
         is_3d,
+        show_crosshair: vp.show_crosshair,
+        zoom: vp.zoom,
+        vr_yaw_deg: vp.vr_yaw_deg,
+        vr_pitch_deg: vp.vr_pitch_deg,
         is_active,
     })
     .width(Length::Fill)
@@ -523,7 +607,7 @@ pub fn view_viewport_cell<'a>(
 
         let bot_left = if is_3d {
             column![
-                text("左键拖拽旋转 3D · 右键平移 · 滚轮缩放")
+                text("左键旋转 3D · 右键平移 · 滚轮缩放 · 点 A/P/L/R/S/I 立方体吸附")
                     .size(10.2)
                     .shaping(text::Shaping::Advanced)
                     .color(hud_amber),
