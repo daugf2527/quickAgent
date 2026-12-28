@@ -30,6 +30,16 @@ Rust 服务接受 `BIND=主机:端口`，也可以用 `BIND=主机` 和 `PORT` �
 
 QuickAgent 为本地服务分配端口。工具由宿主以 `bin/word-server --tool` 按次执行，使用 JSON-RPC 2.0；文件路径限于宿主提供的工作区。读取结果可分页，单次 stdout 不超过 200 KiB。编辑器中的未导出更改不会自动写入工作区文件。
 
+## 外部排版引擎导出 PDF（`word__export_typeset_pdf`）
+
+在原有 OOXML `.docx` 导出之外，可选通过自建 Typst 或 XeLaTeX(LaTeX) 后端把同一套 `Document` AST 直接排版编译为 PDF：
+
+- `engine`: `"typst"` / `"latex"` / `"both"`，`outputPath` / `outputPrefix` 指定输出位置（默认不覆盖，可设置 `overwrite: true`）。
+- `profile`: `"compat"` 严格按 AST 元素排版；`"pro"` 开启三线表并支持 `extraBlocks` 中的 `code_block`、`math_block`、`caption` 等扩展块。
+- `includeToc: true` 生成带真实页码的原生目录；同时把 `Page.headerText`、`footerText`、`showPageNumbers`、`watermarkText`、`backgroundColor` 直接渲染到 PDF（原版 OOXML 写回目前只写页面尺寸和边距）。
+- HTTP 本地服务提供 `POST /api/docx/export_pdf`（请求体传 `document` 或 `blocks`），直接返回 `application/pdf`。
+- 运行依赖：Typst 默认调用 `python` 加载 `typst` Python 包（可用 `PYTHON_BIN` 或 `TYPST_BIN` 覆盖）；LaTeX 调用 PATH 中的 `xelatex`（可用 `XELATEX_BIN` 覆盖）。原版 `.docx` 工具不受影响。
+
 ## 复用通用内核
 
 `packages/editor-core` 不依赖 Word。纯文本编辑器可直接复用 `TextBufferAdapter`、可逆的 `TextReplaceOp` 和 UTF-16 行列索引；其它模型可实现自己的 `DocumentAdapter`。把适配器和初始文档传给 `EditorStore`，直接获得修订、撤销/重做与脏状态。`CommandRegistry`、`Keymap`、搜索装饰和 Workbench 布局也可复用；PieceTable、语法分析、虚拟行视口仍由代码编辑器自己实现。
