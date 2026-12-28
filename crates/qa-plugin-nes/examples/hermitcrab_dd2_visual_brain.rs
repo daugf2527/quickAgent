@@ -1647,9 +1647,15 @@ fn run_eval_long(rom_p: &Path, qarec_p: &Path, hvis_p: &Path, snaps_dir: &Path) 
     Ok(())
 }
 
+#[path = "dd2/apprentice.rs"]
+mod apprentice;
+
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let mode = args.get(1).map(|s| s.as_str()).unwrap_or("--verify-parity");
+    if matches!(mode, "--extract-stage1" | "--stage1") {
+        return apprentice::run(&args);
+    }
     if mode == "--verify-parity" {
         let hvis_p = PathBuf::from(args.get(2).context("hvis_path")?);
         let par_p = PathBuf::from(args.get(3).context("parity_path")?);
