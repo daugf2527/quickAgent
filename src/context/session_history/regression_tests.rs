@@ -350,3 +350,87 @@ async fn overlapping_reused_ids_do_not_hide_an_unrelated_result() {
     let first = read(&root, "a", &json!({"event_seq":1})).await.unwrap();
     assert!(first["records"][0].get("tool_result").is_none());
 }
+
+#[tokio::test]
+async fn large_tool_result_keyword_search_stays_fast_and_interruptible() {
+    let (root, mut c) = setup();
+    let pad = "eval log line 1234567890 ".repeat(120);
+    {
+        let tx = c.transaction().unwrap();
+        for i in 1..=1500_i64 {
+            let cid = format!("call_{i}");
+            let call_data = json!({
+                "callId": cid,
+                "name": "write_stdin",
+                "arguments": "{\"session_id\":\"shell_1\",\"chars\":\"\"}",
+                "turn": 1
+            })
+            .to_string();
+            let res_data = json!({
+                "message": {"toolCallId": cid, "content": format!("write_stdin {pad}")},
+                "meta": {"result": {"output": format!("write_stdin polls {pad}")}},
+                "turn": 1
+            })
+            .to_string();
+            tx.execute(
+                "INSERT INTO agent_task_events(task_id,seq,timestamp,kind,data) VALUES ('a',?1,?2,'tool/call',?3)",
+                params![i * 2 - 1, 1000 + i, call_data],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO agent_task_events(task_id,seq,timestamp,kind,data) VALUES ('a',?1,?2,'tool/result',?3)",
+                params![i * 2, 1000 + i, res_data],
+            )
+            .unwrap();
+        }
+        // Add an observer/self read_session_history pair that must stay hidden.
+        tx.execute(
+            "INSERT INTO agent_task_events(task_id,seq,timestamp,kind,data) VALUES ('a',3001,9001,'tool/call',?1)",
+            params![json!({"callId":"hist_1","name":"read_session_history","arguments":"{\"query\":\"write_stdin polls\"}"}).to_string()],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO agent_task_events(task_id,seq,timestamp,kind,data) VALUES ('a',3002,9002,'tool/result',?1)",
+            params![json!({"message":{"toolCallId":"hist_1"},"meta":{"result":{"records":["write_stdin polls"]}}}).to_string()],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let started = std::time::Instant::now();
+    let res = read_with_cancel(
+        &root,
+        "a",
+        &json!({"task_id": "a", "query": "write_stdin polls", "limit": 4}),
+        &cancel,
+        std::time::Duration::from_secs(10),
+    )
+    .await
+    .unwrap();
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(3),
+        "3000-event keyword search should stay linear and fast, took {elapsed:?}"
+    );
+    let recs = res["records"].as_array().unwrap();
+    assert_eq!(recs.len(), 4);
+    assert!(
+        recs.iter().all(|r| r["seq"].as_i64().unwrap() <= 3000),
+        "read_session_history own events must stay excluded"
+    );
+
+    // Pre-cancelled token immediately aborts without running the query.
+    cancel.cancel();
+    let cancelled_err = read_with_cancel(
+        &root,
+        "a",
+        &json!({"task_id": "a", "query": "write_stdin polls"}),
+        &cancel,
+        std::time::Duration::from_secs(10),
+    )
+    .await
+    .unwrap_err();
+    assert!(cancelled_err.to_string().contains("cancelled"));
+    let _ = std::fs::remove_dir_all(root);
+}

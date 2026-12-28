@@ -202,6 +202,11 @@ impl AgentTurnRunner<'_> {
         }
 
         let mut consecutive_rejections = 0usize;
+        let is_observer = crate::server::builtin_plugins::blueprint::observer::is_observer_session(
+            s.state.workspace.root(),
+            &s.scope,
+            s.task,
+        );
 
         for step in 1..=max_rounds {
             if s.cancel.is_cancelled() {
@@ -284,6 +289,13 @@ impl AgentTurnRunner<'_> {
                     call_id,
                 } => {
                     consecutive_rejections = 0;
+                    if is_observer && step >= max_rounds {
+                        let summary = format!(
+                            "观察者已达到单轮巡检步数上限（{max_rounds} 步）并自动收尾，避免自身陷入重复查询。请查看上方已收集的工具检查结果，或点击「立即巡检」继续。\n\n```observer-suggestion\n{{\"should_interject\": false, \"action\": \"interject\", \"severity\": \"tip\", \"title\": \"\", \"reason\": \"观察者达到单轮步数上限已自动止损\", \"interject\": \"\"}}\n```"
+                        );
+                        context.finish_turn_with_reply(&mut w, step, summary).await?;
+                        return Ok(());
+                    }
                     let llm_ms = llm_started.elapsed().as_millis() as u64;
                     if runner
                         .execute_js_step(

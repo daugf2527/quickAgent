@@ -1866,13 +1866,29 @@ fn spawn_supervised_task(
     tokio::spawn(async move {
         let _finish_guard = FinishOnDrop(active.finished.clone());
         let cancel_check = active.token.clone();
+        let root_for_role = state.workspace.root().to_path_buf();
+        let tid_for_role = task_id.clone();
+        let max_rounds = tokio::task::spawn_blocking(move || {
+            if crate::server::builtin_plugins::blueprint::observer::is_observer_session(
+                &root_for_role,
+                "main",
+                &tid_for_role,
+            ) {
+                crate::server::builtin_plugins::blueprint::observer::OBSERVER_MAX_ROUNDS
+            } else {
+                crate::runtime::single_agent::NO_ROUND_LIMIT
+            }
+        })
+        .await
+        .unwrap_or(crate::runtime::single_agent::NO_ROUND_LIMIT);
         let worker = tokio::spawn(crate::runtime::single_agent::run_task_with_resource(
             state.clone(),
             task_id.clone(),
             model,
             prompt,
-            // A turn runs until the AI answers or the user stops it.
-            crate::runtime::single_agent::NO_ROUND_LIMIT,
+            // Main tasks run until the AI answers or the user stops them; read-only
+            // observer sessions enforce a bounded per-turn step budget.
+            max_rounds,
             active.token.clone(),
             turn,
             ban_run_command,

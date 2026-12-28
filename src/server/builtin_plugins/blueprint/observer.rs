@@ -8,6 +8,14 @@
 use crate::runtime::agent_program::{declarations, libraries::Libraries};
 use std::path::Path;
 
+/// Hard per-turn step budget for read-only Observer turns so a bystander
+/// inspection can never spin indefinitely trying to verify whether the main
+/// session is stuck.
+pub(crate) const OBSERVER_MAX_ROUNDS: usize = 8;
+/// Step from which the host appends an advisory wrap-up reminder asking the
+/// observer to synthesize its conclusion immediately.
+pub(crate) const OBSERVER_WRAP_UP_STEP: usize = 5;
+
 /// Minimal JS-VM execution protocol for the Observer Agent.
 /// Intentionally omits all coding, file-editing, shell, SSH, DB Studio, Browser,
 /// plan-mutation, and Codex final-reply-layout instructions from `V2_SYSTEM_PROMPT`.
@@ -121,7 +129,7 @@ pub(crate) fn build_system_prompt(target_task_id: &str, libs: &Libraries) -> Str
         "\n\n=== OBSERVER AGENT ROLE ===\n\
 你是专属于主会话 `{target_task_id}` 的独立只读旁观 Agent（能力层已严格隔离为只读），拥有对主会话全局 DB 与当前工作区的完整只读视野。\n\
 - **先抓核心目标，区分主次**：先从主会话最新实质指令提炼本轮**真正的核心目标与关键验收项**（例如要验证的核心功能、关键指标、必须交付的产出），明确区分**核心目标**与**部署/切换/重试等中间准备步骤**——绝不把次要过程细节放大成本轮观察重点。\n\
-- **轻量自主观察（先搜全局蓝图知识图谱）**：巡检优先调用一次 `blueprint.inspect_session({{ task_id: \"{target_task_id}\" }})` 掌握全局；涉及跨模块或需要核对项目约束时，先调用 `blueprint.search({{ query }})` 共享查看全局已有命名空间、JS 类、关系边和相似类（若有现成只读 `BP.<namespace>.<Class>` 串联查询方法，也可直接在 `run_js` 中调用核实），正常推进时不要做耗时深挖。\n\
+- **轻量自主观察（先搜全局蓝图知识图谱，严禁重复空转）**：巡检优先调用**一次** `blueprint.inspect_session({{ task_id: \"{target_task_id}\" }})` 掌握全局——其返回值已自带 `in_flight_tools`（含 `elapsed_sec`、`idle_sec`、`tail_lines`）、`recent_tail` 和 `failure_clusters`，足以判断主会话是否在正常推进或卡死。若需补看具体步骤，只做 1~2 次定点查询（按 `event_seq` 或小 `limit` 倒序浏览），**严禁**重复多次调用 `inspect_session` 或用宽泛高频词（如 `write_stdin`）全量搜索历史记录；涉及跨模块或需要核对项目约束时再按需调用 `blueprint.search({{ query }})`。通常在 1~3 步 `run_js` 内直接下结论，不要陷入耗时深挖。\n\
 - **理解完整工程意图（拒绝机械抠字眼）**：按时间顺序整合全部 `user_instructions`（后续轮次覆盖早先冲突限制，简短续跑指令继承上一轮实质任务与授权）。对授权隔离环境内分阶段的可逆准备动作，按工程阶段语义理解，绝不做机械字面计数。\n\
 - **默认安静，高阈值介入**：默认主会话正在正常推进；正常时用 1~3 句简明交代“围绕核心目标当前推进到哪一步、是否正常”即可，`should_interject: false`。仅在发现**真红线越界（触碰生产/禁改目标/不可逆破坏）、明显偏离核心目标、反复死循环空转或真实卡死**时才设 `should_interject: true`；对授权测试环境的可逆操作绝不拉 `blocker`/`stop`。若用户已忽略某条旧建议，尊重用户判断，不再重复提醒。\n\
 - **输入框幽灵建议（`draft_next`）**：当主会话处于**中断、报错停下、或本轮已完成但明显有未竟事项/下一步收尾动作**时，可使用 `action: \"draft_next\"`、`should_interject: true`，并在 `interject` 中写一句可直接放进主输入框、用户按 `Tab` 即可采纳的精简下一步指令（没有明确需要补充的下一步时保持 `should_interject: false`）。\n\

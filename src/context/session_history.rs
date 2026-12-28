@@ -173,6 +173,173 @@ pub async fn read(root: &Path, task: &str, args: &Value) -> Result<Value> {
     read_for_call(root, task, args, None).await
 }
 
+/// Execute a read-only SQLite closure on `spawn_blocking` with task cancellation
+/// and a wall-clock safety timeout, interrupting SQLite immediately via
+/// `Connection::get_interrupt_handle()` so slow queries can never wedge a task.
+pub async fn run_db_cancellable<T, F>(
+    root: &Path,
+    cancel: &tokio_util::sync::CancellationToken,
+    timeout: std::time::Duration,
+    op_label: &'static str,
+    f: F,
+) -> Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce(&rusqlite::Connection) -> Result<T> + Send + 'static,
+{
+    if cancel.is_cancelled() {
+        anyhow::bail!("cancelled");
+    }
+    let root = root.to_path_buf();
+    let state = std::sync::Arc::new(std::sync::Mutex::new((
+        false,
+        None::<rusqlite::InterruptHandle>,
+    )));
+    let state_bg = state.clone();
+    let mut handle = tokio::task::spawn_blocking(move || -> Result<T> {
+        let conn = crate::server::agent_service::open_db(&root)?;
+        let interrupt = conn.get_interrupt_handle();
+        {
+            let mut guard = state_bg.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.0 {
+                anyhow::bail!("{op_label} interrupted");
+            }
+            guard.1 = Some(interrupt);
+        }
+        f(&conn)
+    });
+
+    let trigger_interrupt = |reason: String| -> anyhow::Error {
+        let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.0 = true;
+        if let Some(ih) = guard.1.as_ref() {
+            ih.interrupt();
+        }
+        anyhow::anyhow!(reason)
+    };
+
+    tokio::select! {
+        res = &mut handle => {
+            res.map_err(|e| anyhow::anyhow!("{op_label} task failed: {e}"))?
+        }
+        _ = cancel.cancelled() => {
+            Err(trigger_interrupt("cancelled".to_owned()))
+        }
+        _ = tokio::time::sleep(timeout) => {
+            Err(trigger_interrupt(format!(
+                "{op_label} timed out after {}s; narrow the query with task_id, before_seq/after_seq, or event_seq",
+                timeout.as_secs()
+            )))
+        }
+    }
+}
+
+fn read_for_call_with_conn(
+    conn: &rusqlite::Connection,
+    task: &str,
+    args: &Value,
+    call_id: Option<&str>,
+) -> Result<Value> {
+    let boundary = match call_id {
+        Some(id) => load_events(
+            conn,
+            task,
+            &EventQuery {
+                kinds: &["tool/call"],
+                call_id: Some(id),
+                newest: Some(1),
+                ..Default::default()
+            },
+        )?
+        .first()
+        .map(|event| event.seq),
+        None => None,
+    };
+    // Reads share the first cutoff in this user turn. Intervening tool
+    // activity must not silently advance it; a new user message or an
+    // explicit new_snapshot starts another browsing session.
+    let first_read = if let Some(current) = boundary {
+        let last_action: i64 = conn.query_row(
+            "SELECT COALESCE(MAX(seq),0) FROM agent_task_events WHERE task_id=?1 AND seq<?2 AND kind='user/message'",
+            rusqlite::params![task, current],
+            |r| r.get(0),
+        )?;
+        let mut query = conn.prepare("SELECT seq,COALESCE(json_extract(data,'$.arguments'),'{}') FROM agent_task_events WHERE task_id=?1 AND seq>?2 AND seq<=?3 AND kind='tool/call' AND json_extract(data,'$.name')='read_session_history' ORDER BY seq")?;
+        let calls = query
+            .query_map(rusqlite::params![task, last_action, current], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut first = calls.first().map(|call| call.0).unwrap_or(current);
+        for (seq, raw) in calls {
+            if serde_json::from_str::<Value>(&raw).is_ok_and(|v| v["new_snapshot"] == true) {
+                first = seq;
+            }
+        }
+        first
+    } else {
+        i64::MAX
+    };
+    let target = args["task_id"].as_str().unwrap_or(task);
+    let available: i64 = if first_read == i64::MAX {
+        conn.query_row(
+            "SELECT COALESCE(MAX(seq),0) FROM agent_task_events WHERE task_id=?1",
+            [target],
+            |r| r.get(0),
+        )?
+    } else if target == task {
+        first_read.saturating_sub(1)
+    } else {
+        conn.query_row(
+            "SELECT COALESCE(MAX(seq),0) FROM agent_task_events WHERE task_id=?1 AND rowid < (SELECT rowid FROM agent_task_events WHERE task_id=?2 AND seq=?3)",
+            rusqlite::params![target, task, first_read],
+            |r| r.get(0),
+        )?
+    };
+    let snapshot = args["snapshot_seq"]
+        .as_i64()
+        .map_or(available, |requested| requested.min(available))
+        .max(0);
+    let cutoff: i64 = if first_read == i64::MAX {
+        conn.query_row(
+            "SELECT COALESCE(MAX(rowid),0) FROM agent_task_events",
+            [],
+            |r| r.get(0),
+        )?
+    } else {
+        conn.query_row(
+            "SELECT rowid-1 FROM agent_task_events WHERE task_id=?1 AND seq=?2",
+            rusqlite::params![task, first_read],
+            |r| r.get(0),
+        )?
+    };
+    let cutoff = args["snapshot_id"].as_i64().map_or(cutoff, |t| t.min(cutoff));
+    read_saved(
+        conn,
+        task,
+        args,
+        boundary.map(|_| first_read),
+        snapshot,
+        cutoff,
+    )
+}
+
+/// Read history with cancellation and wall-clock timeout protection.
+pub async fn read_with_cancel(
+    root: &Path,
+    task: &str,
+    args: &Value,
+    cancel: &tokio_util::sync::CancellationToken,
+    timeout: std::time::Duration,
+) -> Result<Value> {
+    let task = task.to_owned();
+    let args = args.clone();
+    run_db_cancellable(root, cancel, timeout, "read_session_history", move |conn| {
+        read_for_call_with_conn(conn, &task, &args, None)
+    })
+    .await
+}
+
 /// Read history as it stood when the model issued `call_id`: that call and
 /// anything recorded while it runs stay outside this read and its pages.
 pub async fn read_for_call(
@@ -187,52 +354,7 @@ pub async fn read_for_call(
     let call_id = call_id.map(str::to_owned);
     tokio::task::spawn_blocking(move || {
         let conn = crate::server::agent_service::open_db(&root)?;
-        let boundary = match call_id {
-            Some(id) => load_events(
-                &conn,
-                &task,
-                &EventQuery {
-                    kinds: &["tool/call"],
-                    call_id: Some(&id),
-                    newest: Some(1),
-                    ..Default::default()
-                },
-            )?
-            .first()
-            .map(|event| event.seq),
-            None => None,
-        };
-        // Reads share the first cutoff in this user turn. Intervening tool
-        // activity must not silently advance it; a new user message or an
-        // explicit new_snapshot starts another browsing session.
-        let first_read = if let Some(current) = boundary {
-            let last_action: i64 = conn.query_row(
-                "SELECT COALESCE(MAX(seq),0) FROM agent_task_events WHERE task_id=?1 AND seq<?2 AND kind='user/message'",
-                rusqlite::params![task, current], |r| r.get(0))?;
-            let mut query = conn.prepare("SELECT seq,COALESCE(json_extract(data,'$.arguments'),'{}') FROM agent_task_events WHERE task_id=?1 AND seq>?2 AND seq<=?3 AND kind='tool/call' AND json_extract(data,'$.name')='read_session_history' ORDER BY seq")?;
-            let calls = query.query_map(rusqlite::params![task,last_action,current], |r| Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
-            let mut first = calls.first().map(|call|call.0).unwrap_or(current);
-            for (seq, raw) in calls {
-                if serde_json::from_str::<Value>(&raw).is_ok_and(|v|v["new_snapshot"]==true) { first=seq; }
-            }
-            first
-        } else { i64::MAX };
-        let target = args["task_id"].as_str().unwrap_or(&task);
-        let available: i64 = if first_read == i64::MAX {
-            conn.query_row("SELECT COALESCE(MAX(seq),0) FROM agent_task_events WHERE task_id=?1", [target], |r| r.get(0))?
-        } else if target == task {
-            first_read.saturating_sub(1)
-        } else {
-            conn.query_row("SELECT COALESCE(MAX(seq),0) FROM agent_task_events WHERE task_id=?1 AND rowid < (SELECT rowid FROM agent_task_events WHERE task_id=?2 AND seq=?3)", rusqlite::params![target,task,first_read], |r| r.get(0))?
-        };
-        let snapshot = args["snapshot_seq"].as_i64().map_or(available, |requested| requested.min(available)).max(0);
-        let cutoff: i64 = if first_read == i64::MAX {
-            conn.query_row("SELECT COALESCE(MAX(rowid),0) FROM agent_task_events", [], |r| r.get(0))?
-        } else {
-            conn.query_row("SELECT rowid-1 FROM agent_task_events WHERE task_id=?1 AND seq=?2", rusqlite::params![task,first_read], |r| r.get(0))?
-        };
-        let cutoff = args["snapshot_id"].as_i64().map_or(cutoff, |t| t.min(cutoff));
-        read_saved(&conn, &task, &args, boundary.map(|_| first_read), snapshot, cutoff)
+        read_for_call_with_conn(&conn, &task, &args, call_id.as_deref())
     })
     .await?
 }

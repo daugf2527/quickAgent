@@ -120,10 +120,12 @@ pub(super) async fn proxy_rust_tool(
             Ok(val) => (val, false),
             Err(err) => (json!({"error": format!("{err:#}")}), true),
         },
-        "read_session_history" => match crate::context::session_history::read(
+        "read_session_history" => match crate::context::session_history::read_with_cancel(
             s.state.workspace.root(),
             s.task,
             &args,
+            s.cancel,
+            std::time::Duration::from_secs(20),
         )
         .await
         {
@@ -178,18 +180,22 @@ pub(super) async fn proxy_rust_tool(
             {
                 obj.insert("task_id".into(), json!(s.task));
             }
-            let state_root = s.state.workspace.root().to_path_buf();
-            match tokio::task::spawn_blocking(move || {
-                crate::server::builtin_plugins::blueprint::session_dossier::inspect_session(
-                    &state_root,
-                    &inspect_args,
-                )
-            })
+            match crate::context::session_history::run_db_cancellable(
+                s.state.workspace.root(),
+                s.cancel,
+                std::time::Duration::from_secs(20),
+                "blueprint__inspect_session",
+                move |conn| {
+                    crate::server::builtin_plugins::blueprint::session_dossier::inspect_session_with_conn(
+                        conn,
+                        &inspect_args,
+                    )
+                },
+            )
             .await
             {
-                Ok(Ok(val)) => (val, false),
-                Ok(Err(err)) => (json!({"error": format!("{err:#}")}), true),
-                Err(err) => (json!({"error": format!("inspect_session task failed: {err}")}), true),
+                Ok(val) => (val, false),
+                Err(err) => (json!({"error": format!("{err:#}")}), true),
             }
         }
         "design__generative_fill" => {

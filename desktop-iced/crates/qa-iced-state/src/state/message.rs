@@ -311,6 +311,7 @@ pub enum Message {
     ObserverDraftChanged(String),
     ObserverInspectNow,
     ObserverSendChat,
+    ObserverCancelRunning,
     ObserverToggleAutoInspect,
     ObserverDismissSuggestion(String),
     ObserverAcceptGhost,

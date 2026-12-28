@@ -73,6 +73,9 @@ impl QuickAgentApp {
                 Task::none()
             }
             Message::ObserverInspectNow => {
+                if self.state.observer_is_running() {
+                    return Task::none();
+                }
                 let (Some(client), Some(tid)) =
                     (self.state.client.clone(), self.state.active_task_id.clone())
                 else {
@@ -86,6 +89,37 @@ impl QuickAgentApp {
                             client
                                 .trigger_observer_inspect(&tid, "manual")
                                 .map(|_| "已触发蓝图观察者巡检".into())
+                                .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    Message::ObserverActionDone,
+                )
+            }
+            Message::ObserverCancelRunning => {
+                self.state.observer.sending = false;
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                let Some(obs_tid) = self
+                    .state
+                    .observer
+                    .state
+                    .as_ref()
+                    .and_then(|s| s.link.observer_task_id.clone())
+                else {
+                    return self.load_observer_state();
+                };
+                if let Some(st) = &mut self.state.observer.state {
+                    st.observer_status = "cancelling".into();
+                }
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client
+                                .cancel_task(&obs_tid)
+                                .map(|_| "已停止观察者巡检".into())
                                 .map_err(|e| format!("{e:#}"))
                         })
                         .await
@@ -1292,5 +1326,26 @@ mod observer_ui_tests {
         let _ = app.update(Message::SettingsSetHermitCrabTeacherMode("off".into()));
         assert_eq!(app.state.settings_draft.hermitcrab_teacher_mode, "off");
         assert!(app.state.settings_draft.special_picker_open.is_none());
+    }
+
+    #[test]
+    fn observer_cancel_running_clears_sending_and_marks_cancelling() {
+        let mut app = QuickAgentApp::boot_headless(Size::new(1280.0, 800.0), 1.0);
+        app.state.active_task_id = Some("task_main_1".into());
+        let mut obs = ObserverStateResponse::default();
+        obs.link.watched_task_id = "task_main_1".into();
+        obs.link.observer_task_id = Some("task_obs_1".into());
+        obs.observer_status = "running".into();
+        app.state.observer.state = Some(obs);
+        app.state.observer.sending = true;
+        assert!(app.state.observer_is_running());
+
+        // Duplicate inspect trigger while running is a no-op.
+        let _ = app.update(Message::ObserverInspectNow);
+        assert!(app.state.observer.sending);
+
+        // Cancel clears `sending` immediately even without a live client.
+        let _ = app.update(Message::ObserverCancelRunning);
+        assert!(!app.state.observer.sending);
     }
 }

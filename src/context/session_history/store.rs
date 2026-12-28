@@ -331,9 +331,28 @@ pub(super) fn search_events(
         .or_else(|| args["project_offset"].as_i64())
         .unwrap_or(0)
         .max(0);
+    let node_expr_in_history = if node.is_empty() {
+        "COALESCE(e.node_id,json_extract(e.data,'$.nodeId'),json_extract(e.data,'$.flowNodeId'),
+                json_extract(e.data,'$.identity.node_id')) AS node_id"
+    } else {
+        "COALESCE(e.node_id,json_extract(e.data,'$.nodeId'),json_extract(e.data,'$.flowNodeId'),
+                json_extract(e.data,'$.identity.node_id'),
+                CASE WHEN e.kind='tool/result' THEN (SELECT json_extract(c.data,'$.flowNodeId') FROM agent_task_events c
+                 WHERE c.task_id=e.task_id AND c.kind='tool/call'
+                   AND json_extract(c.data,'$.callId')=json_extract(e.data,'$.message.toolCallId') ORDER BY c.seq DESC LIMIT 1) END,'n0') AS node_id"
+    };
     let base=format!("WITH RECURSIVE descendants(task_id,id) AS (
         SELECT task_id,node_id FROM agent_task_nodes WHERE node_id=?4 AND (?1 IS NULL OR task_id=?1)
         UNION SELECT n.task_id,n.node_id FROM agent_task_nodes n JOIN descendants d ON n.task_id=d.task_id AND n.parent_id=d.id
+    ), history_read_calls AS MATERIALIZED (
+        SELECT task_id, seq, json_extract(data,'$.callId') AS call_id
+        FROM agent_task_events
+        WHERE NOT ?16
+          AND (?1 IS NULL OR task_id=?1)
+          AND kind='tool/call'
+          AND json_extract(data,'$.name')='read_session_history'
+          AND (?1 IS NULL OR seq<=?17)
+          AND (?1 IS NOT NULL OR rowid<=?18)
     ), history AS (
         SELECT e.task_id,e.seq,e.timestamp,e.kind,e.data,
             CASE WHEN e.kind LIKE 'tool/%' THEN 'tool'
@@ -353,26 +372,31 @@ pub(super) fn search_events(
                  WHEN e.kind IN ('program/require','asset/registered') OR e.kind LIKE 'context/%' THEN ''
                  ELSE e.data END AS search_text,
             -- History reads and their outputs would otherwise match their own query.
+            -- Short-circuit tool/result against materialized history_read_calls so normal
+            -- tool results stay O(1) instead of O(N^2) correlated JSON scans.
             CASE WHEN e.kind='assistant/message' AND json_extract(e.data,'$.message.content') IS NULL
                    AND json_type(e.data,'$.message.tool_calls')='array'
                    AND EXISTS(SELECT 1 FROM json_each(e.data,'$.message.tool_calls') j WHERE json_extract(j.value,'$.function.name')='read_session_history')
                    AND NOT EXISTS(SELECT 1 FROM json_each(e.data,'$.message.tool_calls') j WHERE COALESCE(json_extract(j.value,'$.function.name'),'')!='read_session_history') THEN 1
                  WHEN e.kind='tool/call' THEN json_extract(e.data,'$.name')='read_session_history'
-                 WHEN e.kind='tool/result' THEN COALESCE((SELECT json_extract(c.data,'$.name')='read_session_history' FROM agent_task_events c WHERE c.task_id=e.task_id AND c.kind='tool/call'
-                    AND json_extract(c.data,'$.callId')=json_extract(e.data,'$.message.toolCallId') AND c.seq<e.seq
-                    AND (COALESCE(e.node_id,json_extract(e.data,'$.task_node_id')) IS NULL OR COALESCE(c.node_id,json_extract(c.data,'$.task_node_id')) IS NULL OR COALESCE(e.node_id,json_extract(e.data,'$.task_node_id'))=COALESCE(c.node_id,json_extract(c.data,'$.task_node_id')))
-                    AND (COALESCE(e.node_id,json_extract(e.data,'$.task_node_id')) IS NOT NULL OR
-                        (SELECT COUNT(*) FROM agent_task_events pending WHERE pending.task_id=e.task_id AND pending.kind='tool/call'
-                         AND json_extract(pending.data,'$.callId')=json_extract(e.data,'$.message.toolCallId') AND pending.seq<e.seq
-                         AND pending.seq>COALESCE((SELECT MAX(previous.seq) FROM agent_task_events previous WHERE previous.task_id=e.task_id AND previous.kind='tool/result' AND json_extract(previous.data,'$.message.toolCallId')=json_extract(e.data,'$.message.toolCallId') AND previous.seq<e.seq),0))=1)
-                    ORDER BY c.seq DESC LIMIT 1),0)
+                 WHEN e.kind='tool/result' THEN
+                    CASE WHEN NOT ?16 AND EXISTS(
+                        SELECT 1 FROM history_read_calls hc
+                        WHERE hc.task_id=e.task_id
+                          AND hc.call_id=json_extract(e.data,'$.message.toolCallId')
+                          AND hc.seq<e.seq
+                    ) THEN COALESCE((SELECT json_extract(c.data,'$.name')='read_session_history' FROM agent_task_events c WHERE c.task_id=e.task_id AND c.kind='tool/call'
+                        AND json_extract(c.data,'$.callId')=json_extract(e.data,'$.message.toolCallId') AND c.seq<e.seq
+                        AND (COALESCE(e.node_id,json_extract(e.data,'$.task_node_id')) IS NULL OR COALESCE(c.node_id,json_extract(c.data,'$.task_node_id')) IS NULL OR COALESCE(e.node_id,json_extract(e.data,'$.task_node_id'))=COALESCE(c.node_id,json_extract(c.data,'$.task_node_id')))
+                        AND (COALESCE(e.node_id,json_extract(e.data,'$.task_node_id')) IS NOT NULL OR
+                            (SELECT COUNT(*) FROM agent_task_events pending WHERE pending.task_id=e.task_id AND pending.kind='tool/call'
+                             AND json_extract(pending.data,'$.callId')=json_extract(e.data,'$.message.toolCallId') AND pending.seq<e.seq
+                             AND pending.seq>COALESCE((SELECT MAX(previous.seq) FROM agent_task_events previous WHERE previous.task_id=e.task_id AND previous.kind='tool/result' AND json_extract(previous.data,'$.message.toolCallId')=json_extract(e.data,'$.message.toolCallId') AND previous.seq<e.seq),0))=1)
+                        ORDER BY c.seq DESC LIMIT 1),0)
+                    ELSE 0 END
                  WHEN e.kind='asset/registered' THEN json_extract(e.data,'$.reference.source_tool')='read_session_history'
                  ELSE 0 END AS history_read,
-            COALESCE(e.node_id,json_extract(e.data,'$.nodeId'),json_extract(e.data,'$.flowNodeId'),
-                json_extract(e.data,'$.identity.node_id'),
-                (SELECT json_extract(c.data,'$.flowNodeId') FROM agent_task_events c
-                 WHERE c.task_id=e.task_id AND c.kind='tool/call'
-                   AND json_extract(c.data,'$.callId')=json_extract(e.data,'$.message.toolCallId') ORDER BY c.seq DESC LIMIT 1),'n0') AS node_id
+            {node_expr_in_history}
         FROM agent_task_events e WHERE (?1 IS NULL OR e.task_id=?1)
           AND (e.kind!='debug/context_request' OR ?6 IS NOT NULL OR ?12)
           AND (?14 IS NULL OR e.task_id!=?15 OR e.seq<?14)
@@ -397,15 +421,22 @@ pub(super) fn search_events(
     // was said over what a tool returned, then the newest. Without one,
     // records stay in time order and page by before_seq.
     let order = if terms.is_empty() { "seq DESC" } else { "score DESC,weight DESC,seq DESC" };
+    let resolve_page_node = if node.is_empty() {
+        "COALESCE(p.node_id, CASE WHEN p.kind='tool/result' THEN (SELECT json_extract(c.data,'$.flowNodeId') FROM agent_task_events c WHERE c.task_id=p.task_id AND c.kind='tool/call' AND json_extract(c.data,'$.callId')=json_extract(p.data,'$.message.toolCallId') ORDER BY c.seq DESC LIMIT 1) END, 'n0')"
+    } else {
+        "p.node_id"
+    };
     let select = if project {
         format!(", ranked AS (SELECT *, ROW_NUMBER() OVER(PARTITION BY task_id ORDER BY {order}) AS rank,
-           COUNT(*) OVER(PARTITION BY task_id) AS matched_events FROM filtered)
-         SELECT r.seq,r.timestamp,r.kind,r.data,r.role,r.node_id,r.task_id,t.prompt,t.status,r.matched_events
+           COUNT(*) OVER(PARTITION BY task_id) AS matched_events FROM filtered),
+         page AS (SELECT r.seq,r.timestamp,r.kind,r.data,r.role,r.node_id,r.task_id,t.prompt,t.status,r.matched_events
          FROM ranked r JOIN agent_tasks t ON t.id=r.task_id WHERE r.rank=1
-         ORDER BY r.score DESC,r.timestamp DESC,r.task_id DESC LIMIT ?8 OFFSET ?9")
+         ORDER BY r.score DESC,r.timestamp DESC,r.task_id DESC LIMIT ?8 OFFSET ?9)
+         SELECT p.seq,p.timestamp,p.kind,p.data,p.role,{resolve_page_node},p.task_id,p.prompt,p.status,p.matched_events FROM page p")
     } else {
-        format!(" SELECT seq,timestamp,kind,data,role,node_id,task_id,NULL,NULL,NULL FROM filtered
-          ORDER BY {order} LIMIT ?8 OFFSET ?9")
+        format!(", page AS (SELECT seq,timestamp,kind,data,role,node_id,task_id FROM filtered
+          ORDER BY {order} LIMIT ?8 OFFSET ?9)
+         SELECT p.seq,p.timestamp,p.kind,p.data,p.role,{resolve_page_node},p.task_id,NULL,NULL,NULL FROM page p")
     };
     let number = |value: Option<i64>| value.map(SqlValue::Integer).unwrap_or(SqlValue::Null);
     let bindings = vec![

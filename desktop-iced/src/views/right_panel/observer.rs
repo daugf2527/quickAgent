@@ -145,10 +145,36 @@ pub(super) fn view_observer_body<'a>(
         ))
         .on_press(Message::OpenModelPicker(ModelPickerTarget::Observer));
 
+    let inspect_or_stop_btn: Element<'a, Message> = if obs_running {
+        button(
+            row![
+                leaf_dot(5.5, coral),
+                text("停止巡检")
+                    .size(11.0)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(coral),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .padding([6, 10])
+        .style(flat_button(
+            p.coral_soft,
+            p.bg_tint_hover,
+            coral,
+            capsule_cut_radius(),
+        ))
+        .on_press(Message::ObserverCancelRunning)
+        .into()
+    } else {
+        leaf_primary_btn("立即巡检", p, Message::ObserverInspectNow).into()
+    };
+
     let mut action_row = row![
         model_btn,
         space::horizontal(),
-        leaf_primary_btn("立即巡检", p, Message::ObserverInspectNow),
+        inspect_or_stop_btn,
     ]
     .spacing(6)
     .align_y(Alignment::Center);
@@ -408,27 +434,39 @@ pub(super) fn view_observer_body<'a>(
                 }
                 TranscriptBlock::Tool { meta, status, .. } => {
                     let is_err = status == "error";
+                    let is_running = status == "running";
                     let short_sum = truncate_tab_label(&meta.summary, 28);
-                    stream = stream.push(
-                        container(
-                            row![
-                                tool_icon_badge(meta.icon, app.tone.is_dark(), is_err),
-                                text(meta.title.clone())
-                                    .size(11.0)
+                    let mut tool_row = row![
+                        tool_icon_badge(meta.icon, app.tone.is_dark(), is_err),
+                        text(meta.title.clone())
+                            .size(11.0)
+                            .font(semibold_font())
+                            .shaping(text::Shaping::Advanced)
+                            .color(if is_err { coral } else { ink1 }),
+                        text(short_sum)
+                            .size(10.5)
+                            .font(mono_font())
+                            .color(ink3),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center);
+                    if is_running {
+                        tool_row = tool_row
+                            .push(space::horizontal())
+                            .push(leaf_dot(5.0, rgba(p.ochre)))
+                            .push(
+                                text("执行中…")
+                                    .size(10.0)
                                     .font(semibold_font())
                                     .shaping(text::Shaping::Advanced)
-                                    .color(if is_err { coral } else { ink1 }),
-                                text(short_sum)
-                                    .size(10.5)
-                                    .font(mono_font())
-                                    .color(ink3),
-                            ]
-                            .spacing(6)
-                            .align_y(Alignment::Center),
-                        )
-                        .padding([4, 8])
-                        .width(Length::Fill)
-                        .style(move |_| flat_surface(p.bg_paper, 9.0.into())),
+                                    .color(rgba(p.ochre)),
+                            );
+                    }
+                    stream = stream.push(
+                        container(tool_row)
+                            .padding([4, 8])
+                            .width(Length::Fill)
+                            .style(move |_| flat_surface(p.bg_paper, 9.0.into())),
                     );
                 }
                 TranscriptBlock::Assistant { text: body, .. } if !body.trim().is_empty() => {
@@ -465,19 +503,34 @@ pub(super) fn view_observer_body<'a>(
             .into()
     };
 
-    // 6. Observer Chat Input
+    // 6. Observer Chat Input (switches Send -> Stop while Observer is running)
+    let mut draft_input = text_input("向观察者提问或下达巡检指示…", &app.observer.draft)
+        .on_input(Message::ObserverDraftChanged)
+        .size(12.5)
+        .padding([4, 0])
+        .style(borderless_input(p));
+    if !obs_running {
+        draft_input = draft_input.on_submit(Message::ObserverSendChat);
+    }
+    let composer_action: Element<'a, Message> = if obs_running {
+        button(
+            text("停止")
+                .size(12.0)
+                .font(semibold_font())
+                .shaping(text::Shaping::Advanced)
+                .color(p.brand_ink),
+        )
+        .padding([6, 12])
+        .style(flat_button(coral, coral, p.brand_ink, capsule_cut_radius()))
+        .on_press(Message::ObserverCancelRunning)
+        .into()
+    } else {
+        leaf_primary_btn("发送", p, Message::ObserverSendChat).into()
+    };
     let input_box = container(
-        row![
-            text_input("向观察者提问或下达巡检指示…", &app.observer.draft)
-                .on_input(Message::ObserverDraftChanged)
-                .on_submit(Message::ObserverSendChat)
-                .size(12.5)
-                .padding([4, 0])
-                .style(borderless_input(p)),
-            leaf_primary_btn("发送", p, Message::ObserverSendChat),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
+        row![draft_input, composer_action]
+            .spacing(8)
+            .align_y(Alignment::Center),
     )
     .padding(Padding::from([9, 12]))
     .style(move |_| flat_surface(p.bg_paper, composer_radius()));

@@ -173,6 +173,14 @@ fn load_latest_plan(conn: &Connection, task_id: &str) -> (Value, Vec<String>) {
 }
 
 pub(crate) fn inspect_session(state_root: &Path, args: &Value) -> Result<Value> {
+    let conn = crate::server::agent_service::open_db(state_root)?;
+    inspect_session_with_conn(&conn, args)
+}
+
+pub(crate) fn inspect_session_with_conn(
+    conn: &rusqlite::Connection,
+    args: &Value,
+) -> Result<Value> {
     let task_id = args["task_id"]
         .as_str()
         .map(str::trim)
@@ -182,7 +190,6 @@ pub(crate) fn inspect_session(state_root: &Path, args: &Value) -> Result<Value> 
     let max_commands = args["max_commands"].as_u64().unwrap_or(20).clamp(1, 50) as usize;
     let max_recent = args["max_recent"].as_u64().unwrap_or(20).clamp(1, 60) as usize;
 
-    let conn = crate::server::agent_service::open_db(state_root)?;
     let task_row: Option<(String, String, String, String, i64, i64, Option<String>, Option<String>)> = conn
         .query_row(
             "SELECT t.prompt, t.status, COALESCE(t.model, ''), COALESCE(t.provider_name, ''),

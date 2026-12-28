@@ -464,6 +464,7 @@ impl QuickAgentApp {
                 | Message::ObserverDraftChanged(..)
                 | Message::ObserverInspectNow
                 | Message::ObserverSendChat
+                | Message::ObserverCancelRunning
                 | Message::ObserverToggleAutoInspect
                 | Message::ObserverDismissSuggestion(..)
                 | Message::ObserverAcceptGhost

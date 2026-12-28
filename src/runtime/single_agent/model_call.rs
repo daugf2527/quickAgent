@@ -391,7 +391,7 @@ pub(super) fn build_request_body(
     libs: &Libraries,
 ) -> Value {
     let previews = select_inline_visuals(s, w, w.pending_visual_previews.as_slice());
-    build_request_body_with_visuals(s, w, libs, previews.as_slice())
+    build_request_body_with_visuals(s, w, libs, previews.as_slice(), 0)
 }
 
 fn build_request_body_with_visuals(
@@ -399,6 +399,7 @@ fn build_request_body_with_visuals(
     w: &Window,
     libs: &Libraries,
     inline_visuals: &[super::context_doc::InlineVisualPreview],
+    step: usize,
 ) -> Value {
     let base = w.pinned_system_prompt.as_deref().unwrap_or(V2_SYSTEM_PROMPT);
     let role = session_role(s);
@@ -408,7 +409,25 @@ fn build_request_body_with_visuals(
         .get(&s.state.provider_name)
         .is_some_and(|route| route.responses);
     let ephemeral_tail = match role {
-        SessionRole::Virtual | SessionRole::SlimPlugin(_) | SessionRole::Observer(_) => None,
+        SessionRole::Virtual | SessionRole::SlimPlugin(_) => None,
+        SessionRole::Observer(_) => {
+            use crate::server::builtin_plugins::blueprint::observer::{
+                OBSERVER_MAX_ROUNDS, OBSERVER_WRAP_UP_STEP,
+            };
+            if step >= OBSERVER_MAX_ROUNDS {
+                Some(format!(
+                    "[Observer Step Budget — Final Step ({step}/{OBSERVER_MAX_ROUNDS})]\n\
+                     你已到达本轮只读观察者的最后一步。本步严禁再调用 `run_js`，请立即基于已收集到的事实直接回复最终判断，并在末尾附上 ```observer-suggestion``` JSON。"
+                ))
+            } else if step >= OBSERVER_WRAP_UP_STEP {
+                Some(format!(
+                    "[Observer Step Budget — Wrap Up ({step}/{OBSERVER_MAX_ROUNDS})]\n\
+                     当前巡检步数偏多。请停止重复调用 `blueprint.inspect_session` 或宽泛搜索历史记录，尽快整合现有证据直接回复结论并输出 ```observer-suggestion``` JSON。"
+                ))
+            } else {
+                None
+            }
+        }
         SessionRole::Blueprint | SessionRole::Standard => {
             // On OpenAI Responses routes, deleting and re-inserting a trailing
             // `developer` block every step branches the server KV-cache radix tree
@@ -969,7 +988,7 @@ pub(super) async fn call_model(
 ) -> Result<ModelReply> {
     let pending_visuals = std::mem::take(&mut w.pending_visual_previews);
     let active_visuals = select_inline_visuals(s, w, pending_visuals.as_slice());
-    let body = build_request_body_with_visuals(s, w, libs, active_visuals.as_slice());
+    let body = build_request_body_with_visuals(s, w, libs, active_visuals.as_slice(), step);
     let node = format!("step_{}_{}", s.turn, step);
     match send_model_request(
         s,
@@ -992,7 +1011,7 @@ pub(super) async fn call_model(
                 "provider rejected ephemeral inline visual preview; retrying text-only"
             );
             w.disable_inline_visuals = true;
-            let fallback_body = build_request_body_with_visuals(s, w, libs, &[]);
+            let fallback_body = build_request_body_with_visuals(s, w, libs, &[], step);
             send_model_request(
                 s,
                 w.task_node_id.as_deref(),
@@ -1917,12 +1936,34 @@ mod tests {
             ..Default::default()
         };
         let b1 = build_request_body(&session, &w, &libs);
-        let turn2 = Session { turn: 2, ..session };
+        let turn2 = Session { turn: 2, ..session.clone() };
         let b2 = build_request_body(&turn2, &w, &libs);
         assert_eq!(
             b1["messages"][0]["content"].as_str().unwrap().as_bytes(),
             b2["messages"][0]["content"].as_str().unwrap().as_bytes()
         );
+
+        // Observer step budget: quiet on early steps, wrap-up hint from OBSERVER_WRAP_UP_STEP,
+        // and final-step stop-calling-run_js directive at OBSERVER_MAX_ROUNDS.
+        let early = build_request_body_with_visuals(&session, &w, &libs, &[], 2);
+        let early_str = early.to_string();
+        assert!(!early_str.contains("Observer Step Budget"));
+        let wrap = build_request_body_with_visuals(
+            &session,
+            &w,
+            &libs,
+            &[],
+            crate::server::builtin_plugins::blueprint::observer::OBSERVER_WRAP_UP_STEP,
+        );
+        assert!(wrap.to_string().contains("Observer Step Budget — Wrap Up"));
+        let final_step = build_request_body_with_visuals(
+            &session,
+            &w,
+            &libs,
+            &[],
+            crate::server::builtin_plugins::blueprint::observer::OBSERVER_MAX_ROUNDS,
+        );
+        assert!(final_step.to_string().contains("Observer Step Budget — Final Step"));
 
         runtime.shutdown().unwrap();
         std::fs::remove_dir_all(root).unwrap();
