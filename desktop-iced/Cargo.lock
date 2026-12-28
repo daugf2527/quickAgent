@@ -6140,6 +6140,7 @@ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 [[package]]
 name = "qa-3d-core"
 version = "0.1.0"
+source = "git+https://github.com/quickagent-lab/quick3d.git?tag=v0.1.0#314a44e24651e524ac8167933176bba784baf646"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -6154,6 +6155,7 @@ dependencies = [
 [[package]]
 name = "qa-3d-renderer"
 version = "0.1.0"
+source = "git+https://github.com/quickagent-lab/quick3d.git?tag=v0.1.0#314a44e24651e524ac8167933176bba784baf646"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -7330,11 +7332,13 @@ dependencies = [
 name = "rust-pdf"
 version = "0.1.0"
 dependencies = [
+ "ab_glyph",
  "anyhow",
  "axum",
  "base64 0.22.1",
  "cap-fs-ext",
  "cap-std",
+ "fontdb",
  "futures-util",
  "getrandom 0.4.3",
  "image",

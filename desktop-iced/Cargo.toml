@@ -27,8 +27,8 @@ members = [
 resolver = "3"
 
 [dependencies]
-qa-3d-core = { path = "../crates/qa-3d-core" }
-qa-3d-renderer = { path = "../crates/qa-3d-renderer" }
+qa-3d-core = { git = "https://github.com/quickagent-lab/quick3d.git", tag = "v0.1.0" }
+qa-3d-renderer = { git = "https://github.com/quickagent-lab/quick3d.git", tag = "v0.1.0" }
 qa-iced-core = { path = "crates/qa-iced-core" }
 qa-iced-kernel = { path = "crates/qa-iced-kernel" }
 qa-iced-state = { path = "crates/qa-iced-state" }

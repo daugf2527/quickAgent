@@ -221,8 +221,6 @@ quickAgent/
 ├── src/                    # Core Agent Backend (~152k LOC): runtime, context, tools (69), model, media, server
 ├── crates/
 │   ├── qa-agent-vm/        # Resumable, snapshottable Rust JS-VM (~30k LOC, SWC frontend)
-│   ├── qa-3d-core/         # Pure-Rust 3D modeling, nodes, rig, physics, animation (~22.6k LOC)
-│   ├── qa-3d-renderer/     # Real-time PBR + WGSL GPU Path Tracer, Denoiser, SSAO (~5k LOC)
 │   ├── qa-plugin-design/   # Native Design & Drawing Studio (~12.7k LOC)
 │   ├── qa-code-index/      # Rust / TypeScript / Go / Python symbol & call-flow index (~11.2k LOC)
 │   ├── qa-plugin-nes/      # Pure-Rust 60fps Tri-Core Retro Console (FC/GBA/FBNeo · ~9.5k LOC)
@@ -232,6 +230,8 @@ quickAgent/
 ├── bundled_plugins/        # Word, Excel, PowerPoint, PDF, Markdown, DB studio bundles
 └── quickagent-bridge/      # Shared native bridge between desktop-iced and core runtime
 ```
+
+> **Standalone 3D Engine (`qa-3d-core` + `qa-3d-renderer`)**: QuickAgent's pure-Rust 3D modeling & WGSL GPU path-tracing engine (~28k LOC) is maintained as an independent Apache-2.0 repository and standalone MCP/CLI/JS-VM plugin at [**quickagent-lab/quick3d**](https://github.com/quickagent-lab/quick3d) and consumed directly by QuickAgent via Cargo git tags.
 
 ---
 

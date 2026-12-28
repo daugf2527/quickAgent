@@ -8,8 +8,6 @@ repository = "https://github.com/quickagent-lab/quickagent"
 [workspace]
 members = [
     "quickagent-bridge",
-    "crates/qa-3d-core",
-    "crates/qa-3d-renderer",
     "crates/qa-agent-vm",
     "crates/qa-code-index",
     "crates/qa-hermitcrab",
@@ -91,7 +89,7 @@ image = { version = "0.25.9", default-features = false, features = ["png", "jpeg
 jsonschema = { version = "0.60.2", default-features = false }
 htmd = "0.5.6"
 tempfile = "3"
-qa-3d-core = { path = "crates/qa-3d-core" }
+qa-3d-core = { git = "https://github.com/quickagent-lab/quick3d.git", tag = "v0.1.0" }
 qa-agent-vm = { path = "crates/qa-agent-vm" }
 qa-code-index = { path = "crates/qa-code-index" }
 qa-hermitcrab = { path = "crates/qa-hermitcrab", optional = true }

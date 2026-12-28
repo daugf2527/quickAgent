@@ -221,8 +221,6 @@ quickAgent/
 ├── src/                    # Agent 核心后端（~15.2 万行）：runtime / context / tools(69) / model / media / server
 ├── crates/
 │   ├── qa-agent-vm/        # 可挂起、可快照 Rust JS 虚拟机（~3.0 万行，SWC 解析前端）
-│   ├── qa-3d-core/         # 纯 Rust 3D 建模、节点图、骨骼、物理、动画内核（~2.26 万行）
-│   ├── qa-3d-renderer/     # 实时 PBR + WGSL GPU 路径追踪、去噪器、SSAO（~0.5 万行）
 │   ├── qa-plugin-design/   # 原生绘图与设计 Studio（~1.27 万行）
 │   ├── qa-code-index/      # Rust / TS / Go / Python 四语言符号与调用流索引（~1.12 万行）
 │   ├── qa-plugin-nes/      # 纯 Rust 60fps 三核复古游戏机 Studio（FC/GBA/FBNeo · ~0.95 万行）
@@ -232,6 +230,8 @@ quickAgent/
 ├── bundled_plugins/        # Word / Excel / PPT / PDF / Markdown / DB 工作台插件包
 └── quickagent-bridge/      # 原生桌面端与核心运行时桥接层
 ```
+
+> **独立开源 3D 引擎（`qa-3d-core` + `qa-3d-renderer`）**：QuickAgent 的纯 Rust 3D 建模与 WGSL GPU 光追引擎（约 2.8 万行）已抽离为独立 Apache-2.0 仓库与跨平台 MCP/CLI/JS-VM 插件 [**quickagent-lab/quick3d**](https://github.com/quickagent-lab/quick3d)，主仓通过 Cargo Git tag 直接引用，确保唯一代码源。
 
 ---
 
