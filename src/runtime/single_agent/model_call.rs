@@ -904,13 +904,15 @@ fn build_request_body_for_doc_with_plan_and_visuals(
         "parallel_tool_calls": false,
         "stream": true,
     });
-    let estimated_input = crate::context::context_window::estimate(&body);
-    body["max_tokens"] = json!(crate::model::model_settings::output_tokens(
-        s.state,
-        s.model,
-        s.input_budget,
-        estimated_input
-    ));
+    let is_gemini = s
+        .state
+        .provider_routes
+        .get(&s.state.provider_name)
+        .is_some_and(|route| route.gemini);
+    let thinking_active = thinking_mode_active(s.state.reasoning_effort.as_deref());
+    if !is_responses && !is_messages && !is_gemini {
+        apply_chat_output_budget_after_strip(s, &mut body, thinking_active);
+    }
     if let Some(effort) = &s.state.reasoning_effort {
         let mapped = match effort.as_str() {
             "minimal" => "low",
@@ -920,23 +922,26 @@ fn build_request_body_for_doc_with_plan_and_visuals(
         body["reasoning_effort"] = json!(mapped);
     }
 
-    let is_gemini = s
-        .state
-        .provider_routes
-        .get(&s.state.provider_name)
-        .is_some_and(|route| route.gemini);
     if !is_messages && !is_gemini {
         body["prompt_cache_key"] = json!(crate::model::model_transport::affinity(s.task, &s.scope));
     }
-    let thinking_active = thinking_mode_active(s.state.reasoning_effort.as_deref());
     if is_responses {
         body = crate::model::model_stream::responses_request(&body);
     } else if is_messages || is_gemini {
         body = crate::model::anthropic_messages::wire_body(s.state, s.model, &body);
-    } else {
-        strip_non_completions_reasoning_fields(&mut body, thinking_active);
     }
     body
+}
+
+fn apply_chat_output_budget_after_strip(s: &Session<'_>, body: &mut Value, thinking_active: bool) {
+    strip_non_completions_reasoning_fields(body, thinking_active);
+    let estimated_input = crate::context::context_window::estimate(body);
+    body["max_tokens"] = json!(crate::model::model_settings::output_tokens(
+        s.state,
+        s.model,
+        s.input_budget,
+        estimated_input
+    ));
 }
 
 fn thinking_mode_active(reasoning_effort: Option<&str>) -> bool {
@@ -1100,13 +1105,15 @@ fn build_pure_json_virtual_request_body(
         "messages": messages,
         "stream": true,
     });
-    let estimated_input = crate::context::context_window::estimate(&body);
-    body["max_tokens"] = json!(crate::model::model_settings::output_tokens(
-        s.state,
-        s.model,
-        s.input_budget,
-        estimated_input
-    ));
+    let is_gemini = s
+        .state
+        .provider_routes
+        .get(&s.state.provider_name)
+        .is_some_and(|route| route.gemini);
+    let thinking_active = thinking_mode_active(s.state.reasoning_effort.as_deref());
+    if !is_responses && !is_messages && !is_gemini {
+        apply_chat_output_budget_after_strip(s, &mut body, thinking_active);
+    }
     if let Some(effort) = &s.state.reasoning_effort {
         let mapped = match effort.as_str() {
             "minimal" => "low",
@@ -1115,21 +1122,14 @@ fn build_pure_json_virtual_request_body(
         };
         body["reasoning_effort"] = json!(mapped);
     }
-    let is_gemini = s
-        .state
-        .provider_routes
-        .get(&s.state.provider_name)
-        .is_some_and(|route| route.gemini);
+
     if !is_messages && !is_gemini {
         body["prompt_cache_key"] = json!(crate::model::model_transport::affinity(s.task, &s.scope));
     }
-    let thinking_active = thinking_mode_active(s.state.reasoning_effort.as_deref());
     if is_responses {
         body = crate::model::model_stream::responses_request(&body);
     } else if is_messages || is_gemini {
         body = crate::model::anthropic_messages::wire_body(s.state, s.model, &body);
-    } else {
-        strip_non_completions_reasoning_fields(&mut body, thinking_active);
     }
     body
 }
@@ -2103,6 +2103,47 @@ mod tests {
         assert_eq!(body["messages"][6]["reasoning_content"], json!("keep-me"));
         assert!(body["messages"][6].get("_reasoning_items").is_none());
         assert!(body["messages"][6].get("_thinking_blocks").is_none());
+    }
+
+    #[test]
+    fn max_tokens_computed_after_stripping_historical_reasoning() {
+        let root = std::env::temp_dir().join(format!("max-tokens-order-{}", agent_service::uuid_like()));
+        std::fs::create_dir_all(&root).unwrap();
+        let state = agent_service::tests::test_state(&root, "127.0.0.1:1".parse().unwrap());
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let s = Session {
+            state: &state,
+            task: "max-tokens-test",
+            model: "deepseek-flash",
+            turn: 1,
+            cancel: &cancel,
+            scope: "main".into(),
+            parent: None,
+            agent_id: None,
+            task_node_id: None,
+            plugin: None,
+            ban_execution: false,
+            input_budget: 131_072,
+        };
+        let big_reasoning = "历史思考内容".repeat(30_000);
+        let mut body = json!({
+            "messages": [
+                {"role": "user", "content": "turn 1"},
+                {"role": "assistant", "content": "ok", "reasoning_content": big_reasoning},
+                {"role": "user", "content": "turn 2"}
+            ]
+        });
+        let pre_strip_estimate = crate::context::context_window::estimate(&body);
+        let pre_strip_max = crate::model::model_settings::output_tokens(
+            s.state, s.model, s.input_budget, pre_strip_estimate,
+        );
+        assert!(pre_strip_max <= 128, "pre-strip estimate should exhaust output budget, got {pre_strip_max}");
+
+        apply_chat_output_budget_after_strip(&s, &mut body, false);
+        assert!(body["messages"][1].get("reasoning_content").is_none());
+        let after_max = body["max_tokens"].as_u64().unwrap();
+        assert!(after_max > 20_000, "max_tokens must be computed after stripping, got {after_max}");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
