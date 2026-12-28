@@ -231,7 +231,9 @@ quickAgent/
 └── quickagent-bridge/      # 原生桌面端与核心运行时桥接层
 ```
 
-> **独立开源 3D 引擎（`qa-3d-core` + `qa-3d-renderer`）**：QuickAgent 的纯 Rust 3D 建模与 WGSL GPU 光追引擎（约 2.8 万行）已抽离为独立 Apache-2.0 仓库与跨平台 MCP/CLI/JS-VM 插件 [**quickagent-lab/quick3d**](https://github.com/quickagent-lab/quick3d)，主仓通过 Cargo Git tag 直接引用，确保唯一代码源。
+> **独立开源垂类引擎（唯一代码源，主仓直接按 Cargo Git tag 引用）**：
+> - **3D 建模与 WGSL GPU 光追引擎**（`qa-3d-core` + `qa-3d-renderer`）：独立 Apache-2.0 仓库与 MCP/CLI/JS-VM 插件 [**quickagent-lab/quick3d**](https://github.com/quickagent-lab/quick3d)。
+> - **零依赖办公文档引擎**（`rust-docx` / `excel-editor-engine` / `rust-pptx` / `rust-pdf`）：独立 Apache-2.0 仓库与 MCP/CLI/JS-VM 插件 [**quickagent-lab/quickoffice**](https://github.com/quickagent-lab/quickoffice)。
 
 ---
 

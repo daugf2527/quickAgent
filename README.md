@@ -231,7 +231,9 @@ quickAgent/
 └── quickagent-bridge/      # Shared native bridge between desktop-iced and core runtime
 ```
 
-> **Standalone 3D Engine (`qa-3d-core` + `qa-3d-renderer`)**: QuickAgent's pure-Rust 3D modeling & WGSL GPU path-tracing engine (~28k LOC) is maintained as an independent Apache-2.0 repository and standalone MCP/CLI/JS-VM plugin at [**quickagent-lab/quick3d**](https://github.com/quickagent-lab/quick3d) and consumed directly by QuickAgent via Cargo git tags.
+> **Standalone Modular Engines**:
+> - **3D Engine (`qa-3d-core` + `qa-3d-renderer`)**: maintained as an independent Apache-2.0 repository & MCP/CLI/JS-VM plugin at [**quickagent-lab/quick3d**](https://github.com/quickagent-lab/quick3d).
+> - **Office Suite (`rust-docx`, `excel-editor-engine`, `rust-pptx`, `rust-pdf`)**: maintained as an independent Apache-2.0 repository & MCP/CLI/JS-VM plugin at [**quickagent-lab/quickoffice**](https://github.com/quickagent-lab/quickoffice).
 
 ---
 

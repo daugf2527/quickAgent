@@ -1,5 +1,5 @@
 [package]
-name = "rust-docx"
+name = "quickagent-word-server-bin"
 version = "0.1.0"
 edition = "2024"
 
@@ -9,15 +9,5 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1"
-axum = "0.8"
-base64 = "0.22"
-crc32fast = "1"
-flate2 = "1"
-fontdb = "0.23"
-quick-xml = "0.42"
-regex = "1"
-roxmltree = "0.20"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-tempfile = "3"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net"] }
+rust-docx = { git = "https://github.com/quickagent-lab/quickoffice.git", tag = "v0.1.0" }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

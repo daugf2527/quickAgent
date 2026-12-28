@@ -2221,6 +2221,7 @@ dependencies = [
 [[package]]
 name = "excel-editor-engine"
 version = "0.1.0"
+source = "git+https://github.com/quickagent-lab/quickoffice.git?tag=v0.1.0#a8755bbc4bb4cbc35fb2d69e178ebc90acfa3154"
 dependencies = [
  "anyhow",
  "axum",
@@ -7312,6 +7313,7 @@ dependencies = [
 [[package]]
 name = "rust-docx"
 version = "0.1.0"
+source = "git+https://github.com/quickagent-lab/quickoffice.git?tag=v0.1.0#a8755bbc4bb4cbc35fb2d69e178ebc90acfa3154"
 dependencies = [
  "anyhow",
  "axum",
@@ -7331,6 +7333,7 @@ dependencies = [
 [[package]]
 name = "rust-pdf"
 version = "0.1.0"
+source = "git+https://github.com/quickagent-lab/quickoffice.git?tag=v0.1.0#a8755bbc4bb4cbc35fb2d69e178ebc90acfa3154"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -7353,6 +7356,7 @@ dependencies = [
 [[package]]
 name = "rust-pptx"
 version = "0.1.0"
+source = "git+https://github.com/quickagent-lab/quickoffice.git?tag=v0.1.0#a8755bbc4bb4cbc35fb2d69e178ebc90acfa3154"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
