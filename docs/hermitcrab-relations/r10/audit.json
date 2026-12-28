@@ -1,0 +1,30 @@
+{
+  "source": "c3b782ffd243e8c025955fdfb2e93c70e00a8fb9f120a0f49b190b75365aadf9",
+  "report": "3ea940af65ca1e88d87b1a14cc6c97d9c00702e7d678794c7544d15b80191c00",
+  "counts": {
+    "actions": 52440,
+    "cases": 1536,
+    "rows": 4608,
+    "arms": 28028,
+    "paused": 4004
+  },
+  "control": {
+    "novel10/hidden": {
+      "solved": 1084,
+      "cost": 1519
+    },
+    "novel10/plain": {
+      "solved": 876,
+      "cost": 1042
+    },
+    "deeper10/plain": {
+      "solved": 876,
+      "cost": 1531
+    },
+    "deeper10/hidden": {
+      "solved": 756,
+      "cost": 4879
+    }
+  },
+  "weights": 6
+}
