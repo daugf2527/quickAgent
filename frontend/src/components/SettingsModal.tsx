@@ -221,18 +221,22 @@ export function SettingsModal({
   const [memDiag, setMemDiag] = useState<MemoryDiagnosticsSnapshot | null>(null)
   const [memDiagLoading, setMemDiagLoading] = useState(false)
   const [memDiagError, setMemDiagError] = useState<string | null>(null)
+  const memDiagSeq = useRef(0)
   const opening = useRef(0)
 
   const refreshMemoryDiagnostics = useCallback(async (reclaim = false) => {
+    const seq = ++memDiagSeq.current
     setMemDiagLoading(true)
     setMemDiagError(null)
     try {
       const snap = reclaim ? await api.reclaimMemory() : await api.memoryDiagnostics()
+      if (seq !== memDiagSeq.current) return
       setMemDiag(snap)
     } catch (err) {
+      if (seq !== memDiagSeq.current) return
       setMemDiagError(err instanceof Error ? err.message : String(err))
     } finally {
-      setMemDiagLoading(false)
+      if (seq === memDiagSeq.current) setMemDiagLoading(false)
     }
   }, [])
 
@@ -240,7 +244,7 @@ export function SettingsModal({
     if (!open || activeTab !== 'diagnostics') return
     void refreshMemoryDiagnostics(false)
     const timer = window.setInterval(() => { void refreshMemoryDiagnostics(false) }, 10_000)
-    return () => window.clearInterval(timer)
+    return () => { memDiagSeq.current += 1; window.clearInterval(timer) }
   }, [open, activeTab, refreshMemoryDiagnostics])
   const windowsShell = shellStatus?.platform.os === 'windows'
 
@@ -500,6 +504,7 @@ export function SettingsModal({
         id: provider.id,
         url: provider.url,
         ...(provider.api_key ? { api_key: provider.api_key } : {}),
+        ...(provider.api_type ? { api_type: provider.api_type } : {}),
       })
       const models = res.models ?? []
       setDiscoveredModels(prev => ({ ...prev, [provider._draftId]: models }))

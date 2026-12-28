@@ -365,14 +365,7 @@ pub(super) async fn probe_agent_image_input(
         Ok::<_, anyhow::Error>(json!({"probe":report,"settings":view}))
     }
     .await;
-    match result {
-        Ok(value) => Json(value).into_response(),
-        Err(error) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error":format!("{error:#}")})),
-        )
-            .into_response(),
-    }
+    shell_response(result)
 }
 
 pub(crate) async fn probe_default_image_input(path: &Path) -> anyhow::Result<Value> {

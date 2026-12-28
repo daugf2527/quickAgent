@@ -775,6 +775,7 @@ fn summarize_tool_result_object(seq: i64, full_bytes: usize, object: &mut serde_
         let mut summary = serde_json::Map::new();
         for key in [
             "name", "status", "is_error", "child_task_id", "node_id", "asset_id",
+            "ok", "success", "path", "file_path", "image_id", "images", "artifacts", "review", "approval", "duration_ms",
             "error", "message", "diff", "summary", "added", "deleted", "exit_code", "session_id",
         ] {
             if let Some(value) = result.get(key) {

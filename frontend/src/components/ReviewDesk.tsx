@@ -448,7 +448,7 @@ function ReviewTools({d,file,files,open,setOpen}:ReviewPanelProps & {d:Desk}){
     let attached:Document|null=null
     const attach=()=>{
       const frame=root.querySelector<HTMLIFrameElement>('[role="tabpanel"]:not([hidden]) iframe')
-      if(!frame||!file.name.toLowerCase().endsWith('.docx')||frame.title!==file.name)return
+      if(!frame||!/\.docx?$/i.test(file.name)||frame.title!==file.name)return
       const next=frame.contentDocument
       if(!next||next===attached)return
       detach()

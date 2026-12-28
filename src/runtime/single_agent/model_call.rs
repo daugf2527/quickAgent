@@ -1009,18 +1009,25 @@ fn strip_non_completions_reasoning_fields(body: &mut Value, preserve_current_tur
 }
 
 fn is_multimodal_rejection(err: &anyhow::Error) -> bool {
+    let is_client_err = err
+        .downcast_ref::<crate::media::visual_probe::HttpModelFailure>()
+        .is_some_and(|failure| matches!(failure.status, 400 | 422));
+    if !is_client_err {
+        return false;
+    }
     let lower = format!("{err:#}").to_ascii_lowercase();
-    let is_client_err = lower.contains("400")
-        || lower.contains("422")
-        || lower.contains("invalid_request")
-        || lower.contains("unsupported");
     let mentions_media = lower.contains("image")
         || lower.contains("vision")
         || lower.contains("multimodal")
         || lower.contains("input_image")
         || lower.contains("image_url")
         || lower.contains("content block");
-    is_client_err && mentions_media
+    let mentions_unsupported = lower.contains("invalid_request")
+        || lower.contains("unsupported")
+        || lower.contains("not support")
+        || lower.contains("does not accept")
+        || lower.contains("cannot");
+    mentions_media && mentions_unsupported
 }
 
 pub(super) async fn call_model(

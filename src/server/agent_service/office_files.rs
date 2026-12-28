@@ -29,7 +29,7 @@ const ALLOWED_OFFICE_EXTS: &[&str] = &[
     "md", "markdown", "docx", "doc", "xlsx", "xls", "csv", "pptx", "ppt", "pdf", "svg",
     "qdesign", "db", "sqlite", "sqlite3", "dcm", "nes",
 ];
-const MAX_UPLOAD_OFFICE_BYTES: usize = 100 * 1024 * 1024;
+const MAX_UPLOAD_OFFICE_BYTES: usize = 512 * 1024 * 1024;
 const SKIP_SCAN_DIRS: &[&str] = &[
     ".git",
     "node_modules",
@@ -325,7 +325,7 @@ pub(crate) fn legacy_target_extension(path: &Path) -> Option<&'static str> {
     }
 }
 
-fn ooxml_mime_for_ext(ext: &str) -> &'static str {
+pub(crate) fn ooxml_mime_for_ext(ext: &str) -> &'static str {
     match ext {
         "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -379,7 +379,7 @@ fn sha256_file_hex(path: &Path) -> Result<(String, u64), (StatusCode, String)> {
     if len > MAX_UPLOAD_OFFICE_BYTES as u64 {
         return Err((
             StatusCode::PAYLOAD_TOO_LARGE,
-            format!("文件大小超出 100 MiB 限制（当前 {} MiB）", len / (1024 * 1024)),
+            format!("文件大小超出 512 MiB 限制（当前 {} MiB）", len / (1024 * 1024)),
         ));
     }
     let mut hasher = Sha256::new();
@@ -517,7 +517,7 @@ pub(crate) fn convert_legacy_office_file(
     Ok((cache_path, target_ext))
 }
 
-fn query_wants_convert(flag: Option<&str>) -> bool {
+pub(crate) fn query_wants_convert(flag: Option<&str>) -> bool {
     matches!(
         flag.map(str::trim),
         Some("1" | "true" | "TRUE" | "yes" | "YES")
@@ -582,7 +582,7 @@ pub async fn office_convert_upload(
     if body.len() > MAX_UPLOAD_OFFICE_BYTES {
         return (
             StatusCode::PAYLOAD_TOO_LARGE,
-            Json(json!({"error": "文件超过 100 MiB 限制"})),
+            Json(json!({"error": "文件超过 512 MiB 限制"})),
         )
             .into_response();
     }

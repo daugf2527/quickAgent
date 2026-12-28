@@ -1154,7 +1154,20 @@ pub(crate) async fn handle_spawn_agents(
     for h in handles {
         match h.await {
             Ok(v) => results.push(v),
-            Err(e) => results.push(json!({"status": "failed", "error": e.to_string(), "report": ""})),
+            Err(e) => results.push(json!({
+                "agent_id": "",
+                "role_id": "",
+                "name": "",
+                "upstream": "",
+                "model": "",
+                "permission_mode": "read_only",
+                "status": "failed",
+                "elapsed_s": 0.0,
+                "tool_count": 0,
+                "matched_specialized": [],
+                "error": e.to_string(),
+                "report": ""
+            })),
         }
     }
 

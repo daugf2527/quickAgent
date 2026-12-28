@@ -672,7 +672,7 @@ pub(crate) fn handle_inspect_visual(
 pub(crate) fn definition() -> Value {
     json!({
         "name": "design__inspect_visual",
-        "description": "一站式原生视觉质检与坐标探测工具（彻底替代手写 python/PIL/numpy 脚本）：直接内存渲染 .qdesign 与可选 checkpoint/PNG `before` 及等比对齐参考图 `reference`，一次调用完成：(1) 生成多组局部裁切放大并排对比图 `panels` 并自动注册 `artifact_ids` 供 `vision.analyze_images` 直接查看；(2) 计算像素差分 `diff` 包围盒与多个命名保护区 `guard_boxes` 防越界断言；(3) 多行/多列灰度剖面 `profiles`（0..255）；(4) 带画布坐标刻度的 ASCII 灰度地图 `ascii_map`。",
+        "description": "一站式原生视觉质检与坐标探测工具（彻底替代手写 python/PIL/numpy 脚本）：直接内存渲染 .qdesign 与可选 checkpoint/PNG `before` 及等比对齐参考图 `reference`，一次调用完成：(1) 生成多组局部裁切放大并排对比图 `panels` 并自动注册 `artifact_ids` 供 `vision.view_image` 直接查看；(2) 计算像素差分 `diff` 包围盒与多个命名保护区 `guard_boxes` 防越界断言；(3) 多行/多列灰度剖面 `profiles`（0..255）；(4) 带画布坐标刻度的 ASCII 灰度地图 `ascii_map`。",
         "inputSchema": {
             "type": "object",
             "properties": {

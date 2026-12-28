@@ -409,7 +409,10 @@ pub async fn upload_binary(
         Err(error) => {
             let msg = format!("{error:#}");
             tracing::warn!(plugin, method="upload", task_id, error=%msg, "plugin binary upload failed");
-            let status = if msg.contains("100 MiB") || msg.contains("512 MiB") {
+            let status = if error
+                .chain()
+                .any(|cause| cause.is::<crate::media::attachments::AttachmentTooLarge>())
+            {
                 StatusCode::PAYLOAD_TOO_LARGE
             } else {
                 StatusCode::BAD_REQUEST

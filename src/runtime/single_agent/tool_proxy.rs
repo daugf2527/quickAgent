@@ -1369,7 +1369,7 @@ mod tests {
             "query": "Q",
             "doc_ids": ["D"],
             "as_of_date": "2026-01-01",
-            "standard_categories": ["现行规范"]
+            "standard_categories": ["national"]
         });
         let (_, next) = super::alternate_read("查询知识图谱", &args, &fail).unwrap();
         assert_eq!(next["selected_libraries"], json!(["L"]));

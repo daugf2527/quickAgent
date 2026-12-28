@@ -331,38 +331,64 @@ pub(super) async fn business_tool_inner(
         None
     };
     let mut tool_workspace = tool_workspace;
-    if s.plugin.is_none() && !s.task.is_empty() && name != "view_image" {
+    let edit = if s.plugin.is_none() && !s.task.is_empty() && name != "view_image" {
         let target = if name == "copy_path" { "to" } else { "path" };
+        let base_root = tool_workspace.root().to_path_buf();
+        let mut next_tool_root: Option<std::path::PathBuf> = None;
+        let mut copy_source_base: Option<std::path::PathBuf> = None;
+        let mut non_target_resolved: Vec<(&str, std::path::PathBuf, std::path::PathBuf)> = Vec::new();
         for field in ["path", "from", "to", "workspace_root", "workdir", "file_path"] {
             let Some(raw) = args[field].as_str() else { continue };
             let (selected, rewritten) = crate::context::session_browser::resolve_session_file_target(
                 s.state.workspace.root(),
                 s.task,
-                tool_workspace.root(),
+                &base_root,
                 raw,
             )?;
             if field == target {
                 if let Some(rel) = &rewritten {
                     args[field] = json!(rel);
                 }
-                if selected != tool_workspace.root() {
-                    if name == "copy_path"
-                        && let Some(from) = args["from"].as_str()
-                    {
-                        let from_path = std::path::Path::new(from);
-                        if !from_path.is_absolute() {
-                            args["from"] = json!(tool_workspace.root().join(from_path));
-                        }
-                    }
-                    tool_workspace = std::sync::Arc::new(crate::tools::Workspace::new(selected)?);
+                if selected != base_root {
+                    next_tool_root = Some(selected);
                 }
-            } else if selected != tool_workspace.root() && selected == s.state.workspace.root() {
+            } else {
                 let rel = rewritten.unwrap_or_else(|| raw.to_owned());
-                args[field] = json!(selected.join(rel));
+                if field == "from" && name == "copy_path" && selected != base_root {
+                    copy_source_base = Some(selected.clone());
+                }
+                let abs = if std::path::Path::new(&rel).is_absolute() {
+                    std::path::PathBuf::from(&rel)
+                } else {
+                    selected.join(&rel)
+                };
+                non_target_resolved.push((field, selected, abs));
             }
         }
-    }
-    let edit = edit_targets::resolve_edits(tool_workspace.root(), name, &mut args)?;
+        let final_root = next_tool_root.as_deref().unwrap_or(&base_root);
+        for (field, selected, abs) in non_target_resolved {
+            if selected == final_root {
+                if selected != base_root
+                    && let Ok(rel) = abs.strip_prefix(final_root)
+                {
+                    args[field] = json!(crate::tools::file_edit::display_path(rel));
+                }
+            } else {
+                args[field] = json!(crate::tools::file_edit::display_path(&abs));
+            }
+        }
+        if let Some(next) = next_tool_root {
+            tool_workspace = std::sync::Arc::new(crate::tools::Workspace::new(next)?);
+        }
+        edit_targets::resolve_edits_with_source_base(
+            tool_workspace.root(),
+            copy_source_base.as_deref(),
+            name,
+            &mut args,
+        )?
+    } else {
+        edit_targets::resolve_edits(tool_workspace.root(), name, &mut args)?
+    };
     let external_edit = edit.as_ref().filter(|edit| !edit.outside.is_empty());
     if let Some(edit) = &edit
         && (s.plugin.is_some() || plugin_owner.is_some())
@@ -393,9 +419,7 @@ pub(super) async fn business_tool_inner(
     }
     if matches!(name, "db__query" | "db__inspect_schema" | "db__explain") {
         let host_state_db = resolve_existing_prefix(
-            s.state
-                .workspace
-                .root()
+            crate::context::database::resolve_state_root(s.state.workspace.root())
                 .join(".codex-workspace-mcp")
                 .join("codex_state.db"),
         );
@@ -987,8 +1011,12 @@ pub(super) async fn business_tool_inner(
                     }
                 }
                 Err(error)
-                    if format!("{error:#}").contains("write_conflict:")
-                        || prepared.conflict()? =>
+                    if error.chain().any(|cause| {
+                        matches!(
+                            cause.downcast_ref::<crate::tools::ToolError>(),
+                            Some(crate::tools::ToolError::WriteConflict(_))
+                        )
+                    }) || prepared.conflict()? =>
                 {
                     prepared.preserve(s.state.workspace.root(), s.task)
                 }

@@ -2207,6 +2207,7 @@
 
       // Host postMessage integration (OfficeFrame / FilePreviewPane protocol)
       window.addEventListener('message', (ev) => {
+        if (ev.origin !== window.location.origin || ev.source !== window.parent) return;
         if (!ev.data || typeof ev.data !== 'object') return;
         if (ev.data.type === 'quickagent:theme' && (ev.data.theme === 'dark' || ev.data.theme === 'light')) {
           document.documentElement.setAttribute('data-theme', ev.data.theme);

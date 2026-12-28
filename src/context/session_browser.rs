@@ -498,59 +498,85 @@ pub(crate) fn task_workspace_from(conn: &Connection, root: &FsPath, task: &str) 
         let trimmed = path.as_deref().filter(|p| !p.trim().is_empty());
         if kind == "chat" {
             let dir = private_files(root, task)?;
-            if path.as_deref().map(FsPath::new) != Some(dir.as_path()) {
-                let tx = rusqlite::Transaction::new_unchecked(&conn, rusqlite::TransactionBehavior::Immediate)?;
-                let has_table = |name: &str| {
-                    tx.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
-                        [name],
-                        |r| r.get::<_, bool>(0),
-                    )
-                };
-                if has_table("agent_file_changes")? {
-                    let mut stmt = tx.prepare(
-                        "SELECT path, after_bytes FROM agent_file_changes c WHERE task_id=?1
-                         AND reverted=0 AND after_exists=1 AND after_bytes IS NOT NULL
-                         AND turn=(SELECT max(turn) FROM agent_file_changes WHERE task_id=c.task_id AND path=c.path AND reverted=0)",
-                    )?;
-                    let mut rows = stmt.query([task])?;
-                    while let Some(row) = rows.next()? {
-                        let name: String = row.get(0)?;
-                        let rel = FsPath::new(&name);
-                        if !rel.components().all(|p| matches!(p, std::path::Component::Normal(_))) {
-                            continue;
-                        }
-                        let target = dir.join(rel);
-                        let parent = target.parent().context("missing parent")?;
-                        std::fs::create_dir_all(parent)?;
-                        ensure!(parent.canonicalize()?.starts_with(&dir), "invalid session subdirectory");
-                        if !target.try_exists()? {
-                            let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-                            std::io::Write::write_all(&mut tmp, &row.get::<_, Vec<u8>>(1)?)?;
-                            tmp.persist_noclobber(target)?;
-                        }
-                    }
-                }
-                if has_table("agent_attachments")? {
-                    let mut stmt = tx.prepare(
-                        "SELECT attachment_id,reference FROM agent_attachments WHERE task_id=?1 AND turn IS NOT NULL ORDER BY turn,rowid",
-                    )?;
-                    let mut rows = stmt.query([task])?;
-                    while let Some(row) = rows.next()? {
-                        let reference: Value = serde_json::from_str(&row.get::<_, String>(1)?)?;
-                        if let Some(name) = reference["name"].as_str() {
-                            let id: String = row.get(0)?;
-                            if crate::media::attachments::mirror_upload(root, task, &id, name).is_err() {
-                                tracing::warn!(task, "could not restore a legacy attachment");
+            let same_dir = path
+                .as_deref()
+                .map(FsPath::new)
+                .is_some_and(|p| p == dir.as_path() || p.canonicalize().ok().as_deref() == Some(dir.as_path()));
+            if !same_dir {
+                // Use a SAVEPOINT so callers that already hold an active SQLite
+                // transaction (e.g. `workspace_changes::turn_workspace`) do not fail
+                // with "cannot start a transaction within a transaction".
+                conn.execute_batch("SAVEPOINT migrate_legacy_chat")?;
+                let migration = (|| -> Result<()> {
+                    let has_table = |name: &str| {
+                        conn.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+                            [name],
+                            |r| r.get::<_, bool>(0),
+                        )
+                    };
+                    if has_table("agent_file_changes")? {
+                        let mut stmt = conn.prepare(
+                            "SELECT path, after_bytes FROM agent_file_changes c WHERE task_id=?1
+                             AND reverted=0 AND after_exists=1 AND after_bytes IS NOT NULL
+                             AND turn=(SELECT max(turn) FROM agent_file_changes WHERE task_id=c.task_id AND path=c.path AND reverted=0)",
+                        )?;
+                        let mut rows = stmt.query([task])?;
+                        while let Some(row) = rows.next()? {
+                            let name: String = row.get(0)?;
+                            let rel = FsPath::new(&name);
+                            if !rel.components().all(|p| matches!(p, std::path::Component::Normal(_))) {
+                                continue;
+                            }
+                            let target = dir.join(rel);
+                            let parent = target.parent().context("missing parent")?;
+                            std::fs::create_dir_all(parent)?;
+                            ensure!(parent.canonicalize()?.starts_with(&dir), "invalid session subdirectory");
+                            if !target.try_exists()? {
+                                let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+                                std::io::Write::write_all(&mut tmp, &row.get::<_, Vec<u8>>(1)?)?;
+                                match tmp.persist_noclobber(&target) {
+                                    Ok(_) => {}
+                                    Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                                    Err(e) => return Err(e.into()),
+                                }
                             }
                         }
                     }
+                    if has_table("agent_attachments")? {
+                        let mut stmt = conn.prepare(
+                            "SELECT attachment_id,reference FROM agent_attachments WHERE task_id=?1 AND turn IS NOT NULL ORDER BY turn,rowid",
+                        )?;
+                        let mut rows = stmt.query([task])?;
+                        while let Some(row) = rows.next()? {
+                            let raw_ref: String = row.get(1)?;
+                            let Ok(reference) = serde_json::from_str::<Value>(&raw_ref) else {
+                                tracing::warn!(task, "skipping corrupt legacy attachment reference");
+                                continue;
+                            };
+                            if let Some(name) = reference["name"].as_str() {
+                                let id: String = row.get(0)?;
+                                if crate::media::attachments::mirror_upload(root, task, &id, name).is_err() {
+                                    tracing::warn!(task, "could not restore a legacy attachment");
+                                }
+                            }
+                        }
+                    }
+                    conn.execute(
+                        "UPDATE agent_session_meta SET workspace=?1 WHERE task_id=?2 AND kind='chat'",
+                        params![dir.to_string_lossy(), task],
+                    )?;
+                    Ok(())
+                })();
+                match migration {
+                    Ok(()) => conn.execute_batch("RELEASE SAVEPOINT migrate_legacy_chat")?,
+                    Err(err) => {
+                        let _ = conn.execute_batch(
+                            "ROLLBACK TO SAVEPOINT migrate_legacy_chat; RELEASE SAVEPOINT migrate_legacy_chat",
+                        );
+                        return Err(err);
+                    }
                 }
-                tx.execute(
-                    "UPDATE agent_session_meta SET workspace=?1 WHERE task_id=?2 AND kind='chat'",
-                    params![dir.to_string_lossy(), task],
-                )?;
-                tx.commit()?;
             }
             return Ok(dir);
         }
@@ -701,15 +727,23 @@ pub async fn add_project(
             let parent = base.join(agent_service::uuid_like());
             std::fs::create_dir(&parent)?;
             let project = parent.join(name);
-            std::fs::create_dir(&project)?;
+            if let Err(err) = std::fs::create_dir(&project) {
+                let _ = std::fs::remove_dir(&parent);
+                return Err(err.into());
+            }
             project
         } else {
             let dir = std::fs::canonicalize(input.path.trim()).context("服务器项目目录不存在")?;
             let host = root.canonicalize()?;
+            let state_dir = crate::context::database::resolve_state_root(root)
+                .join(".codex-workspace-mcp");
+            let state_dir = state_dir.canonicalize().unwrap_or(state_dir);
             ensure!(
                 !dir.starts_with(host.join(".codex-workspace-mcp"))
+                    && !dir.starts_with(&state_dir)
                     && !dir.starts_with(host.join("chat-assets"))
                     && !dir.starts_with(host.join("uploads"))
+                    && !dir.starts_with(host.join("cad_out"))
                     && (dir == host || !host.starts_with(&dir)),
                 "请选择独立的项目资料目录"
             );

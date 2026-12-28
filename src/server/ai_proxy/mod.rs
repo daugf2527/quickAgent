@@ -383,7 +383,7 @@ impl AgentServices {
             .route(
                 "/agent/office/convert-upload",
                 post(crate::server::agent_service::office_convert_upload)
-                    .layer(axum::extract::DefaultBodyLimit::max(100 * 1024 * 1024)),
+                    .layer(axum::extract::DefaultBodyLimit::max(512 * 1024 * 1024)),
             )
             .route(
                 "/agent/office/converted/{cache_key}/{filename}",
@@ -465,7 +465,7 @@ impl AgentServices {
             .route(
                 "/agent/tasks/{task_id}/messages",
                 post(crate::server::agent_service::continue_task)
-                    .layer(axum::extract::DefaultBodyLimit::max(280 * 1024 * 1024)),
+                    .layer(axum::extract::DefaultBodyLimit::max(700 * 1024 * 1024)),
             )
             .route(
                 "/agent/tasks/{task_id}/stream",
@@ -765,15 +765,25 @@ async fn asset_headers(
         .and_then(|name| name.rsplit_once('.'))
         .and_then(|(stem, _)| stem.as_bytes().split_last_chunk::<9>())
         .is_some_and(|(_, suffix)| {
+            let hash = &suffix[1..];
             suffix[0] == b'-'
-                && suffix[1..]
+                && hash
                     .iter()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(*c, b'-' | b'_'))
+                && hash
+                    .iter()
+                    .any(|c| c.is_ascii_digit() || c.is_ascii_uppercase() || *c == b'_')
         });
     let mut response = next.run(request).await;
     if response.status().is_success() || response.status() == axum::http::StatusCode::NOT_MODIFIED {
         let headers = response.headers_mut();
-        headers.append(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+        let has_vary_encoding = headers.get_all(header::VARY).iter().any(|val| {
+            val.to_str()
+                .is_ok_and(|s| s.split(',').any(|p| p.trim().eq_ignore_ascii_case("accept-encoding")))
+        });
+        if !has_vary_encoding {
+            headers.append(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+        }
         if hashed {
             headers.insert(
                 header::CACHE_CONTROL,

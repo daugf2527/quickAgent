@@ -77,7 +77,7 @@ export function CodexRightPanel({
           </div>
         </div>
       </div>
-      {taskId && mode === 'preview' && <ReviewPanel key={taskId + activeFile} file={files.find(f => f.url === activeFile)}
+      {taskId && mode === 'preview' && <ReviewPanel key={taskId} file={files.find(f => f.url === activeFile)}
         files={files} open={reviewOpen} setOpen={setReviewOpen} />}
       <FilePreviewPane taskId={taskId} files={files} active={activeFile} hidden={mode !== 'preview'} theme={theme}
         events={events} root={workspacePath} onSelect={onSelectFile} onClose={onCloseFile} onEdit={onEdit} />

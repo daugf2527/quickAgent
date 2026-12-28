@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import clsx from 'clsx'
 import {
   api,
@@ -57,28 +57,39 @@ export function UsageStatsTab({ open }: { readonly open: boolean }) {
   const [pieMode, setPieMode] = useState<PieMode>('tokens')
   const [barMode, setBarMode] = useState<BarMode>('tokens')
 
+  const requestSeq = useRef(0)
+
   const refresh = useCallback(async (targetRange: UsageRange) => {
+    const seq = ++requestSeq.current
     setLoading(true)
     setError(null)
     try {
       const data = await api.usageStats(targetRange)
+      if (seq !== requestSeq.current) return
       setReport(data)
     } catch (err) {
+      if (seq !== requestSeq.current) return
       setError(err instanceof Error ? err.message : String(err))
     } finally {
-      setLoading(false)
+      if (seq === requestSeq.current) setLoading(false)
     }
   }, [])
 
   useEffect(() => {
     if (!open) return
     void refresh(range)
+    return () => { requestSeq.current += 1 }
   }, [open, range, refresh])
 
   const donutSlices = useMemo(() => {
     if (!report || !report.models.length) return []
+    const currencies = new Set(report.models.flatMap(m => m.costs.map(c => c.currency)))
+    const mixedCurrencies = pieMode === 'cost' && currencies.size > 1
     const raw = report.models.map((m, idx) => {
-      const costSum = m.costs.reduce((acc, item) => acc + item.amount, 0)
+      const primaryCurrency = m.costs[0]?.currency
+      const costSum = mixedCurrencies
+        ? 0
+        : m.costs.filter(item => item.currency === primaryCurrency).reduce((acc, item) => acc + item.amount, 0)
       const val = pieMode === 'tokens' ? m.total_tokens : pieMode === 'cost' ? costSum : m.request_count
       return {
         label: m.model,
@@ -88,10 +99,26 @@ export function UsageStatsTab({ open }: { readonly open: boolean }) {
         color: DONUT_COLORS[idx % DONUT_COLORS.length],
       }
     }).filter(item => item.value > 0)
-    const total = raw.reduce((acc, item) => acc + item.value, 0)
+    if (mixedCurrencies) return []
+    const top = raw.slice(0, 7)
+    const rest = raw.slice(7)
+    const grouped = rest.length > 0
+      ? [...top, {
+          label: `其余 ${rest.length} 个模型`,
+          sub: '汇总',
+          value: rest.reduce((acc, item) => acc + item.value, 0),
+          display: pieMode === 'tokens'
+            ? formatCompact(rest.reduce((acc, item) => acc + item.value, 0))
+            : pieMode === 'cost'
+              ? rest.reduce((acc, item) => acc + item.value, 0).toFixed(4)
+              : `${formatCommas(rest.reduce((acc, item) => acc + item.value, 0))} 次`,
+          color: '#94a3b8',
+        }]
+      : top
+    const total = grouped.reduce((acc, item) => acc + item.value, 0)
     if (total <= 0) return []
     let acc = 0
-    return raw.slice(0, 7).map(item => {
+    return grouped.map(item => {
       const frac = item.value / total
       const start = acc
       acc += frac
@@ -250,7 +277,7 @@ export function UsageStatsTab({ open }: { readonly open: boolean }) {
             <div className={css.card}>
               <div className={css.cardHead}>
                 <span className={css.cardTitle}>
-                  时段趋势（{report.bucket_granularity === 'hour' ? '按小时' : report.bucket_granularity === 'week' ? '按周' : '按日'}）
+                  时段趋势（{report.bucket_granularity === 'hour' ? '按小时' : report.bucket_granularity === 'week' ? '按周' : report.bucket_granularity === 'month' ? '按月' : '按日'}）
                 </span>
                 <div className={css.miniTabs}>
                   <button
@@ -273,7 +300,7 @@ export function UsageStatsTab({ open }: { readonly open: boolean }) {
                 <div className={css.empty}>当前时间范围暂无时段趋势数据</div>
               ) : (
                 <>
-                  <svg className={css.svgChart} viewBox="0 0 420 152" preserveAspectRatio="none" aria-label="时段趋势图">
+                  <svg className={css.svgChart} viewBox="0 0 420 152" preserveAspectRatio="xMidYMid meet" aria-label="时段趋势图">
                     {[0.25, 0.5, 0.75, 1].map(ratio => (
                       <line
                         key={ratio}

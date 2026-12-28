@@ -23,9 +23,9 @@ export interface DraftAttachment {
 
 const NONE: readonly DraftAttachment[] = []
 /** How many files one message may carry. */
-export const ATTACHMENT_LIMIT = 20
+export const ATTACHMENT_LIMIT = 100
 /** How large one file may be. */
-export const ATTACHMENT_MAX_BYTES = 20 * 1024 * 1024
+export const ATTACHMENT_MAX_BYTES = 512 * 1024 * 1024
 
 const drafts = new Map<string, readonly DraftAttachment[]>()
 const listeners = new Set<() => void>()
@@ -66,7 +66,7 @@ export function addAttachments(key: string, files: Iterable<File>, extensions?: 
   for (const file of files) {
     const ext = file.name.split('.').at(-1)?.toLowerCase() ?? ''
     if (extensions !== undefined && !extensions.includes(ext)) { errors.push(`不支持 ${file.name}`); continue }
-    if (file.size === 0 || file.size > ATTACHMENT_MAX_BYTES) { errors.push(`${file.name} 必须非空且不超过 20 MiB`); continue }
+    if (file.size === 0 || file.size > ATTACHMENT_MAX_BYTES) { errors.push(`${file.name} 必须非空且不超过 512 MiB`); continue }
     accepted.push({
       id: randomId(),
       file,

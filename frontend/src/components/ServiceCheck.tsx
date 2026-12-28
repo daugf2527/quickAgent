@@ -75,7 +75,6 @@ export function ServiceCheck({ settings, model, provider, muted }: Props) {
     let stopped = false
     let timer: number | undefined
     let previousFailure = false
-    const controller = new AbortController()
     setChecking(true)
     setRestored(false)
     setResults([])
@@ -84,7 +83,10 @@ export function ServiceCheck({ settings, model, provider, muted }: Props) {
       forceNext.current = false
       const key = JSON.stringify([provider, model, url, apiType, configured, settings?.revision, onlyKnowledge, previousFailure])
       const checks = await sharedChecks(key, force, async () => {
-        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(22000)])
+        // Do not tie a per-instance AbortController to the shared module-level probe cache:
+        // navigating away while a probe is in flight would abort sibling callers and poison
+        // the cache with a fake 12s AbortError failure.
+        const signal = AbortSignal.timeout(22000)
         const tasks = [probe('rag', () => knowledge(!onlyKnowledge || previousFailure, signal))]
         if (!onlyKnowledge) {
           tasks.push(probe('model', async () => {
@@ -125,7 +127,7 @@ export function ServiceCheck({ settings, model, provider, muted }: Props) {
       timer = window.setTimeout(() => { void run(!retryAll) }, failed || retryAll ? 15000 : 90000)
     }
     timer = window.setTimeout(() => { void run(false) }, 250)
-    return () => { stopped = true; controller.abort(); clearTimeout(timer) }
+    return () => { stopped = true; clearTimeout(timer) }
   }, [provider, model, url, apiType, configured, settings?.revision, settings !== undefined, revision, muted])
   const failed = results.filter(c => c.failed)
   if (muted || (!failed.length && !open)) return null

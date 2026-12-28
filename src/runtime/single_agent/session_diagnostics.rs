@@ -357,7 +357,7 @@ pub(super) fn collect(s: &Session<'_>, args: &Value) -> Result<Value> {
         .unwrap_or(s.task);
 
     let state_root = s.state.workspace.root();
-    let state_db_exists = state_root
+    let state_db_exists = crate::context::database::resolve_state_root(state_root)
         .join(".codex-workspace-mcp")
         .join("codex_state.db")
         .is_file();

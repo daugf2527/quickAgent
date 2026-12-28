@@ -300,7 +300,7 @@ fn bytes_to_mb_rounded(bytes: u64) -> f64 {
 }
 
 fn sample_sqlite_db_sizes(root: &std::path::Path) -> (u64, u64) {
-    let dir = root.join(".codex-workspace-mcp");
+    let dir = crate::context::database::resolve_state_root(root).join(".codex-workspace-mcp");
     let db_bytes = std::fs::metadata(dir.join("codex_state.db"))
         .map(|m| m.len())
         .unwrap_or(0);

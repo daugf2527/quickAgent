@@ -112,9 +112,7 @@ pub async fn execute(
     }
     let mut cmd_ctx = crate::server::skill_packages::command::current_command_context()
         .unwrap_or_default();
-    let host_state_db = state
-        .workspace
-        .root()
+    let host_state_db = crate::context::database::resolve_state_root(state.workspace.root())
         .join(".codex-workspace-mcp")
         .join("codex_state.db");
     if !cmd_ctx.readonly_sqlite_files.contains(&host_state_db) {

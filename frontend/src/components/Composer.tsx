@@ -228,19 +228,23 @@ export function Composer({
   const [riskAcknowledged, setRiskAcknowledged] = useState(false)
   const api = useAgentApi()
   const [caret, setCaret] = useState(0)
-  const [commands, setCommands] = useState<readonly { name: string; description: string }[]>([])
+  const [commands, setCommands] = useState<readonly { name: string; description: string; isEngineering?: boolean }[]>([])
   const [files, setFiles] = useState<readonly { path: string; kind: 'file' | 'dir' }[]>([])
   const [menuIndex, setMenuIndex] = useState(0)
   const [dismissedKey, setDismissedKey] = useState('')
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  const savedDraftRef = useRef(savedDraft)
+  savedDraftRef.current = savedDraft
   const review = useReview()
+  const reviewInsert = review?.insert ?? ''
+  const clearReviewInsert = review?.setInsert
   useEffect(() => {
-    if (!review?.insert) return
+    if (!reviewInsert || !clearReviewInsert) return
     setBrowsing(null)
-    setDraft([savedDraft, review.insert].filter(Boolean).join('\n\n'))
-    review.setInsert('')
+    setDraft([savedDraftRef.current, reviewInsert].filter(Boolean).join('\n\n'), draftKey)
+    clearReviewInsert('')
     inputRef.current?.focus()
-  }, [review?.insert])
+  }, [reviewInsert, clearReviewInsert, draftKey, setDraft])
 
   useEffect(() => {
     if (variant === 'hero' && !disabled) inputRef.current?.focus()
@@ -282,7 +286,19 @@ export function Composer({
       (body) => {
         const catalog = body.engineering ?? []
         skills.setCatalog(catalog)
-        setCommands([...body.commands, ...catalog.map(sk => ({ name: sk.id, description: sk.title }))])
+        const seen = new Set<string>()
+        const merged: { name: string; description: string; isEngineering?: boolean }[] = []
+        for (const cmd of body.commands) {
+          if (seen.has(cmd.name)) continue
+          seen.add(cmd.name)
+          merged.push(cmd)
+        }
+        for (const sk of catalog) {
+          if (seen.has(sk.id)) continue
+          seen.add(sk.id)
+          merged.push({ name: sk.id, description: sk.title, isEngineering: true })
+        }
+        setCommands(merged)
       },
       () => {},
     )
@@ -291,14 +307,19 @@ export function Composer({
   useEffect(() => {
     if (token?.kind !== '@') return
     const query = token.query
+    const pendingProject = draftKey.startsWith('new-chat:') ? draftKey.slice('new-chat:'.length) : undefined
+    if (draftKey === 'new-chat' || draftKey === 'new-chat:') {
+      setFiles([])
+      return
+    }
+    let cancelled = false
     const timer = window.setTimeout(() => {
-      const pendingProject = draftKey.startsWith('new-chat:') ? draftKey.slice('new-chat:'.length) : undefined
       api.files(query, pendingProject ? undefined : draftKey, pendingProject).then(
-        (body) => { setFiles(body.files) },
-        () => { setFiles([]) },
+        (body) => { if (!cancelled) setFiles(body.files) },
+        () => { if (!cancelled) setFiles([]) },
       )
     }, 120)
-    return () => { window.clearTimeout(timer) }
+    return () => { cancelled = true; window.clearTimeout(timer) }
   }, [api, token?.kind, token?.query, draftKey])
 
   const suggestions = useMemo((): readonly Suggestion[] => {
@@ -313,7 +334,7 @@ export function Composer({
     if (token?.kind === '/') {
       const query = token.query.toLowerCase()
       return commands
-        .filter((command) => !skills.disabled.includes(command.name) &&
+        .filter((command) => (!command.isEngineering || !skills.disabled.includes(command.name)) &&
           (query === '' || command.name.toLowerCase().includes(query) || command.description?.toLowerCase().includes(query)))
         .slice(0, 20)
         .map((command) => ({

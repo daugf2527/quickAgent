@@ -33,6 +33,8 @@ export function useSession(taskId: string | undefined, onSettled: () => void): S
   const lastSeq = useRef(-1)
   const [cursor, setCursor] = useState<number>()
   const [hasMore, setHasMore] = useState(false)
+  const hasMoreRef = useRef(false)
+  hasMoreRef.current = hasMore
   const [pageState, setPageState] = useState<'idle' | 'loading' | 'failed'>('idle')
   const reading = useRef<AbortController>()
   const close = useRef<() => void>(() => {})
@@ -143,10 +145,17 @@ export function useSession(taskId: string | undefined, onSettled: () => void): S
             void api.eventsPage(id, undefined).then((page) => {
               if (stale()) return
               discardPending()
-              const history = page.events
-              setEvents(history)
-              resetHistory(Boolean(page.has_more && page.oldest_seq != null), page.oldest_seq)
-              lastSeq.current = history.at(-1)?.seq ?? -1
+              const latest = page.events
+              const firstLatest = latest[0]?.seq
+              setEvents((current) => {
+                if (firstLatest === undefined) return latest
+                const earlier = current.filter((ev) => ev.seq < firstLatest)
+                return earlier.length > 0 ? [...earlier, ...latest] : latest
+              })
+              if (firstLatest === undefined || !hasMoreRef.current) {
+                resetHistory(Boolean(page.has_more && page.oldest_seq != null), page.oldest_seq)
+              }
+              lastSeq.current = latest.at(-1)?.seq ?? lastSeq.current
               if (outageTimer !== undefined) window.clearTimeout(outageTimer)
               outageTimer = undefined
               stop()

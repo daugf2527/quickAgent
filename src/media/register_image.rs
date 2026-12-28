@@ -2,7 +2,7 @@
 //!
 //! A screenshot written by a test, a script or a Playwright run already exists
 //! on disk; routing it through `browser.open("file://...")` + `browser.screenshot`
-//! only to give `vision.analyze_images` something to read costs steps and adds
+//! only to give `vision.view_image` something to read costs steps and adds
 //! the browser's own chrome to the pixels. This registers the file itself.
 //!
 //! Reads stay confined to the workspace root and the system temporary

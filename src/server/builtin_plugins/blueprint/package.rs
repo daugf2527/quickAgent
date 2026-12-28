@@ -193,7 +193,12 @@ pub(super) fn execute(workspace: &Path, name: &str, args: Value) -> Result<Value
                 .context("playbook_id is required")?,
         )?,
         "blueprint__recall_turn" => {
-            ensure!(workspace.join(".codex-workspace-mcp/codex_state.db").is_file(), "blueprint__recall_turn requires host state database context");
+            ensure!(
+                crate::context::database::resolve_state_root(workspace)
+                    .join(".codex-workspace-mcp/codex_state.db")
+                    .is_file(),
+                "blueprint__recall_turn requires host state database context"
+            );
             let task = args["task_id"].as_str().context("task_id is required")?;
             let turn = args["turn"].as_u64().context("turn is required")? as usize;
             let project_workspace = crate::context::session_browser::task_workspace(workspace, task)
@@ -203,7 +208,9 @@ pub(super) fn execute(workspace: &Path, name: &str, args: Value) -> Result<Value
         }
         "blueprint__inspect_session" => {
             ensure!(
-                workspace.join(".codex-workspace-mcp/codex_state.db").is_file(),
+                crate::context::database::resolve_state_root(workspace)
+                    .join(".codex-workspace-mcp/codex_state.db")
+                    .is_file(),
                 "blueprint__inspect_session requires host state database context"
             );
             super::session_dossier::inspect_session(workspace, &args)?

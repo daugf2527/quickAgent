@@ -101,11 +101,21 @@ export function useAgentWorkspace() {
   }, [changeSidebarMode])
   const addWorkspace = useCallback(async (path: string, title?: string, upload?: (project: string) => Promise<void>, resume?: string) => {
     const project = resume ? { path: resume } : await api.addProject(path.trim(), title?.trim())
+    let uploadError: unknown
+    let failed = false
     try {
       if (upload) await upload(project.path)
+    } catch (err) {
+      failed = true
+      uploadError = err
     } finally {
-      await refreshProjects()
+      try {
+        await refreshProjects()
+      } catch (refreshErr) {
+        if (!failed) throw refreshErr
+      }
     }
+    if (failed) throw uploadError
     selectWorkspace(project.path)
     setFolderDialogOpen(false)
   }, [api, refreshProjects, selectWorkspace])

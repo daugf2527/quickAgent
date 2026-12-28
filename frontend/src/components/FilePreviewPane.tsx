@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import clsx from 'clsx'
 import { renderPreviewDiagram } from './PreviewDiagram.tsx'
 import { FileTypeIcon, MarkdownText, writeClipboard } from '@deepseek-ai/dsh-client-ui-primitives'
-import { type AgentEvent, type SkillPackage, type WorkspaceDocSnapshot } from '../api.ts'
-import { useAgentApi, usePluginPagesSnapshot } from '../host/runtime.tsx'
+import { ApiError, type AgentEvent, type SkillPackage, type WorkspaceDocSnapshot, type WorkspaceLineEdit } from '../api.ts'
+import { useAgentApi } from '../host/runtime.tsx'
 import { markdownLabels } from '../dsh/markdown-labels.ts'
 import { languageForPath, useCodeHighlighter } from '../dsh/ui-primitives/code-highlighting.ts'
 import { t } from '../i18n.ts'
@@ -18,10 +18,12 @@ import {
   type PreviewTheme,
 } from '../filePreview.ts'
 import { convertedOfficeFilename, isLegacyOfficeFile, officeLocalFileUrl } from '../officeRecentFiles.ts'
-import { useReview } from './ReviewDesk.tsx'
 import { buildInlineCodeDiff, findSessionFileChange, type InlineDiffResult } from '../filePreviewDiff.ts'
+import { usePluginPagesSnapshot } from '../host/runtime.tsx'
 import { VirtualizedDiffView } from './VirtualizedDiffView.tsx'
 import css from './FilePreviewPane.module.css'
+
+const CodeFileEditor = lazy(() => import('./CodeFileEditor.tsx'))
 
 const labels = markdownLabels(t)
 const DIFF_HIGHLIGHT_LIMIT = 300 * 1024
@@ -39,10 +41,46 @@ interface TextPreviewMeta {
   readonly deleted: number
   readonly hunkCount: number
   readonly source?: 'session' | 'git' | undefined
+  readonly editable: boolean
+  readonly dirty: boolean
+  readonly saveStatus: 'idle' | 'saving' | 'saved' | 'error'
+  readonly saveError?: string | undefined
+}
+
+interface EditorDraft {
+  readonly text: string
+  readonly baseText: string
 }
 
 function normalizeLf(value: string): string {
   return value.replace(/\r\n/gu, '\n').replace(/\r/gu, '\n')
+}
+
+/**
+ * Compute a single minimal O(N) line-range edit transforming `baseLf` -> `nextLf`.
+ * Editing 1 line in a 2 MiB file sends only the changed line(s) to the Rust kernel.
+ */
+function computeLineEdits(baseLf: string, nextLf: string): WorkspaceLineEdit[] {
+  if (baseLf === nextLf) return []
+  const oldLines = baseLf.split('\n')
+  const newLines = nextLf.split('\n')
+  let prefix = 0
+  const minLen = Math.min(oldLines.length, newLines.length)
+  while (prefix < minLen && oldLines[prefix] === newLines[prefix]) {
+    prefix += 1
+  }
+  let suffix = 0
+  while (
+    suffix < minLen - prefix
+    && oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]
+  ) {
+    suffix += 1
+  }
+  return [{
+    start_line: prefix,
+    end_line: oldLines.length - suffix,
+    lines: newLines.slice(prefix, newLines.length - suffix),
+  }]
 }
 
 function computeChangedLines(diffResult: InlineDiffResult | undefined): ReadonlyMap<number, 'add' | 'mod'> | undefined {
@@ -70,97 +108,10 @@ function computeChangedLines(diffResult: InlineDiffResult | undefined): Readonly
   return map.size > 0 ? map : undefined
 }
 
-/** Lightweight read-only code viewer (zero CodeMirror editor bundle; backend editing tools stay fully active). */
-function ReadOnlyCodeView({
-  text,
-  filename,
-  highlightLine,
-  changedLines,
-  truncatedNotice,
-}: {
-  text: string
-  filename: string
-  highlightLine?: number | undefined
-  changedLines?: ReadonlyMap<number, 'add' | 'mod'> | undefined
-  truncatedNotice?: string | undefined
-}) {
-  const highlight = useCodeHighlighter(text.length <= DIFF_HIGHLIGHT_LIMIT ? languageForPath(filename) : undefined)
-  const highlightedHtml = useMemo(() => {
-    if (!text || text.length > DIFF_HIGHLIGHT_LIMIT) return undefined
-    return highlight(text)
-  }, [highlight, text])
-
-  const lines = useMemo(() => text.split('\n'), [text])
-
-  return (
-    <div className={css.scroller}>
-      {truncatedNotice && <p className={css.noticeBanner}>{truncatedNotice}</p>}
-      <div
-        style={{
-          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-          fontSize: '12.5px',
-          lineHeight: 1.6,
-          padding: '10px 0',
-          overflowX: 'auto',
-        }}
-      >
-        {lines.map((line, idx) => {
-          const lineNo = idx + 1
-          const isTarget = highlightLine === lineNo
-          const changeKind = changedLines?.get(lineNo)
-          const htmlLine = highlightedHtml?.[idx]
-          return (
-            <div
-              key={lineNo}
-              style={{
-                display: 'flex',
-                padding: '0 14px 0 0',
-                background: isTarget
-                  ? 'var(--codex-active-pill)'
-                  : changeKind === 'add'
-                    ? 'color-mix(in srgb, var(--codex-diff-add-bg) 45%, transparent)'
-                    : changeKind === 'mod'
-                      ? 'color-mix(in srgb, var(--codex-amber-bg) 55%, transparent)'
-                      : undefined,
-                borderLeft: changeKind === 'add'
-                  ? '3px solid var(--codex-diff-add)'
-                  : changeKind === 'mod'
-                    ? '3px solid var(--codex-amber-circle)'
-                    : '3px solid transparent',
-              }}
-            >
-              <span
-                style={{
-                  width: '48px',
-                  flex: 'none',
-                  textAlign: 'right',
-                  paddingRight: '12px',
-                  userSelect: 'none',
-                  color: 'var(--codex-text-muted)',
-                  opacity: 0.72,
-                }}
-              >
-                {lineNo}
-              </span>
-              {htmlLine !== undefined ? (
-                <span
-                  style={{ whiteSpace: 'pre' }}
-                  dangerouslySetInnerHTML={{ __html: htmlLine || '&nbsp;' }}
-                />
-              ) : (
-                <span style={{ whiteSpace: 'pre' }}>{line || '\u00a0'}</span>
-              )}
-            </div>
-          )
-        })}
-      </div>
-    </div>
-  )
-}
-
 function TextPreview({
   taskId,
   file,
+  theme,
   revision,
   markdown,
   markdownSourceMode,
@@ -169,10 +120,15 @@ function TextPreview({
   packages,
   diffEnabled,
   hunkCursor,
+  draft,
+  saveTriggerSeq,
+  revertTriggerSeq,
+  onDraftChange,
   onMeta,
 }: {
   taskId?: string | undefined
   file: PreviewFile
+  theme: PreviewTheme
   revision: string
   markdown: boolean
   markdownSourceMode: boolean
@@ -181,12 +137,22 @@ function TextPreview({
   packages: readonly SkillPackage[]
   diffEnabled: boolean
   hunkCursor: { index: number; seq: number }
+  draft?: EditorDraft | undefined
+  saveTriggerSeq: number
+  revertTriggerSeq: number
+  onDraftChange: (url: string, next: EditorDraft | undefined) => void
   onMeta: (url: string, meta: TextPreviewMeta) => void
 }) {
   const api = useAgentApi()
   const [doc, setDoc] = useState<WorkspaceDocSnapshot>()
   const [error, setError] = useState('')
   const [baseline, setBaseline] = useState<DiffBaseline>({ status: 'idle', oldText: null })
+  const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
+  const [saveError, setSaveError] = useState('')
+  const [saveConflict, setSaveConflict] = useState(false)
+  const [diskUpdatePending, setDiskUpdatePending] = useState<WorkspaceDocSnapshot | null>(null)
+  const [baselineBump, setBaselineBump] = useState(0)
+  const savedTimerRef = useRef<number | undefined>(undefined)
 
   const sessionChange = useMemo(
     () => (file.attachment ? undefined : findSessionFileChange(events, file.path, root)),
@@ -197,41 +163,70 @@ function TextPreview({
     [packages],
   )
 
-  useEffect(() => {
-    let cancelled = false
-    const controller = new AbortController()
-    setError('')
+  const diskNormalized = doc?.text ?? (error && baseline.status === 'ready' && sessionChange?.removed ? '' : undefined)
 
-    const loadDoc = async () => {
-      try {
-        if (!file.attachment && taskId && typeof api.readWorkspaceDoc === 'function') {
-          const snap = await api.readWorkspaceDoc(taskId, file.path)
-          if (!cancelled) setDoc({ ...snap, text: normalizeLf(snap.text) })
-          return
-        }
-        const loaded = await readPreviewText(file.url, controller.signal)
-        if (!cancelled) {
-          setDoc({
-            path: file.path,
-            text: normalizeLf(loaded.text),
-            version: revision,
-            bytes: loaded.text.length,
-            line_ending: 'lf',
-            truncated: loaded.truncated,
-            binary: false,
-            editable: false,
-            readonly_reason: null,
-          })
-        }
-      } catch (err) {
-        if (!cancelled) setError(err instanceof Error ? err.message : String(err))
+  const editable = Boolean(
+    !file.attachment
+    && taskId
+    && doc?.editable
+    && typeof api.patchWorkspaceDoc === 'function',
+  )
+
+  const editorText = draft ? draft.text : diskNormalized
+  const dirty = Boolean(editable && draft && diskNormalized !== undefined && draft.text !== draft.baseText)
+
+  // Track latest editor text & dirty status via refs so async saves/reloads never clobber concurrent typing.
+  const dirtyRef = useRef(dirty)
+  dirtyRef.current = dirty
+  const latestEditorTextRef = useRef(editorText)
+  latestEditorTextRef.current = editorText
+  const diskDocRef = useRef(doc)
+  diskDocRef.current = doc
+
+  useEffect(() => {
+    const controller = new AbortController()
+    const loadDoc = async (): Promise<WorkspaceDocSnapshot> => {
+      if (!file.attachment && taskId && typeof api.readWorkspaceDoc === 'function') {
+        return api.readWorkspaceDoc(taskId, file.path, controller.signal)
+      }
+      const raw = await readPreviewText(file.url, controller.signal)
+      return {
+        path: file.path,
+        version: '',
+        bytes: raw.text.length,
+        line_ending: /\r\n/u.test(raw.text) ? 'crlf' : 'lf',
+        truncated: raw.truncated,
+        binary: false,
+        editable: false,
+        readonly_reason: file.attachment ? 'attachment' : null,
+        text: normalizeLf(raw.text),
       }
     }
-
-    void loadDoc()
-    return () => { cancelled = true; controller.abort() }
+    void loadDoc().then(value => {
+      if (controller.signal.aborted) return
+      if (dirtyRef.current) {
+        const cur = diskDocRef.current
+        const changedOnDisk = cur && (
+          (value.version && cur.version && value.version !== cur.version)
+          || value.text !== cur.text
+        )
+        if (changedOnDisk) {
+          setDiskUpdatePending(value)
+        }
+        return
+      }
+      setDiskUpdatePending(null)
+      setSaveConflict(false)
+      setDoc(value)
+      setError('')
+    }, reason => {
+      if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : String(reason))
+    })
+    return () => controller.abort()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api, file.attachment, file.path, file.url, revision, taskId])
 
+  // Fetch diff baseline: prefer session workspace/changes snapshot, then fall back to Git HEAD.
   useEffect(() => {
     if (file.attachment) {
       setBaseline({ status: 'none', oldText: null })
@@ -250,7 +245,7 @@ function TextPreview({
             return
           }
         } catch {
-          // Fall through to Git HEAD fallback.
+          // Fall through to Git HEAD fallback if snapshot lookup fails.
         }
       }
 
@@ -276,17 +271,118 @@ function TextPreview({
 
     void loadBaseline()
     return () => { cancelled = true }
-  }, [api, file.attachment, file.path, hasGitTool, revision, root, sessionChange, taskId])
+  }, [api, baselineBump, file.attachment, file.path, hasGitTool, revision, root, sessionChange, taskId])
 
-  const text = doc?.text ?? (error && baseline.status === 'ready' && sessionChange?.removed ? '' : undefined)
+  // Debounce diff recomputation while typing so editing large files stays instant.
+  const [debouncedDiffText, setDebouncedDiffText] = useState<string | undefined>(editorText)
+  useEffect(() => {
+    if (editorText === undefined) {
+      setDebouncedDiffText(undefined)
+      return
+    }
+    if (!dirty) {
+      setDebouncedDiffText(editorText)
+      return
+    }
+    const timer = window.setTimeout(() => setDebouncedDiffText(editorText), 320)
+    return () => window.clearTimeout(timer)
+  }, [dirty, editorText])
 
   const diffResult = useMemo<InlineDiffResult | undefined>(() => {
-    if (text === undefined || baseline.status !== 'ready') return undefined
-    return buildInlineCodeDiff(baseline.oldText, text)
-  }, [baseline.oldText, baseline.status, text])
+    if (debouncedDiffText === undefined || baseline.status !== 'ready') return undefined
+    return buildInlineCodeDiff(baseline.oldText, debouncedDiffText)
+  }, [baseline.oldText, baseline.status, debouncedDiffText])
 
   const showingDiff = diffEnabled && Boolean(diffResult?.hasChanges)
   const changedLines = useMemo(() => computeChangedLines(diffResult), [diffResult])
+
+  const handleSave = useCallback(async (force = false) => {
+    if (!editable || !taskId || !doc || editorText === undefined || typeof api.patchWorkspaceDoc !== 'function') return
+    if (!dirty && saveStatus !== 'error' && !force) return
+    setSaveStatus('saving')
+    setSaveError('')
+    setSaveConflict(false)
+    const submittedText = editorText
+    const edits = force ? undefined : computeLineEdits(doc.text, submittedText)
+    try {
+      const saved = await api.patchWorkspaceDoc(taskId, {
+        path: file.path,
+        base_version: doc.version || undefined,
+        ...(force ? { content: submittedText, force: true } : { edits }),
+      })
+      const nextDoc: WorkspaceDocSnapshot = {
+        ...doc,
+        version: saved.version,
+        bytes: saved.bytes,
+        line_ending: saved.line_ending,
+        text: submittedText,
+      }
+      setDoc(nextDoc)
+      setDiskUpdatePending(null)
+      setSaveConflict(false)
+      // Preserve any keystrokes typed while the save request was in flight!
+      const liveText = latestEditorTextRef.current
+      if (liveText !== undefined && liveText !== submittedText) {
+        onDraftChange(file.url, { text: liveText, baseText: submittedText })
+      } else {
+        onDraftChange(file.url, undefined)
+      }
+      setSaveStatus('saved')
+      setBaselineBump(n => n + 1)
+      if (savedTimerRef.current) window.clearTimeout(savedTimerRef.current)
+      savedTimerRef.current = window.setTimeout(() => setSaveStatus('idle'), 2200)
+    } catch (err) {
+      setSaveStatus('error')
+      if (err instanceof ApiError && err.status === 409) {
+        setSaveConflict(true)
+        setSaveError('磁盘文件在你打开后已被外部修改（版本冲突），请重新加载或确认强制覆盖。')
+      } else {
+        setSaveError(err instanceof Error ? err.message : String(err))
+      }
+    }
+  }, [api, dirty, doc, editable, editorText, file.path, file.url, onDraftChange, saveStatus, taskId])
+
+  useEffect(() => () => {
+    if (savedTimerRef.current) window.clearTimeout(savedTimerRef.current)
+  }, [])
+
+  // Handle Save / Revert triggers from parent toolbar.
+  const lastSaveSeqRef = useRef(saveTriggerSeq)
+  useEffect(() => {
+    if (saveTriggerSeq !== lastSaveSeqRef.current) {
+      lastSaveSeqRef.current = saveTriggerSeq
+      void handleSave(false)
+    }
+  }, [handleSave, saveTriggerSeq])
+
+  const lastRevertSeqRef = useRef(revertTriggerSeq)
+  useEffect(() => {
+    if (revertTriggerSeq !== lastRevertSeqRef.current) {
+      lastRevertSeqRef.current = revertTriggerSeq
+      onDraftChange(file.url, undefined)
+      setSaveStatus('idle')
+      setSaveError('')
+      setSaveConflict(false)
+      if (diskUpdatePending) {
+        setDoc(diskUpdatePending)
+        setDiskUpdatePending(null)
+      }
+    }
+  }, [diskUpdatePending, file.url, onDraftChange, revertTriggerSeq])
+
+  const handleEditorChange = useCallback((nextText: string) => {
+    if (!editable || diskNormalized === undefined) return
+    if (saveStatus === 'saved' || saveStatus === 'error') {
+      setSaveStatus('idle')
+      setSaveError('')
+      setSaveConflict(false)
+    }
+    if (nextText === diskNormalized) {
+      onDraftChange(file.url, undefined)
+      return
+    }
+    onDraftChange(file.url, { text: nextText, baseText: diskNormalized })
+  }, [diskNormalized, editable, file.url, onDraftChange, saveStatus])
 
   useEffect(() => {
     onMeta(file.url, {
@@ -296,22 +392,28 @@ function TextPreview({
       deleted: diffResult?.deleted ?? 0,
       hunkCount: diffResult?.hunkIndices.length ?? 0,
       source: baseline.source,
+      editable,
+      dirty,
+      saveStatus,
+      saveError: saveError || undefined,
     })
-  }, [baseline.source, baseline.status, diffResult, file.url, onMeta])
+  }, [baseline.source, baseline.status, diffResult, dirty, editable, file.url, onMeta, saveError, saveStatus])
 
+  // Only invoke Shiki when the virtualized Diff view is actually displayed.
+  // Normal/edit code view uses CodeMirror 6's incremental Lezer syntax highlighter.
   const highlight = useCodeHighlighter(showingDiff ? languageForPath(file.name) : undefined)
   const newHighlighted = useMemo(() => {
-    if (!showingDiff || !text || text.length > DIFF_HIGHLIGHT_LIMIT) return undefined
-    return highlight(text)
-  }, [highlight, showingDiff, text])
+    if (!showingDiff || !debouncedDiffText || debouncedDiffText.length > DIFF_HIGHLIGHT_LIMIT) return undefined
+    return highlight(debouncedDiffText)
+  }, [debouncedDiffText, highlight, showingDiff])
 
   const oldHighlighted = useMemo(() => {
     if (!showingDiff || !baseline.oldText || baseline.oldText.length > DIFF_HIGHLIGHT_LIMIT) return undefined
     return highlight(normalizeLf(baseline.oldText))
   }, [baseline.oldText, highlight, showingDiff])
 
-  if (error && text === undefined) return <p className={css.notice} role="alert">无法读取文件 · {error}</p>
-  if (text === undefined) return <p className={css.notice} role="status">正在读取…</p>
+  if (error && editorText === undefined) return <p className={css.notice} role="alert">无法读取文件 · {error}</p>
+  if (editorText === undefined) return <p className={css.notice} role="status">正在读取…</p>
 
   const limitMiB = Math.round(TEXT_PREVIEW_LIMIT / (1024 * 1024))
   const truncatedNotice = doc?.binary
@@ -339,28 +441,90 @@ function TextPreview({
       <div className={css.scroller}>
         {truncatedNotice && <p className={css.notice}>{truncatedNotice}</p>}
         <div className={css.markdown}>
-          <MarkdownText text={text} labels={labels} renderDiagram={renderPreviewDiagram} />
+          <MarkdownText text={editorText} labels={labels} renderDiagram={renderPreviewDiagram} />
         </div>
       </div>
     )
   }
 
   return (
-    <ReadOnlyCodeView
-      text={text}
-      filename={file.name}
-      highlightLine={file.line}
-      changedLines={changedLines}
-      truncatedNotice={truncatedNotice}
-    />
+    <div className={css.editorWrap}>
+      {truncatedNotice && <p className={css.noticeBanner}>{truncatedNotice}</p>}
+      {diskUpdatePending && (
+        <div className={css.conflictBanner} role="status">
+          <span>磁盘文件已更新，当前保留你的未保存修改</span>
+          <div className={css.bannerActions}>
+            <button
+              type="button"
+              onClick={() => {
+                setDoc(diskUpdatePending)
+                setDiskUpdatePending(null)
+                setSaveConflict(false)
+                onDraftChange(file.url, undefined)
+                setSaveStatus('idle')
+                setSaveError('')
+              }}
+            >
+              重新加载
+            </button>
+            <button type="button" onClick={() => setDiskUpdatePending(null)}>忽略</button>
+          </div>
+        </div>
+      )}
+      {saveStatus === 'error' && saveError && (
+        <div className={css.errorBanner} role="alert">
+          <span>保存失败：{saveError}</span>
+          <div className={css.bannerActions}>
+            {saveConflict && taskId && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void api.readWorkspaceDoc(taskId, file.path).then(latest => {
+                      setDoc(latest)
+                      setDiskUpdatePending(null)
+                      setSaveConflict(false)
+                      setSaveStatus('idle')
+                      setSaveError('')
+                      onDraftChange(file.url, undefined)
+                    }, () => {})
+                  }}
+                >
+                  重新加载磁盘版本
+                </button>
+                <button type="button" onClick={() => { void handleSave(true) }}>强制覆盖保存</button>
+              </>
+            )}
+            <button type="button" onClick={() => { setSaveStatus('idle'); setSaveError(''); setSaveConflict(false) }}>关闭</button>
+          </div>
+        </div>
+      )}
+      <Suspense fallback={<p className={css.notice} role="status">正在加载代码编辑器…</p>}>
+        <CodeFileEditor
+          key={file.url}
+          value={editorText}
+          filename={file.name}
+          theme={theme}
+          readOnly={!editable}
+          highlightLine={file.line}
+          changedLines={changedLines}
+          dirty={dirty}
+          saveStatus={saveStatus}
+          onChange={handleEditorChange}
+          onSave={() => void handleSave()}
+        />
+      </Suspense>
+    </div>
   )
 }
 
 function convertedStudioTarget(file: PreviewFile): { url: string; name: string } {
   if (!isLegacyOfficeFile(file.name)) return { url: file.url, name: file.name }
-  const convertedUrl = file.diskPath
-    ? officeLocalFileUrl(file.diskPath, true)
-    : `${file.url}${file.url.includes('?') ? '&' : '?'}convert=1`
+  // Always prefer the task-scoped URL (`workspace-file` or `attachments`) with `?convert=1`
+  // so session fallback resolution and workspace boundary checks apply uniformly.
+  const convertedUrl = file.url
+    ? `${file.url}${file.url.includes('?') ? '&' : '?'}convert=1`
+    : (file.diskPath ? officeLocalFileUrl(file.diskPath, true) : file.url)
   return { url: convertedUrl, name: convertedOfficeFilename(file.name) }
 }
 
@@ -421,37 +585,7 @@ function ImagePreview({ file, revision }: { file: PreviewFile; revision: string 
   </div>
 }
 
-/** Clean download card for Office / binary artifacts on lightweight Web & Cloud mode. */
-function CloudArtifactCard({ file }: { file: PreviewFile }) {
-  return (
-    <div className={css.notice} style={{ gap: '12px', padding: '32px 20px' }}>
-      <FileTypeIcon path={file.name} size={36} />
-      <strong style={{ color: 'var(--codex-text-primary)', fontSize: '14px' }}>{file.name}</strong>
-      <p style={{ margin: 0, maxWidth: '340px', lineHeight: 1.6 }}>
-        Web 轻量化云端模式不加载本地办公创作台；AI 后端引擎仍完整支持读写与排版导出，可点击下方直接下载产物。
-      </p>
-      <a
-        download={file.name}
-        href={file.url}
-        style={{
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: '6px',
-          padding: '7px 16px',
-          borderRadius: '8px',
-          background: 'var(--codex-blue-primary)',
-          color: '#ffffff',
-          textDecoration: 'none',
-          fontWeight: 600,
-          fontSize: '13px',
-        }}
-      >
-        ↓ 下载文件
-      </a>
-    </div>
-  )
-}
-
+import { useReview } from './ReviewDesk.tsx'
 export function FilePreviewPane({ taskId, files, active, hidden, theme, events, root, onSelect, onClose }: {
   taskId?: string | undefined
   files: readonly PreviewFile[]; active: string | undefined; hidden: boolean; theme: PreviewTheme
@@ -462,9 +596,13 @@ export function FilePreviewPane({ taskId, files, active, hidden, theme, events, 
   const [refresh, setRefresh] = useState<Record<string, number>>({})
   const reviewRevision = useReview()?.changed ?? 0
   const [copied, setCopied] = useState('')
+  // Open directly in the syntax-highlighted editable code editor; toggle Diff when inspecting line-by-line changes.
   const [diffEnabled, setDiffEnabled] = useState(false)
   const [markdownSourceByUrl, setMarkdownSourceByUrl] = useState<Record<string, boolean>>({})
   const [metaByUrl, setMetaByUrl] = useState<Record<string, TextPreviewMeta>>({})
+  const [draftByUrl, setDraftByUrl] = useState<Record<string, EditorDraft>>({})
+  const [saveSeqByUrl, setSaveSeqByUrl] = useState<Record<string, number>>({})
+  const [revertSeqByUrl, setRevertSeqByUrl] = useState<Record<string, number>>({})
   const [hunkCursorByUrl, setHunkCursorByUrl] = useState<Record<string, { index: number; seq: number }>>({})
 
   const handleMeta = useCallback((url: string, next: TextPreviewMeta) => {
@@ -476,10 +614,31 @@ export function FilePreviewPane({ taskId, files, active, hidden, theme, events, 
         && cur.added === next.added
         && cur.deleted === next.deleted
         && cur.hunkCount === next.hunkCount
-        && cur.source === next.source) return prev
+        && cur.source === next.source
+        && cur.editable === next.editable
+        && cur.dirty === next.dirty
+        && cur.saveStatus === next.saveStatus
+        && cur.saveError === next.saveError) return prev
       return { ...prev, [url]: next }
     })
   }, [])
+
+  const handleDraftChange = useCallback((url: string, next: EditorDraft | undefined) => {
+    setDraftByUrl(prev => {
+      if (next === undefined) {
+        if (!(url in prev)) return prev
+        const copy = { ...prev }
+        delete copy[url]
+        return copy
+      }
+      return { ...prev, [url]: next }
+    })
+  }, [])
+
+  const handleClose = useCallback((url: string) => {
+    handleDraftChange(url, undefined)
+    onClose(url)
+  }, [handleDraftChange, onClose])
 
   const jumpHunk = (url: string, hunkCount: number, delta: number) => {
     if (hunkCount <= 0) return
@@ -495,37 +654,65 @@ export function FilePreviewPane({ taskId, files, active, hidden, theme, events, 
   return <div className={css.root} hidden={hidden}>
     {!files.length && <p className={css.notice}>没有打开的文件</p>}
     {files.length > 0 && <div className={css.tabs} role="tablist" aria-label="打开的文件">
-      {files.map(file => (
-        <div key={file.url} className={css.tab} data-active={file.url === active || undefined}>
-          <button type="button" role="tab" aria-selected={file.url === active} title={file.path} onClick={() => onSelect(file.url)}>
-            <FileTypeIcon path={file.name} size={15} />
-            <span>{file.name}</span>
-          </button>
-          <button type="button" title="关闭标签" aria-label={'关闭 ' + file.name} onClick={() => onClose(file.url)}>×</button>
-        </div>
-      ))}
+      {files.map(file => {
+        const isDirty = Boolean(draftByUrl[file.url])
+        return (
+          <div key={file.url} className={css.tab} data-active={file.url === active || undefined}>
+            <button type="button" role="tab" aria-selected={file.url === active} title={file.path} onClick={() => onSelect(file.url)}>
+              <FileTypeIcon path={file.name} size={15} />
+              <span>{file.name}</span>
+              {isDirty && <span className={css.dirtyDot} title="有未保存的修改" aria-label="未保存" />}
+            </button>
+            <button type="button" title="关闭标签" aria-label={'关闭 ' + file.name} onClick={() => handleClose(file.url)}>×</button>
+          </div>
+        )
+      })}
     </div>}
     {files.map(file => {
       const selected = file.url === active
       const kind = previewKind(file.name)
-      const module = kind === 'plugin' ? previewModule(file.name, packages) : undefined
-      const revision = previewRevision(file, events, root) + '-' + (refresh[file.url] ?? 0) + (module?.slotId === 'word' ? '-' + reviewRevision : '')
+      const module = previewModule(file.name, packages)
+      const revision = previewRevision(file, events, root) + '-' + (refresh[file.url] ?? 0) + '-' + reviewRevision
       const isTextLike = kind === 'markdown' || kind === 'code'
       const meta = metaByUrl[file.url]
+      const draft = draftByUrl[file.url]
+      const isDirty = Boolean(draft)
       const markdownSource = Boolean(markdownSourceByUrl[file.url])
       const hunkCursor = hunkCursorByUrl[file.url] ?? { index: 0, seq: 0 }
-      if (!selected) return null
-      return <section key={file.url} role="tabpanel" aria-label={file.name} className={css.viewer}>
+      if (!selected && !(kind === 'plugin' && module)) return null
+      return <section key={file.url} role="tabpanel" aria-label={file.name} className={css.viewer} hidden={!selected}>
         <div className={css.toolbar}>
           <span className={css.toolbarPath} title={file.path}>
             {file.path}{file.line ? ':' + file.line : ''}
           </span>
           <div className={css.actions}>
+            {isTextLike && meta?.editable && (isDirty || meta.saveStatus === 'saving') && (
+              <div className={css.editControls}>
+                <button
+                  type="button"
+                  className={css.revertBtn}
+                  disabled={meta.saveStatus === 'saving'}
+                  title="放弃未保存的修改"
+                  onClick={() => setRevertSeqByUrl(prev => ({ ...prev, [file.url]: (prev[file.url] ?? 0) + 1 }))}
+                >
+                  还原
+                </button>
+                <button
+                  type="button"
+                  className={css.saveBtn}
+                  disabled={meta.saveStatus === 'saving'}
+                  title="保存修改到磁盘 (Ctrl+S)"
+                  onClick={() => setSaveSeqByUrl(prev => ({ ...prev, [file.url]: (prev[file.url] ?? 0) + 1 }))}
+                >
+                  {meta.saveStatus === 'saving' ? '保存中…' : '保存'}
+                </button>
+              </div>
+            )}
             {kind === 'markdown' && !file.attachment && (
               <button
                 type="button"
                 className={clsx(css.modeBtn, markdownSource && css.modeBtnActive)}
-                title={markdownSource ? '切换为 Markdown 渲染预览' : '切换为源码只读视图'}
+                title={markdownSource ? '切换为 Markdown 渲染预览' : '切换为源码编辑'}
                 onClick={() => setMarkdownSourceByUrl(prev => ({ ...prev, [file.url]: !prev[file.url] }))}
               >
                 {markdownSource ? '预览' : '源码'}
@@ -555,7 +742,9 @@ export function FilePreviewPane({ taskId, files, active, hidden, theme, events, 
                   role="switch"
                   aria-checked={diffEnabled}
                   className={clsx(css.diffSwitch, diffEnabled && css.diffSwitchOn)}
-                  title={diffEnabled ? '切回只读代码视图' : '点击查看 Diff 变更对比'}
+                  title={diffEnabled
+                    ? (meta?.hasChanges ? '当前显示 Diff，点击切回代码编辑器' : '已开启 Diff（当前文件暂无变更），点击切回代码编辑器')
+                    : '点击查看 Diff 变更对比'}
                   onClick={() => setDiffEnabled(v => !v)}
                 >
                   <span className={css.switchTrack} aria-hidden="true"><span className={css.switchThumb} /></span>
@@ -576,6 +765,7 @@ export function FilePreviewPane({ taskId, files, active, hidden, theme, events, 
             <TextPreview
               taskId={taskId}
               file={file}
+              theme={theme}
               revision={revision}
               markdown={kind === 'markdown'}
               markdownSourceMode={markdownSource}
@@ -584,11 +774,15 @@ export function FilePreviewPane({ taskId, files, active, hidden, theme, events, 
               packages={packages}
               diffEnabled={diffEnabled}
               hunkCursor={hunkCursor}
+              draft={draft}
+              saveTriggerSeq={saveSeqByUrl[file.url] ?? 0}
+              revertTriggerSeq={revertSeqByUrl[file.url] ?? 0}
+              onDraftChange={handleDraftChange}
               onMeta={handleMeta}
             />
           )
           : kind === 'plugin' && module ? <OfficeFrame key={module.owner + ':' + module.page + ':' + (refresh[file.url] ?? 0)} file={file} owner={module.owner} page={module.page} theme={theme} revision={module.slotId === 'cad-viewer' && file.url.includes('/attachments/') ? file.url : revision} />
-          : <CloudArtifactCard file={file} />}
+          : <div className={css.notice}><FileTypeIcon path={file.name} size={28} /><p>{file.name}</p><p>{kind === 'plugin' ? '对应办公插件未启用' : '此文件类型不支持预览'}</p></div>}
       </section>
     })}
   </div>

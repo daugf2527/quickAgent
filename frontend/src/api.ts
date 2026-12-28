@@ -153,6 +153,10 @@ export interface BackendMemorySnapshot {
   readonly peak_rss_bytes: number
   readonly pss_bytes?: number | undefined
   readonly threads?: number | undefined
+  readonly handles?: number | undefined
+  readonly vm_heap_bytes: number
+  readonly db_bytes: number
+  readonly db_wal_bytes: number
   readonly active_tasks: number
 }
 
@@ -164,6 +168,7 @@ export interface PluginMemorySnapshot {
   readonly peak_rss_bytes: number
   readonly pss_bytes?: number | undefined
   readonly threads?: number | undefined
+  readonly handles?: number | undefined
 }
 
 export interface MemoryDiagnosticsSnapshot {
@@ -253,7 +258,7 @@ export interface UsageStatsReport {
   readonly daily: readonly DailyUsageRow[]
 }
 
-export type ProviderApiType = 'openai-completions' | 'openai-responses' | 'anthropic-messages'
+export type ProviderApiType = 'openai-completions' | 'openai-responses' | 'anthropic-messages' | 'google-gemini'
 
 export const REASONING_LEVELS = ['none', 'low', 'medium', 'high', 'xhigh', 'max'] as const
 
@@ -773,10 +778,19 @@ const readPackages = shareRead(() => request<{ packages: SkillPackage[] }>('/age
 }))
 // The health check runs just after the plugin manager has loaded this manifest.
 let manifest: { at: number; data: { packages: SkillPackage[] } } | undefined
+let manifestGen = 0
 async function skillPackages() {
+  const gen = manifestGen
   const data = await readPackages()
-  manifest = { at: Date.now(), data }
+  if (gen === manifestGen) manifest = { at: Date.now(), data }
   return data
+}
+function updatePackagesManifest<T extends { packages: SkillPackage[] }>(promise: Promise<T>): Promise<T> {
+  return promise.then(data => {
+    manifestGen += 1
+    manifest = { at: Date.now(), data }
+    return data
+  })
 }
 
 export const api = {
@@ -815,13 +829,13 @@ export const api = {
   skillPackages,
   healthPackages: () => manifest && Date.now() - manifest.at < 2000
     ? Promise.resolve(manifest.data) : skillPackages(),
-  installPackage: (path: string) => post<{ packages: SkillPackage[] }>('/agent/skill-packages', { path }),
-  connectRemotePackage: (url: string, token: string) => post<{ packages: SkillPackage[] }>('/agent/skill-packages/remote', { url, token }),
+  installPackage: (path: string) => updatePackagesManifest(post<{ packages: SkillPackage[] }>('/agent/skill-packages', { path })),
+  connectRemotePackage: (url: string, token: string) => updatePackagesManifest(post<{ packages: SkillPackage[] }>('/agent/skill-packages/remote', { url, token })),
   pluginSession: <T>(id: string, payload: unknown) => post<T>(`/agent/skill-packages/${encodeURIComponent(id)}/session`, payload),
   pluginService: <T>(id: string, payload: unknown) => post<T>(`/agent/skill-packages/${encodeURIComponent(id)}/service`, payload),
-  reloadPackage: (id: string) => post<{ packages: SkillPackage[] }>(`/agent/skill-packages/${encodeURIComponent(id)}/reload`, {}),
-  removePackage: (id: string) => request<{ packages: SkillPackage[] }>(`/agent/skill-packages/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  setPackageEnabled: (id: string, enabled: boolean) => post<{ packages: SkillPackage[] }>(`/agent/skill-packages/${encodeURIComponent(id)}/enabled`, { enabled }),
+  reloadPackage: (id: string) => updatePackagesManifest(post<{ packages: SkillPackage[] }>(`/agent/skill-packages/${encodeURIComponent(id)}/reload`, {})),
+  removePackage: (id: string) => updatePackagesManifest(request<{ packages: SkillPackage[] }>(`/agent/skill-packages/${encodeURIComponent(id)}`, { method: 'DELETE' })),
+  setPackageEnabled: (id: string, enabled: boolean) => updatePackagesManifest(post<{ packages: SkillPackage[] }>(`/agent/skill-packages/${encodeURIComponent(id)}/enabled`, { enabled })),
   skillTool: <T>(id: string, name: string, payload: unknown, signal?: AbortSignal) => post<T>(`/agent/skill-packages/${encodeURIComponent(id)}/tools/${encodeURIComponent(name)}`, payload, signal),
   info: () => request<AgentInfo>('/agent/info'),
   listTasks: async (limit = 50) => (await request<{ tasks: Task[] }>(`/agent/tasks?limit=${limit}`)).tasks,

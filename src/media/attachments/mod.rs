@@ -30,6 +30,46 @@ pub const MAX_BYTES: usize = 512 * 1024 * 1024;
 pub const MAX_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
 pub const PROJECT_MAX_FILE_BYTES: u64 = 1024 * 1024 * 1024;
 pub const MAX_FILES: usize = 100;
+
+#[derive(Debug, Clone)]
+pub struct AttachmentTooLarge(pub String);
+
+impl std::fmt::Display for AttachmentTooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for AttachmentTooLarge {}
+
+fn files_equal(a: &FsPath, b: &FsPath) -> Result<bool> {
+    use std::io::Read;
+    if a.metadata()?.len() != b.metadata()?.len() {
+        return Ok(false);
+    }
+    let mut fa = std::fs::File::open(a)?;
+    let mut fb = std::fs::File::open(b)?;
+    let mut ba = [0u8; 64 * 1024];
+    let mut bb = [0u8; 64 * 1024];
+    loop {
+        let na = fa.read(&mut ba)?;
+        let mut read_b = 0;
+        while read_b < na {
+            let nb = fb.read(&mut bb[read_b..na])?;
+            if nb == 0 {
+                return Ok(false);
+            }
+            read_b += nb;
+        }
+        if na == 0 {
+            let nb = fb.read(&mut bb[..1])?;
+            return Ok(nb == 0);
+        }
+        if ba[..na] != bb[..na] {
+            return Ok(false);
+        }
+    }
+}
 #[cfg(test)]
 pub const DOCUMENT_EXTENSIONS: &[&str] = &[
     "png", "jpg", "jpeg", "webp", "pdf", "docx", "pptx", "txt", "md",
@@ -82,10 +122,12 @@ pub(super) fn path(root: &FsPath, id: &str) -> Result<PathBuf> {
     Ok(root.join(".codex-workspace-mcp/attachments/v1").join(hash))
 }
 fn check(bytes: &[u8], name: &str, extensions: Option<&[String]>) -> Result<String> {
-    ensure!(
-        !bytes.is_empty() && bytes.len() <= MAX_BYTES,
-        "附件必须非空且不超过 512 MiB"
-    );
+    if bytes.is_empty() {
+        anyhow::bail!("附件必须非空且不超过 512 MiB");
+    }
+    if bytes.len() > MAX_BYTES {
+        return Err(AttachmentTooLarge("附件必须非空且不超过 512 MiB".into()).into());
+    }
     let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     if let Some(allowed) = extensions {
         ensure!(
@@ -179,7 +221,7 @@ pub(crate) fn mirror_upload(root: &FsPath, task: &str, id: &str, name: &str) -> 
     for attempt in 0..2 {
         if let Ok(meta) = target.symlink_metadata() {
             ensure!(meta.file_type().is_file(), "invalid upload destination");
-            if meta.len() == source.metadata()?.len() && std::fs::read(&target)? == std::fs::read(&source)? {
+            if files_equal(&target, &source)? {
                 return Ok(target);
             }
         } else {
@@ -188,7 +230,9 @@ pub(crate) fn mirror_upload(root: &FsPath, task: &str, id: &str, name: &str) -> 
             match tmp.persist_noclobber(&target) {
                 Ok(_) => return Ok(target),
                 Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
-                    if std::fs::read(&target)? == std::fs::read(&source)? { return Ok(target); }
+                    if files_equal(&target, &source)? {
+                        return Ok(target);
+                    }
                 }
                 Err(e) => return Err(e.into()),
             }
@@ -234,7 +278,9 @@ fn store_on(
 }
 pub fn encoded(state: &AgentServiceState, task: &str, input: &Value) -> Result<Value> {
     let encoded = input["data"].as_str().context("file data required")?;
-    ensure!(encoded.len() <= MAX_BYTES * 4 / 3 + 4, "附件超过 512 MiB");
+    if encoded.len() > MAX_BYTES * 4 / 3 + 4 {
+        return Err(AttachmentTooLarge("附件超过 512 MiB".into()).into());
+    }
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(encoded)
         .context("invalid file encoding")?;
@@ -342,10 +388,14 @@ pub(crate) fn admit_parts(
                     _ => anyhow::bail!("unsupported image mediaType"),
                 };
                 let encoded = part["data"].as_str().context("image data required")?;
-                ensure!(encoded.len() <= MAX_BYTES * 4 / 3 + 4, "image too large");
+                if encoded.len() > MAX_BYTES * 4 / 3 + 4 {
+                    return Err(AttachmentTooLarge("附件超过 512 MiB".into()).into());
+                }
                 let bytes = base64::engine::general_purpose::STANDARD.decode(encoded)?;
                 total += bytes.len() as u64;
-                ensure!(total <= MAX_TOTAL_BYTES, "附件总量超过 512 MiB");
+                if total > MAX_TOTAL_BYTES {
+                    return Err(AttachmentTooLarge("附件总量超过 512 MiB".into()).into());
+                }
                 let default_name = format!("image.{ext}");
                 let saved = store_on(
                     c,
@@ -375,7 +425,9 @@ pub(crate) fn admit_parts(
                 );
                 check(&b, r["name"].as_str().context("missing name")?, policy)?;
                 total += b.len() as u64;
-                ensure!(total <= MAX_TOTAL_BYTES, "附件总量超过 512 MiB");
+                if total > MAX_TOTAL_BYTES {
+                    return Err(AttachmentTooLarge("附件总量超过 512 MiB".into()).into());
+                }
                 c.execute(
                     "UPDATE agent_attachments SET turn=?2 WHERE receipt=?1 AND turn IS NULL",
                     params![receipt, turn],
@@ -849,7 +901,9 @@ pub async fn store_binary_stream(
         .and_then(|h| h.to_str().ok())
         .and_then(|s| s.parse::<usize>().ok())
     {
-        ensure!(len <= MAX_BYTES, "附件超过 512 MiB");
+        if len > MAX_BYTES {
+            return Err(AttachmentTooLarge("附件超过 512 MiB".into()).into());
+        }
     }
     let folder = state
         .workspace
@@ -869,7 +923,9 @@ pub async fn store_binary_stream(
         while let Some(chunk) = stream.next().await {
             let chunk = chunk?;
             size += chunk.len();
-            ensure!(size <= MAX_BYTES, "附件超过 512 MiB");
+            if size > MAX_BYTES {
+                return Err(AttachmentTooLarge("附件超过 512 MiB".into()).into());
+            }
             file.write_all(&chunk).await?;
         }
         file.sync_all().await?;
@@ -914,15 +970,22 @@ pub async fn upload(
     .await;
     match result{Ok::<Value,anyhow::Error>(value)=>Json(json!({"ok":true,"value":value})).into_response(),Err(e)=>Json(json!({"ok":false,"error":{"code":"session/attachment-invalid","message":e.to_string(),"details":{}}})).into_response()}
 }
+#[derive(Deserialize, Default)]
+pub struct AttachmentDownloadQuery {
+    convert: Option<String>,
+}
+
 pub async fn download(
     State(state): State<AgentServiceState>,
     Path((task, receipt)): Path<(String, String)>,
+    Query(query): Query<AttachmentDownloadQuery>,
     method: axum::http::Method,
     headers: axum::http::HeaderMap,
 ) -> Response {
-    use crate::server::file_stream;
+    use crate::server::{agent_service::office_files, file_stream};
     let root = state.workspace.root().to_path_buf();
-    let result = tokio::task::spawn_blocking(move || -> Result<_> {
+    let convert = office_files::query_wants_convert(query.convert.as_deref());
+    let result = tokio::task::spawn_blocking(move || -> Result<(std::fs::File, String)> {
         ensure!(crate::server::plugin_sessions::owner(&root, &task)?.is_none(),
             "Use authenticated plugin resources");
         let c = agent_service::open_db(&root)?;
@@ -932,7 +995,22 @@ pub async fn download(
         } else { receipt };
         let (reference, media, _) = row(&c, &task, &receipt)?;
         let id = reference["attachmentId"].as_str().context("invalid attachment reference")?;
+        let name = reference["name"].as_str().unwrap_or("attachment");
         let disk = path(&root, id)?;
+        if convert && office_files::legacy_target_extension(FsPath::new(name)).is_some() {
+            let ext = FsPath::new(name)
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_default();
+            let dir = tempfile::tempdir()?;
+            let staged = dir.path().join(format!("source.{ext}"));
+            std::fs::copy(&disk, &staged)?;
+            let (converted, target_ext) = office_files::convert_legacy_office_file(&staged)
+                .map_err(|(_, msg)| anyhow::anyhow!(msg))?;
+            let file = std::fs::File::open(&converted)?;
+            return Ok((file, office_files::ooxml_mime_for_ext(target_ext).to_owned()));
+        }
         // Content-addressed storage is written by the upload path. Open the
         // scoped blob directly so a range does not require a full hash pass.
         Ok((file_stream::open_regular(&root, disk.strip_prefix(&root)?)?, media))

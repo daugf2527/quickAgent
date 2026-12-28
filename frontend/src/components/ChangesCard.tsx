@@ -322,6 +322,7 @@ export function ChangesCard({
                       new URLSearchParams({
                         mode: 'preview',
                         workspacePath: selected,
+                        theme: document.body.hasAttribute('data-ds-dark-theme') ? 'dark' : 'light',
                         file:
                           '/agent/tasks/' +
                           encodeURIComponent(taskId) +
@@ -330,6 +331,7 @@ export function ChangesCard({
                         name: selected.split(/[\\/]/u).pop() || selected,
                       }).toString()
                     }
+                    sandbox="allow-scripts allow-same-origin"
                     style={{ width: '100%', height: '72vh', border: 0, borderRadius: 8, background: '#0f172a' }}
                     title={`CAD 矢量预览 - ${selected}`}
                   />

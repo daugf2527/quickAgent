@@ -1025,7 +1025,7 @@ fn build_pdf_doc(raw_text: &str, mut warnings: Vec<String>) -> ParsedDocument {
 
     if low_text_pages > 0 {
         warnings.push(format!(
-            "检测到 {low_text_pages}/{page_count} 页文字较少（可能为扫描件或整页图表），可传 page_index 渲染为图片给 vision.analyze_images 查看。"
+            "检测到 {low_text_pages}/{page_count} 页文字较少（可能为扫描件或整页图表），可传 page_index 渲染为图片给 vision.view_image 查看。"
         ));
     }
 

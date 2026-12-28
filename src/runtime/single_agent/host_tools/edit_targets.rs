@@ -113,7 +113,20 @@ fn external_root(paths: &[(String, PathBuf)], explicit: Option<&Path>) -> Result
     Ok(root.or(shared).context(SPLIT)?.to_owned())
 }
 
-pub(in crate::runtime::single_agent) fn resolve_edits(main: &Path, name: &str, args: &mut Value) -> Result<Option<EditTargets>> {
+pub(in crate::runtime::single_agent) fn resolve_edits(
+    main: &Path,
+    name: &str,
+    args: &mut Value,
+) -> Result<Option<EditTargets>> {
+    resolve_edits_with_source_base(main, None, name, args)
+}
+
+pub(in crate::runtime::single_agent) fn resolve_edits_with_source_base(
+    main: &Path,
+    source_base: Option<&Path>,
+    name: &str,
+    args: &mut Value,
+) -> Result<Option<EditTargets>> {
     let slots: Vec<String> = match name {
         "apply_edits" => {
             let files = args["files"].as_array().context("files must be an array")?;
@@ -166,7 +179,8 @@ pub(in crate::runtime::single_agent) fn resolve_edits(main: &Path, name: &str, a
     };
     let source = if name == "copy_path" {
         let path = resolve(base, args["from"].as_str().context("missing copy source")?)?;
-        protect(&main, &path)?;
+        let protect_root = source_base.unwrap_or(&main);
+        protect(protect_root, &path)?;
         args["from"] = json!(display_path(&path));
         Some(path)
     } else {

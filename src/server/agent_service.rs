@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 
 mod db;
 mod external;
-mod office_files;
+pub(crate) mod office_files;
 mod routes;
 mod streaming;
 mod tools;
