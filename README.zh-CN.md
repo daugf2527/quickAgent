@@ -65,7 +65,7 @@ https://github.com/user-attachments/assets/84df99ef-478b-4878-b971-283a52ba0b6a
 | **3D 与创意设计** | **3D Studio**（`qa-3d-core`, `qa-3d-renderer`）<br/>**Design Studio**（`qa-plugin-design`） | 纯 Rust 建模（布尔、倒角、旋转成形、弯曲/锥化、Catmull-Clark、**13 种语义选面/选边选择器**）、**BVH 整场体检与装配接触图**、节点图、骨骼、物理、时间轴、WGSL GPU 路径追踪与去噪；交互式矢量与插画设计工作台。 |
 | **记忆与自主架构** | **寄居蟹向量底座**（`qa-hermitcrab`）<br/>**蓝图知识图谱**（`blueprint`）<br/>**内核观察者**（`observer_daemon`） | 底层纯 CPU 全仓代码符号向量（实时 `file:Lstart-Lend` 行号）+ SQLite 工作/碎聊天记忆 + 本地老师模型异步补课；顶层 UE 风格交互式蓝图画布 + 可执行 JS 知识类 + 双向向量绑定与盲区自愈；双脑自主监工。 |
 | **研发与基础设施** | **原生编辑器 + LSP + 终端**<br/>**Git 工作台** · **数据库工作台** · **SSH 工作台** | Rust/TS/Go/Python 四语言符号与调用流索引；提交图谱与暂存管理；**库-码联合血缘与脏数据诊治图**（自动定位漂移表、僵尸列与源码精确行号）；带实时环形缓冲、SFTP 与静默超时兜底的 SSH 运维。 |
-| **Office 与文档套件** | **Word** · **Excel** · **PowerPoint** · **PDF** · **Markdown** | **100% 自研原生 Office 套件（零 LibreOffice / 零 MS Office 依赖）**——免装任何第三方办公软件，支持文档/表格/演示文稿/PDF 的结构化读写与实时可视化协作预览。 |
+| **Office 与文档套件** | **Word** · **Excel** · **PowerPoint** · **PDF** · **Markdown** | **100% 自研原生 Office 套件（零 LibreOffice / 零 MS Office 依赖）**——涵盖 Word 上下文表格栏与 **Typst 一键排版 PDF**、Excel 格式刷/实时公式/条件色阶/视图控制、PPT 参考线/均分/SVG 直编原生幻灯片、PDF 单页/连续/双页/护眼阅读与批注，与 AI 实时同屏协作。 |
 | **垂直领域与宿主性能实证** | **医疗影像工作台**（`qa-plugin-medical`）<br/>**三核复古游戏机**（`qa-plugin-nes`）<br/>**开放插件与 JS-VM 生态** | 证明纯 Rust 原生插件宿主的性能上限：16-bit HU 专业医疗 DICOM 影像工作台、内置 **60fps 纯 Rust 三核复古游戏机（FC 红白机 + GBA 掌机 + FBNeo 街机 · xBRZ 4× · 1P~4P 联机与手机网页手柄）**，以及开放插件/MCP 与可复用 Rust JS-VM（`qa-agent-vm`）生态——已被社区热门项目 [**卖鱼佬 CAD（`maiyulao-cad`）**](https://github.com/daugf2527/maiyulao-cad) 采用。 |
 
 ### 界面实拍预览
@@ -73,8 +73,12 @@ https://github.com/user-attachments/assets/84df99ef-478b-4878-b971-283a52ba0b6a
 | 3D Studio（纯 Rust WGSL PBR 与 GPU 路径追踪） | 蓝图知识图谱（UE 风格交互式画布） |
 | :---: | :---: |
 | ![3D Studio](docs/assets/showcase/studio-3d.png) | ![蓝图工作台](docs/assets/showcase/workbench-blueprint.png) |
-| **库-码联合体检与脏数据诊治图** | **10 合 1 原生创作台矩阵** |
+| **库-码联合体检与脏数据诊治图** | **11 合 1 原生创作台矩阵** |
 | ![库码诊治图](docs/assets/showcase/studio-db-diagnosis.png) | ![创作台矩阵](docs/assets/showcase/studio-office.png) |
+| **Word 文档工作台（上下文表格工具 · 动态目录 · Typst PDF）** | **Excel 表格工作台（格式刷 · 实时公式 · 条件色阶与视图）** |
+| ![Word 文档工作台](docs/assets/showcase/studio-word.png) | ![Excel 表格工作台](docs/assets/showcase/studio-excel.png) |
+| **PPT 演示工作台（参考线 · 等距均分 · SVG 直编原生形状）** | **PDF 阅读与批注工作台（单页 / 连续 / 双页 · 护眼模式）** |
+| ![PPT 演示工作台](docs/assets/showcase/studio-ppt.png) | ![PDF 阅读与批注工作台](docs/assets/showcase/studio-pdf.png) |
 | **Git 研发工作台与提交图谱** | **AI SSH 远程终端与 SFTP 浏览器** |
 | ![Git 工作台](docs/assets/showcase/workbench-dev.png) | ![SSH 工作台](docs/assets/showcase/workbench-ssh.png) |
 | **Design Studio（矢量与插画设计台）** | **原生宿主实证：60fps 纯 Rust 三核复古游戏机** |

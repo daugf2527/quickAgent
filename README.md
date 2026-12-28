@@ -65,7 +65,7 @@ QuickAgent treats every domain as a **first-class native Studio** that both huma
 | **3D & Creative** | **3D Studio** (`qa-3d-core`, `qa-3d-renderer`)<br/>**Design Studio** (`qa-plugin-design`) | Pure-Rust modeling (boolean, bevel, lathe, bend/taper, Catmull-Clark, **13 semantic face/edge selectors**), **BVH scene lint & contact graph**, node graphs, skeletal rig, physics, timeline, WGSL GPU path tracer & denoiser; interactive vector & illustration studio. |
 | **Memory & Architecture** | **HermitCrab Vector Base** (`qa-hermitcrab`)<br/>**Blueprint CodeKG** (`blueprint`)<br/>**Observer Daemon** (`observer_daemon`) | Bottom-layer pure-CPU code symbol vectors (live `file:Lstart-Lend`) + SQLite work/chat memories + local Teacher LLM self-asking; top-layer UE-style interactive knowledge graph canvas + executable JS classes + bidirectional bindings & blind-spot detection; dual-brain autonomous supervision. |
 | **Engineering & Infra** | **Code Editor + LSP + Terminal**<br/>**Git Workbench** · **Database Studio** · **SSH Workbench** | 4-language symbol & call-flow index (Rust/TS/Go/Python); commit graph & staging UI; **DB-to-code schema lineage & dirty-data diagnosis graph** (pinpointing drift, zombie columns & exact source lines); live SSH terminal ring-buffer + SFTP + idle-timeout guard. |
-| **Office & Documents** | **Word** · **Excel** · **PowerPoint** · **PDF** · **Markdown** | **100% self-built Office suite (Zero LibreOffice / Zero MS Office)** — native viewing, structured editing, and live AI co-authoring without external office dependencies or broken markdown dumps. |
+| **Office & Documents** | **Word** · **Excel** · **PowerPoint** · **PDF** · **Markdown** | **100% self-built Office suite (Zero LibreOffice / Zero MS Office)** — native visual editors with contextual table tools, **Typst PDF export**, format painters, formula/heatmap views, alignment guides, eye-care multi-page PDF reader, and live AI co-authoring. |
 | **Vertical & Native Host Proof** | **Medical Studio** (`qa-plugin-medical`)<br/>**Tri-Core Retro Console** (`qa-plugin-nes`)<br/>**Open Plugin & JS-VM Ecosystem** | Proving the native Rust host's headroom: 16-bit HU DICOM medical imaging studio, a **60fps pure-Rust tri-core retro console (FC/NES + GBA + FBNeo arcade · xBRZ 4× · 1P–4P netplay & mobile web gamepad)**, plus an open plugin/MCP SDK and reusable Rust JS-VM (`qa-agent-vm`) adopted by real-world community projects such as [**Maiyulao CAD (`maiyulao-cad`)**](https://github.com/daugf2527/maiyulao-cad). |
 
 ### Visual Tour
@@ -73,8 +73,12 @@ QuickAgent treats every domain as a **first-class native Studio** that both huma
 | 3D Studio (Pure-Rust WGSL PBR & GPU Path Tracer) | Blueprint CodeKG (UE-Style Interactive Canvas) |
 | :---: | :---: |
 | ![3D Studio](docs/assets/showcase/studio-3d.png) | ![Blueprint Workbench](docs/assets/showcase/workbench-blueprint.png) |
-| **DB-to-Code Lineage & Dirty-Data Diagnosis Graph** | **10-in-1 Native Studio Ecosystem** |
+| **DB-to-Code Lineage & Dirty-Data Diagnosis Graph** | **11-in-1 Native Studio Ecosystem** |
 | ![DB Diagnosis Graph](docs/assets/showcase/studio-db-diagnosis.png) | ![Studio Ecosystem](docs/assets/showcase/studio-office.png) |
+| **Word Studio (Contextual Table Tools · Dynamic TOC · Typst PDF)** | **Excel Studio (Format Painter · Live Formulas · Heatmap & Views)** |
+| ![Word Studio](docs/assets/showcase/studio-word.png) | ![Excel Studio](docs/assets/showcase/studio-excel.png) |
+| **PowerPoint Studio (Alignment Guides · Distribution · SVG-to-PPTX)** | **PDF Studio (Single / Continuous / Two-Page · Eye-Care & Annotate)** |
+| ![PowerPoint Studio](docs/assets/showcase/studio-ppt.png) | ![PDF Studio](docs/assets/showcase/studio-pdf.png) |
 | **Git Workbench & Commit Graph** | **AI SSH Workbench & SFTP Browser** |
 | ![Git Workbench](docs/assets/showcase/workbench-dev.png) | ![SSH Workbench](docs/assets/showcase/workbench-ssh.png) |
 | **Design Studio (Vector & Illustration)** | **Native Host Proof: 60fps Tri-Core Retro Console (FC/GBA/FBNeo)** |
