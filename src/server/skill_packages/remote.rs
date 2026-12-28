@@ -363,7 +363,7 @@ pub(crate) async fn connect_user(mut config: Config, require_binding: bool) -> R
             .context("tool name required")?
             .to_owned();
         ensure!(
-            !raw.is_empty() && raw.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+            !raw.is_empty() && raw.chars().all(|c| c.is_alphanumeric() || c == '_'),
             "invalid remote tool name"
         );
         ensure!(crate::runtime::agent_program::libraries::identifier(&raw) && !crate::runtime::agent_program::libraries::reserved(&raw), "remote tool is not a valid library method");

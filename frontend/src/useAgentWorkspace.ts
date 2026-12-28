@@ -13,7 +13,7 @@ import { useAgentApi } from './host/runtime.tsx'
 import { t } from './i18n.ts'
 import { useSession } from './useSession.ts'
 
-export type SettingsTab = 'general' | 'models' | 'tools' | 'plugins'
+export type SettingsTab = 'general' | 'models' | 'tools' | 'usage' | 'plugins' | 'diagnostics'
 
 type ModelPick = Readonly<{ model: string; provider: string }>
 
@@ -101,10 +101,11 @@ export function useAgentWorkspace() {
   }, [changeSidebarMode])
   const addWorkspace = useCallback(async (path: string, title?: string, upload?: (project: string) => Promise<void>, resume?: string) => {
     const project = resume ? { path: resume } : await api.addProject(path.trim(), title?.trim())
-    if (upload) {
-      await upload(project.path)
+    try {
+      if (upload) await upload(project.path)
+    } finally {
+      await refreshProjects()
     }
-    await refreshProjects()
     selectWorkspace(project.path)
     setFolderDialogOpen(false)
   }, [api, refreshProjects, selectWorkspace])

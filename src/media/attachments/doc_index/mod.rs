@@ -333,7 +333,18 @@ pub(crate) fn load_or_parse_attachment(
         return Ok((cached, true));
     }
     let blob = super::path(root, attachment_id)?;
-    let doc = parse_from_disk(&blob, name, &ext)?;
+    let _temp_dir;
+    let input = if matches!(ext.as_str(), "dwg" | "dxf") {
+        let dir = tempfile::tempdir().context("failed to create temporary CAD staging dir")?;
+        let staged = dir.path().join(format!("drawing.{ext}"));
+        std::fs::copy(&blob, &staged).context("failed to stage CAD attachment with extension")?;
+        _temp_dir = Some(dir);
+        staged
+    } else {
+        _temp_dir = None;
+        blob
+    };
+    let doc = parse_from_disk(&input, name, &ext)?;
     save_cached(root, attachment_id, &ext, &doc);
     Ok((doc, false))
 }

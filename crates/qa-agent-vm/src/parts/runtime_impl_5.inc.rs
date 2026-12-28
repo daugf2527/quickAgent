@@ -883,6 +883,8 @@ pub(crate) fn is_parallel_safe_async_tool(name: &str) -> bool {
             | "read_program_guide"
             | "list_skills"
             | "read_skill"
+            | "list_agent_roles"
+            | "list_agent_teams"
             // Built-in plugin read-only I/O (web, SSH, DB, code_index, blueprint, daily_report, remote git)
             | "web__search"
             | "web__fetch"

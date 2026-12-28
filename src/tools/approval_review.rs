@@ -21,6 +21,21 @@ pub(crate) enum Verdict {
     Ask(String),
 }
 
+const REVIEW_TIMEOUT_SECS: u64 = 30;
+const REVIEW_MAX_ATTEMPTS: usize = 3;
+const REVIEW_BACKOFF_MS: [u64; 2] = [1_000, 3_000];
+const REVIEW_MAX_RETRY_AFTER_SECS: u64 = 5;
+
+fn is_transient_review_error(error: &anyhow::Error) -> bool {
+    if let Some(failure) = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<crate::media::visual_probe::HttpModelFailure>())
+    {
+        return matches!(failure.status, 408 | 429) || (500..600).contains(&failure.status);
+    }
+    crate::model::model_transport::is_retryable_stream_transport_error(error)
+}
+
 /// The reviewer's decision about one operation.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn review(
@@ -57,33 +72,64 @@ pub(crate) async fn review(
         {"role":"system","content":PROMPT},
         {"role":"user","content":operation}]});
     let body = build_wire_body(state, &review_model, &chat_body);
-    let request_id = crate::server::agent_service::uuid_like();
-    let log = crate::model::model_transport::ModelRequestLog::for_agent(
-        state,
-        json!({"actor":"approval_reviewer","request_id":request_id,"task_id":task,
-            "provider":state.provider_name,"model":review_model}),
-        &body,
-    ).await;
-    log.sending();
-    let pending = async {
-        let response = crate::model::anthropic_messages::send_for_model(
-            state,
-            &review_model,
-            task,
-            "",
-            &body,
-        )
-            .header("x-client-request-id", request_id.as_str())
-            .send()
-            .await?;
-        log.headers(&response);
-        let response = crate::media::visual_probe::successful_response(response).await?;
-        let completed = crate::model::model_transport::consume_response(response, &log).await?;
-        Ok(parse(completed.message["content"].as_str().unwrap_or_default()))
+    let policy = crate::model::model_transport::TimeoutPolicy {
+        headers: std::time::Duration::from_secs(REVIEW_TIMEOUT_SECS),
+        first_output: std::time::Duration::from_secs(REVIEW_TIMEOUT_SECS),
+        idle: std::time::Duration::from_secs(REVIEW_TIMEOUT_SECS),
     };
-    let result = log.watch(pending, cancel, crate::model::model_transport::TimeoutPolicy::default()).await;
-    log.finish(if result.is_ok() { "completed" } else { "failed" }, result.as_ref().err());
-    result
+    let mut last_err: Option<anyhow::Error> = None;
+    for attempt in 0..REVIEW_MAX_ATTEMPTS {
+        let request_id = crate::server::agent_service::uuid_like();
+        let log = crate::model::model_transport::ModelRequestLog::for_agent(
+            state,
+            json!({"actor":"approval_reviewer","request_id":request_id,"task_id":task,
+                "provider":state.provider_name,"model":review_model,"attempt":attempt + 1}),
+            &body,
+        ).await;
+        log.sending();
+        let pending = async {
+            let response = crate::model::anthropic_messages::send_for_model(
+                state,
+                &review_model,
+                task,
+                "",
+                &body,
+            )
+                .header("x-client-request-id", request_id.as_str())
+                .send()
+                .await?;
+            log.headers(&response);
+            let response = crate::media::visual_probe::successful_response(response).await?;
+            let completed = crate::model::model_transport::consume_response(response, &log).await?;
+            Ok(parse(completed.message["content"].as_str().unwrap_or_default()))
+        };
+        let result = log.watch(pending, cancel, policy).await;
+        let retry_after = log.retry_after();
+        log.finish(if result.is_ok() { "completed" } else { "failed" }, result.as_ref().err());
+        match result {
+            Ok(verdict) => return Ok(verdict),
+            Err(error) => {
+                let retryable = attempt + 1 < REVIEW_MAX_ATTEMPTS
+                    && !cancel.is_cancelled()
+                    && is_transient_review_error(&error);
+                last_err = Some(error);
+                if !retryable {
+                    break;
+                }
+                let default_delay = std::time::Duration::from_millis(
+                    REVIEW_BACKOFF_MS.get(attempt).copied().unwrap_or(3_000),
+                );
+                let delay = retry_after
+                    .map(|d| d.min(std::time::Duration::from_secs(REVIEW_MAX_RETRY_AFTER_SECS)))
+                    .unwrap_or(default_delay);
+                tokio::select! {
+                    _ = cancel.cancelled() => break,
+                    _ = tokio::time::sleep(delay) => {}
+                }
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("approval review failed")))
 }
 
 /// The user's own words in this task, which the operation must serve.
@@ -268,5 +314,37 @@ mod tests {
         let gemini_wire = build_wire_body(&gemini_state, "gemini-3-flash", &chat);
         assert!(gemini_wire.get("contents").is_some(), "Gemini API must use `contents`: {gemini_wire}");
         assert!(gemini_wire.get("messages").is_none(), "Gemini API must not send `messages`: {gemini_wire}");
+    }
+
+    #[test]
+    fn transient_error_detection_uses_typed_http_status_and_io_errors() {
+        use crate::media::visual_probe::HttpModelFailure;
+
+        let e_timeout: anyhow::Error = std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "connection timed out",
+        )
+        .into();
+        let e_reset: anyhow::Error = std::io::Error::new(
+            std::io::ErrorKind::ConnectionReset,
+            "reset",
+        )
+        .into();
+        let e_502: anyhow::Error = HttpModelFailure { status: 502, body: String::new() }.into();
+        let e_429: anyhow::Error = HttpModelFailure { status: 429, body: String::new() }.into();
+        let e_408: anyhow::Error = HttpModelFailure { status: 408, body: String::new() }.into();
+        let e_401: anyhow::Error = HttpModelFailure { status: 401, body: String::new() }.into();
+        let e_403: anyhow::Error = HttpModelFailure { status: 403, body: String::new() }.into();
+        let e_400: anyhow::Error = HttpModelFailure { status: 400, body: String::new() }.into();
+
+        assert!(is_transient_review_error(&e_timeout));
+        assert!(is_transient_review_error(&e_reset));
+        assert!(is_transient_review_error(&e_502));
+        assert!(is_transient_review_error(&e_429));
+        assert!(is_transient_review_error(&e_408));
+        assert!(!is_transient_review_error(&e_401));
+        assert!(!is_transient_review_error(&e_403));
+        assert!(!is_transient_review_error(&e_400));
+        assert!(!is_transient_review_error(&anyhow::anyhow!("cancelled")));
     }
 }

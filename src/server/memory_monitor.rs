@@ -288,6 +288,13 @@ pub async fn memory_diagnostics_handler(
     Json(monitor.sample(&agent_state))
 }
 
+pub async fn memory_reclaim_handler(
+    State((monitor, agent_state)): State<(MemoryMonitor, AgentServiceState)>,
+) -> Json<MemoryDiagnosticsSnapshot> {
+    crate::memory_trim::reclaim_memory();
+    Json(monitor.sample(&agent_state))
+}
+
 fn bytes_to_mb_rounded(bytes: u64) -> f64 {
     ((bytes as f64 / (1024.0 * 1024.0)) * 10.0).round() / 10.0
 }
@@ -526,6 +533,8 @@ Pss:               81920 kB\n";
         let snap = monitor.sample(&state);
         assert_eq!(snap.backend.pid, std::process::id());
         assert!(snap.backend.rss_bytes > 0);
+        let serialized = serde_json::to_value(&snap).unwrap();
+        assert!(serialized["backend"]["vm_heap_bytes"].is_u64());
         assert!(snap.total_peak_rss_bytes >= snap.total_rss_bytes);
         assert!(snap.alert);
         let _ = std::fs::remove_dir_all(root);

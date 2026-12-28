@@ -116,6 +116,13 @@ pub(super) async fn proxy_rust_tool(
                     let bad =
                         super::question_evidence::render_human_citations(&mut comment, &checks);
                     if !bad.is_empty() {
+                        tracing::warn!(
+                            task = %s.task,
+                            turn = s.turn,
+                            tool = tool_name,
+                            intercepted = ?bad,
+                            "Intercepted unverified citation ids in docx track-changes comment"
+                        );
                         intercepted_comment_citations.extend(bad);
                     }
                     if comment != raw_c {
@@ -492,7 +499,12 @@ pub(super) async fn proxy_rust_tool(
                 result = value;
                 is_error = false;
             }
-            _ => {}
+            Ok(other) => {
+                result["alternative_error"] = other;
+            }
+            Err(err) => {
+                result["alternative_error"] = json!(format!("{err:#}"));
+            }
         }
     }
     if !is_error
@@ -653,6 +665,7 @@ fn alternate_read(name: &str, args: &Value, error: &Value) -> Option<(&'static s
                             | "as_of_date"
                             | "purpose"
                             | "domain"
+                            | "standard_categories"
                             | "allow_future_preview"
                             | "historical_authorized"
                     )
@@ -1319,5 +1332,57 @@ mod tests {
         );
         assert!(!whole_failed, "{whole}");
         assert_eq!(whole["schemas"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn chat_recovery_duplicate_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("chat-assets");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("review.md"), "review").unwrap();
+        for input in ["chat-assets", "./chat-assets/", r".\chat-assets\"] {
+            assert!(super::is_chat_root_alias(input));
+            let mut args = json!({"path": input, "limit": 2});
+            super::normalize_chat_listing(&root, &mut args);
+            assert_eq!(args, json!({"path": ".", "limit": 2}));
+            let ws = crate::tools::Workspace::new(root.clone()).unwrap();
+            let result = ws.list_dir(serde_json::from_value(args).unwrap()).unwrap();
+            assert!(serde_json::to_string(&result).unwrap().contains("review.md"));
+        }
+        for path in ["../chat-assets", "chat-assets/project", "/chat-assets", r"C:\chat-assets", r"\\?\C:\chat-assets"] {
+            assert!(!super::is_chat_root_alias(path));
+        }
+        let mut request = json!({"path": "chat-assets"});
+        super::normalize_chat_listing(tmp.path(), &mut request);
+        assert_eq!(request["path"], "chat-assets");
+        std::fs::create_dir(root.join("chat-assets")).unwrap();
+        super::normalize_chat_listing(&root, &mut request);
+        assert_eq!(request["path"], "chat-assets");
+    }
+
+    #[test]
+    fn resilience_alternates_are_scoped_read_only() {
+        let fail = json!({"error": "rag-go KG 503"});
+        let mut args = json!({
+            "action": "search_chunks",
+            "library_name": "L",
+            "query": "Q",
+            "doc_ids": ["D"],
+            "as_of_date": "2026-01-01",
+            "standard_categories": ["现行规范"]
+        });
+        let (_, next) = super::alternate_read("查询知识图谱", &args, &fail).unwrap();
+        assert_eq!(next["selected_libraries"], json!(["L"]));
+        assert_eq!(next["image_top_k"], 1);
+        assert_eq!(next["doc_ids"], args["doc_ids"]);
+        assert_eq!(next["as_of_date"], args["as_of_date"]);
+        assert_eq!(next["standard_categories"], args["standard_categories"]);
+        args["chunk_ids"] = json!(["xyz"]);
+        assert!(super::alternate_read("查询知识图谱", &args, &fail).is_none());
+        let doc = json!({"path": "plan.docx"});
+        let binary = json!({"error": "invalid UTF-8"});
+        assert!(super::alternate_read("read_file", &doc, &binary).is_some());
+        assert!(super::alternate_read("write_file", &doc, &binary).is_none());
+        assert!(super::alternate_read("read_file", &doc, &json!({"error": "permission_denied UTF-8"})).is_none());
     }
 }

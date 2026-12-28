@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api, type SettingsData } from '../api.ts'
 import css from './ServiceCheck.module.css'
 
@@ -61,30 +61,35 @@ function sharedChecks(key: string, force: boolean, check: () => Promise<Check[]>
 
 export function ServiceCheck({ settings, model, provider, muted }: Props) {
   const [revision, refresh] = useState(0)
+  const forceNext = useRef(false)
   const [results, setResults] = useState<Check[]>([])
   const [checking, setChecking] = useState(true)
   const [restored, setRestored] = useState(false)
   const [open, setOpen] = useState(false)
   const route = settings?.providers.find(item => item.id === provider)
   const url = route?.url
+  const apiType = route?.api_type
   const configured = !!model && route?.models.includes(model)
   useEffect(() => {
-    if (muted) return
+    if (muted || settings === undefined) return
     let stopped = false
     let timer: number | undefined
     let previousFailure = false
+    const controller = new AbortController()
     setChecking(true)
     setRestored(false)
     setResults([])
     async function run(onlyKnowledge: boolean) {
-      const key = JSON.stringify([provider, model, url, configured, settings?.revision, onlyKnowledge, previousFailure])
-      const checks = await sharedChecks(key, revision > 0, async () => {
-        const signal = AbortSignal.timeout(22000)
+      const force = forceNext.current
+      forceNext.current = false
+      const key = JSON.stringify([provider, model, url, apiType, configured, settings?.revision, onlyKnowledge, previousFailure])
+      const checks = await sharedChecks(key, force, async () => {
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(22000)])
         const tasks = [probe('rag', () => knowledge(!onlyKnowledge || previousFailure, signal))]
         if (!onlyKnowledge) {
           tasks.push(probe('model', async () => {
             if (!provider || !url || !configured || !model) throw new Error('当前模型未配置')
-            const list = await api.discoverModels({ id: provider, url }, signal)
+            const list = await api.discoverModels({ id: provider, url, ...(apiType ? { api_type: apiType } : {}) }, signal)
             if (!list.models.includes(model)) throw new Error('上游目录未列出 ' + model)
             return '模型目录已确认 ' + model + '（未发送对话）'
           }))
@@ -120,8 +125,8 @@ export function ServiceCheck({ settings, model, provider, muted }: Props) {
       timer = window.setTimeout(() => { void run(!retryAll) }, failed || retryAll ? 15000 : 90000)
     }
     timer = window.setTimeout(() => { void run(false) }, 250)
-    return () => { stopped = true; clearTimeout(timer) }
-  }, [provider, model, url, configured, settings?.revision, revision, muted])
+    return () => { stopped = true; controller.abort(); clearTimeout(timer) }
+  }, [provider, model, url, apiType, configured, settings?.revision, settings !== undefined, revision, muted])
   const failed = results.filter(c => c.failed)
   if (muted || (!failed.length && !open)) return null
   const summary = failed.length > 1
@@ -131,7 +136,7 @@ export function ServiceCheck({ settings, model, provider, muted }: Props) {
     <div className={css.row}>
       <span role="status">{checking ? '正在重新检查服务…' : summary}</span>
       <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? '收起诊断' : '诊断详情'}</button>
-      <button type="button" disabled={checking} onClick={() => refresh(v => v + 1)}>重新检查</button>
+      <button type="button" disabled={checking} onClick={() => { forceNext.current = true; refresh(v => v + 1) }}>重新检查</button>
     </div>
     {open && <div className={css.list}>{results.map(c => <div key={c.id}>
       <strong>{c.id}</strong> · {c.failed && impacts[c.id]}{c.detail}

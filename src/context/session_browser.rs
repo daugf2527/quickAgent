@@ -495,9 +495,63 @@ pub(crate) fn task_workspace_from(conn: &Connection, root: &FsPath, task: &str) 
         )
         .optional()?;
     if let Some((path, kind)) = row {
-        let trimmed = path.filter(|p| !p.trim().is_empty());
+        let trimmed = path.as_deref().filter(|p| !p.trim().is_empty());
         if kind == "chat" {
             let dir = private_files(root, task)?;
+            if path.as_deref().map(FsPath::new) != Some(dir.as_path()) {
+                let tx = rusqlite::Transaction::new_unchecked(&conn, rusqlite::TransactionBehavior::Immediate)?;
+                let has_table = |name: &str| {
+                    tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+                        [name],
+                        |r| r.get::<_, bool>(0),
+                    )
+                };
+                if has_table("agent_file_changes")? {
+                    let mut stmt = tx.prepare(
+                        "SELECT path, after_bytes FROM agent_file_changes c WHERE task_id=?1
+                         AND reverted=0 AND after_exists=1 AND after_bytes IS NOT NULL
+                         AND turn=(SELECT max(turn) FROM agent_file_changes WHERE task_id=c.task_id AND path=c.path AND reverted=0)",
+                    )?;
+                    let mut rows = stmt.query([task])?;
+                    while let Some(row) = rows.next()? {
+                        let name: String = row.get(0)?;
+                        let rel = FsPath::new(&name);
+                        if !rel.components().all(|p| matches!(p, std::path::Component::Normal(_))) {
+                            continue;
+                        }
+                        let target = dir.join(rel);
+                        let parent = target.parent().context("missing parent")?;
+                        std::fs::create_dir_all(parent)?;
+                        ensure!(parent.canonicalize()?.starts_with(&dir), "invalid session subdirectory");
+                        if !target.try_exists()? {
+                            let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+                            std::io::Write::write_all(&mut tmp, &row.get::<_, Vec<u8>>(1)?)?;
+                            tmp.persist_noclobber(target)?;
+                        }
+                    }
+                }
+                if has_table("agent_attachments")? {
+                    let mut stmt = tx.prepare(
+                        "SELECT attachment_id,reference FROM agent_attachments WHERE task_id=?1 AND turn IS NOT NULL ORDER BY turn,rowid",
+                    )?;
+                    let mut rows = stmt.query([task])?;
+                    while let Some(row) = rows.next()? {
+                        let reference: Value = serde_json::from_str(&row.get::<_, String>(1)?)?;
+                        if let Some(name) = reference["name"].as_str() {
+                            let id: String = row.get(0)?;
+                            if crate::media::attachments::mirror_upload(root, task, &id, name).is_err() {
+                                tracing::warn!(task, "could not restore a legacy attachment");
+                            }
+                        }
+                    }
+                }
+                tx.execute(
+                    "UPDATE agent_session_meta SET workspace=?1 WHERE task_id=?2 AND kind='chat'",
+                    params![dir.to_string_lossy(), task],
+                )?;
+                tx.commit()?;
+            }
             return Ok(dir);
         }
         if let Some(p) = trimmed {
@@ -630,6 +684,7 @@ pub(crate) async fn read_projects(state: &AgentServiceState) -> anyhow::Result<V
 
 #[derive(Deserialize)]
 pub struct ProjectInput {
+    #[serde(default)]
     path: String,
     title: Option<String>,
 }
@@ -638,7 +693,33 @@ pub async fn add_project(
     Json(input): Json<ProjectInput>,
 ) -> Response {
     response((|| {
-        let canonical = std::fs::canonicalize(input.path.trim()).context("项目目录不存在")?;
+        let root = state.workspace.root();
+        let canonical = if input.path.trim().is_empty() {
+            let name = input.title.as_deref().unwrap_or("").trim();
+            ensure!(!name.is_empty() && name.len() <= 240 && !name.starts_with('.') && !name.contains(['/', '\\', ':']) && !name.chars().any(char::is_control), "请填写有效的项目名称");
+            let base = managed_projects(root)?;
+            let parent = base.join(agent_service::uuid_like());
+            std::fs::create_dir(&parent)?;
+            let project = parent.join(name);
+            std::fs::create_dir(&project)?;
+            project
+        } else {
+            let dir = std::fs::canonicalize(input.path.trim()).context("服务器项目目录不存在")?;
+            let host = root.canonicalize()?;
+            ensure!(
+                !dir.starts_with(host.join(".codex-workspace-mcp"))
+                    && !dir.starts_with(host.join("chat-assets"))
+                    && !dir.starts_with(host.join("uploads"))
+                    && (dir == host || !host.starts_with(&dir)),
+                "请选择独立的项目资料目录"
+            );
+            if let Some(base) = std::env::var_os("GROW_CHAT_ASSETS_DIR").filter(|p| !p.is_empty())
+                && let Ok(base) = std::fs::canonicalize(base)
+            {
+                ensure!(!dir.starts_with(&base) && !base.starts_with(&dir), "不可使用会话目录");
+            }
+            dir
+        };
         ensure!(canonical.is_dir(), "请选择项目目录");
         let path = crate::tools::file_edit::strip_verbatim_prefix(&canonical);
         let title = input

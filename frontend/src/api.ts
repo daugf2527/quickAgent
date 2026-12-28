@@ -144,6 +144,113 @@ export interface AgentInfo {
   readonly ready: boolean
   readonly workspace: string
   readonly model: string
+  readonly daily_report_available?: boolean | undefined
+}
+
+export interface BackendMemorySnapshot {
+  readonly pid: number
+  readonly rss_bytes: number
+  readonly peak_rss_bytes: number
+  readonly pss_bytes?: number | undefined
+  readonly threads?: number | undefined
+  readonly active_tasks: number
+}
+
+export interface PluginMemorySnapshot {
+  readonly id: string
+  readonly pid: number
+  readonly port?: number | undefined
+  readonly rss_bytes: number
+  readonly peak_rss_bytes: number
+  readonly pss_bytes?: number | undefined
+  readonly threads?: number | undefined
+}
+
+export interface MemoryDiagnosticsSnapshot {
+  readonly sampled_at_ms: number
+  readonly platform: string
+  readonly warn_threshold_bytes: number
+  readonly alert: boolean
+  readonly backend: BackendMemorySnapshot
+  readonly plugins: readonly PluginMemorySnapshot[]
+  readonly plugins_total_rss_bytes: number
+  readonly plugins_peak_rss_bytes: number
+  readonly total_rss_bytes: number
+  readonly total_peak_rss_bytes: number
+  readonly total_peak_at_ms: number
+}
+
+export type UsageRange = 'today' | '7d' | '30d' | 'all'
+
+export interface CurrencyCost {
+  readonly currency: string
+  readonly amount: number
+  readonly request_count: number
+}
+
+export interface ModelUsageRow {
+  readonly provider: string
+  readonly model: string
+  readonly request_count: number
+  readonly session_count: number
+  readonly input_tokens: number
+  readonly uncached_input_tokens: number
+  readonly cached_tokens: number
+  readonly cache_write_tokens: number
+  readonly output_tokens: number
+  readonly reasoning_tokens: number
+  readonly total_tokens: number
+  readonly cache_hit_pct: number
+  readonly costs: readonly CurrencyCost[]
+  readonly unpriced_requests: number
+  readonly last_used_ms: number
+}
+
+export interface DailyUsageRow {
+  readonly date: string
+  readonly request_count: number
+  readonly input_tokens: number
+  readonly cached_tokens: number
+  readonly output_tokens: number
+  readonly total_tokens: number
+  readonly cache_hit_pct: number
+  readonly costs: readonly CurrencyCost[]
+}
+
+export interface UsageBucketRow {
+  readonly key: string
+  readonly label: string
+  readonly short_label: string
+  readonly request_count: number
+  readonly input_tokens: number
+  readonly cached_tokens: number
+  readonly output_tokens: number
+  readonly total_tokens: number
+  readonly cache_hit_pct: number
+  readonly costs: readonly CurrencyCost[]
+}
+
+export interface UsageStatsReport {
+  readonly range: string
+  readonly bucket_granularity: string
+  readonly generated_at_ms: number
+  readonly request_count: number
+  readonly session_count: number
+  readonly input_tokens: number
+  readonly uncached_input_tokens: number
+  readonly cached_tokens: number
+  readonly cache_write_tokens: number
+  readonly output_tokens: number
+  readonly reasoning_tokens: number
+  readonly total_tokens: number
+  readonly cache_hit_pct: number
+  readonly costs: readonly CurrencyCost[]
+  readonly unpriced_requests: number
+  readonly first_timestamp_ms: number | null
+  readonly last_timestamp_ms: number | null
+  readonly models: readonly ModelUsageRow[]
+  readonly series: readonly UsageBucketRow[]
+  readonly daily: readonly DailyUsageRow[]
 }
 
 export type ProviderApiType = 'openai-completions' | 'openai-responses' | 'anthropic-messages'
@@ -656,6 +763,22 @@ export const projectArchive = (id: string, folder?: string) => {
   return folder === undefined ? request<ArchiveData>(url, { cache: 'no-store' }) : post<ArchiveData>(url, { folder })
 }
 
+// One request per simultaneous group of readers. A rejected request is never reused.
+function shareRead<T>(read: () => Promise<T>) {
+  let pending: Promise<T> | undefined
+  return () => pending ??= read().finally(() => { pending = undefined })
+}
+const readPackages = shareRead(() => request<{ packages: SkillPackage[] }>('/agent/skill-packages', {
+  signal: AbortSignal.timeout(20000),
+}))
+// The health check runs just after the plugin manager has loaded this manifest.
+let manifest: { at: number; data: { packages: SkillPackage[] } } | undefined
+async function skillPackages() {
+  const data = await readPackages()
+  manifest = { at: Date.now(), data }
+  return data
+}
+
 export const api = {
   models: () => request<ModelCatalog>('/agent/models'),
   upload: (id:string,file:File,signal:AbortSignal,onProgress:(percent:number)=>void) => new Promise<{receiptId:string;file:AttachmentRef}>((resolve,reject)=>{
@@ -689,8 +812,9 @@ export const api = {
   notes: (workspace: string) => request<ProjectNotes>(`/agent/notes?workspace=${encodeURIComponent(workspace)}`),
   saveNotes: (workspace: string, content: string) => put<ProjectNotes>('/agent/notes', { workspace, content }),
   addNote: (workspace: string, note: string) => post<ProjectNotes>('/agent/notes', { workspace, note }),
-  skillPackages: () => request<{ packages: SkillPackage[] }>('/agent/skill-packages'),
-  healthPackages: () => request<{ packages: SkillPackage[] }>('/agent/skill-packages'),
+  skillPackages,
+  healthPackages: () => manifest && Date.now() - manifest.at < 2000
+    ? Promise.resolve(manifest.data) : skillPackages(),
   installPackage: (path: string) => post<{ packages: SkillPackage[] }>('/agent/skill-packages', { path }),
   connectRemotePackage: (url: string, token: string) => post<{ packages: SkillPackage[] }>('/agent/skill-packages/remote', { url, token }),
   pluginSession: <T>(id: string, payload: unknown) => post<T>(`/agent/skill-packages/${encodeURIComponent(id)}/session`, payload),
@@ -783,6 +907,10 @@ export const api = {
       { cache: 'no-store', ...(signal ? { signal } : {}) },
     )
   },
+  memoryDiagnostics: () => request<MemoryDiagnosticsSnapshot>('/api/diagnostics/memory', { cache: 'no-store' }),
+  reclaimMemory: () => post<MemoryDiagnosticsSnapshot>('/api/diagnostics/memory/reclaim', {}),
+  usageStats: (range: UsageRange = 'all') =>
+    request<UsageStatsReport>(`/agent/settings/usage?range=${encodeURIComponent(range)}`, { cache: 'no-store' }),
   event: (id: string, seq: number) => request<AgentEvent>(`${task(id)}/events/${seq}`, { cache: 'no-store' }),
   contextDebug: (id: string) => request<{ enabled: boolean }>(`${task(id)}/context-debug`, { cache: 'no-store' }),
   setContextDebug: (id: string, enabled: boolean) => put<{ enabled: boolean }>(`${task(id)}/context-debug`, { enabled }),
@@ -829,7 +957,7 @@ export const api = {
   getSettings: () => request<SettingsData>('/agent/settings/data'),
   saveSettings: (payload: SaveSettingsInput) => put<SettingsData>('/agent/settings/data', payload),
   probeImage: (payload: { revision: string; provider: string; model: string }) => post<{ probe: Record<string, unknown>; settings: SettingsData }>('/agent/settings/probe-image', payload),
-  discoverModels: (input: { id: string; url: string; api_key?: string }, signal?: AbortSignal) =>
+  discoverModels: (input: { id: string; url: string; api_key?: string; api_type?: string }, signal?: AbortSignal) =>
     post<{ models: string[] }>('/agent/settings/discover', input, signal),
   getPlugins: () => request<PluginsSnapshot>('/agent/plugins'),
   files: (query: string, taskId?: string, workspace?: string) => {

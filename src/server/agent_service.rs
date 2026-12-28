@@ -243,12 +243,16 @@ impl ActiveTask {
     }
 }
 
+fn new_task_permission() -> PermissionMode {
+    PermissionMode::AutoReview
+}
+
 #[derive(Debug, Deserialize)]
 pub struct CreateTaskRequest {
     pub prompt: String,
     #[serde(default)]
     pub model: Option<String>,
-    #[serde(default)]
+    #[serde(default = "new_task_permission")]
     pub permission_mode: PermissionMode,
 }
 

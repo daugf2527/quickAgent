@@ -211,14 +211,17 @@ impl AgentServices {
         state.listen_addr = Some(addr);
         let runtime = state.runtime.clone();
 
+        let assets = Router::new()
+            .fallback_service(
+                tower_http::services::ServeDir::new(crate::server::agent_web::web_dir().join("assets"))
+                    .precompressed_gzip(),
+            )
+            .layer(axum::middleware::from_fn(asset_headers));
         let agent_routes = Router::new()
             .route("/", get(|| async { axum::response::Redirect::temporary("/agent/") }))
             .route("/agent", get(crate::server::agent_web::page))
             .route("/agent/", get(crate::server::agent_web::page))
-            .nest_service(
-                "/agent/assets",
-                tower_http::services::ServeDir::new(crate::server::agent_web::web_dir().join("assets")),
-            )
+            .nest("/agent/assets", assets)
             .route("/agent/star.png", get(crate::server::agent_web::star_png))
             .route(
                 "/agent/cad-templates/render",
@@ -390,10 +393,15 @@ impl AgentServices {
             .route("/agent/office/recent-docs", get(crate::server::agent_service::office_recent_docs))
             .route(
                 "/agent/tasks/{task_id}/events",
-                get(crate::server::agent_service::get_events),
+                get(crate::server::agent_service::get_events)
+                    .layer(tower_http::compression::CompressionLayer::new().gzip(true)),
             )
                 .route("/agent/tasks/{task_id}/event-tree", get(crate::context::session_history::tree::route::get))
-            .route("/agent/tasks/{task_id}/events/{seq}", get(crate::server::agent_service::get_event))
+            .route(
+                "/agent/tasks/{task_id}/events/{seq}",
+                get(crate::server::agent_service::get_event)
+                    .layer(tower_http::compression::CompressionLayer::new().gzip(true)),
+            )
             .route(
                 "/agent/tasks/{task_id}/changes/{turn}",
                 get(crate::tools::workspace_changes::get_summary),
@@ -477,10 +485,15 @@ impl AgentServices {
         memory_monitor
             .clone()
             .spawn_background_sampler(agent_state.clone());
+        crate::context::session_browser::spawn_cas_prewarm(agent_state.workspace.root().to_path_buf());
         let diagnostics_routes = Router::new()
             .route(
                 "/api/diagnostics/memory",
                 get(crate::server::memory_monitor::memory_diagnostics_handler),
+            )
+            .route(
+                "/api/diagnostics/memory/reclaim",
+                post(crate::server::memory_monitor::memory_reclaim_handler),
             )
             .with_state((memory_monitor, agent_state.clone()))
             .merge(
@@ -738,3 +751,35 @@ mod external_models_tests;
 
 #[cfg(test)]
 mod tests;
+
+async fn asset_headers(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::http::{HeaderValue, header};
+    let hashed = request
+        .uri()
+        .path()
+        .rsplit('/')
+        .next()
+        .and_then(|name| name.rsplit_once('.'))
+        .and_then(|(stem, _)| stem.as_bytes().split_last_chunk::<9>())
+        .is_some_and(|(_, suffix)| {
+            suffix[0] == b'-'
+                && suffix[1..]
+                    .iter()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(*c, b'-' | b'_'))
+        });
+    let mut response = next.run(request).await;
+    if response.status().is_success() || response.status() == axum::http::StatusCode::NOT_MODIFIED {
+        let headers = response.headers_mut();
+        headers.append(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+        if hashed {
+            headers.insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("private, max-age=31536000, immutable"),
+            );
+        }
+    }
+    response
+}

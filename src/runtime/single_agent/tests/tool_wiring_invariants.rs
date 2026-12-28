@@ -60,6 +60,9 @@ fn dedicated_dispatch(name: &str) -> bool {
             | "read_program_guide"
             | "list_skills"
             | "read_skill"
+            | "list_agent_roles"
+            | "list_agent_teams"
+            | "spawn_agents"
     )
 }
 
@@ -422,7 +425,7 @@ fn builtin_permissions_approvals_and_tracking_match_legacy_behavior() {
         for mode in MODES {
             let asks = matches!(mode, Ask | AutoReview);
             let interactive = asks || mode == FullAccess;
-            let allowed = if file_write || git_write || verify || batch_edit {
+            let allowed = if file_write || git_write || verify || batch_edit || name == "pricing_update" {
                 mode != ReadOnly
             } else if spec.library == "process" {
                 mode != ReadOnly

@@ -10,7 +10,7 @@ import {
 } from '../localFolderSync.ts'
 import { SkillTags, SkillPicker, useEngineeringSkills } from './EngineeringSkills.tsx'
 import { CadTemplatePicker, CadTemplateTag, buildTemplateDirective, useCadTemplate } from './CadTemplatePicker.tsx'
-import { ReviewInbox } from './ReviewDesk.tsx'
+import { ReviewInbox, useReview } from './ReviewDesk.tsx'
 import { PREFILL_EVENT, recentPrefill } from './RewindControl.tsx'
 import { draftFor, draftOf, keepDraft, type HeldDraft } from '../composerDraft.ts'
 import { clearComposerGhost, getComposerGhost, subscribeComposerGhost, type ComposerGhostSuggestion } from '../composerGhost.ts'
@@ -233,6 +233,14 @@ export function Composer({
   const [menuIndex, setMenuIndex] = useState(0)
   const [dismissedKey, setDismissedKey] = useState('')
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  const review = useReview()
+  useEffect(() => {
+    if (!review?.insert) return
+    setBrowsing(null)
+    setDraft([savedDraft, review.insert].filter(Boolean).join('\n\n'))
+    review.setInsert('')
+    inputRef.current?.focus()
+  }, [review?.insert])
 
   useEffect(() => {
     if (variant === 'hero' && !disabled) inputRef.current?.focus()
@@ -271,7 +279,11 @@ export function Composer({
 
   useEffect(() => {
     api.commands().then(
-      (body) => { setCommands(body.commands) },
+      (body) => {
+        const catalog = body.engineering ?? []
+        skills.setCatalog(catalog)
+        setCommands([...body.commands, ...catalog.map(sk => ({ name: sk.id, description: sk.title }))])
+      },
       () => {},
     )
   }, [api])
@@ -280,13 +292,14 @@ export function Composer({
     if (token?.kind !== '@') return
     const query = token.query
     const timer = window.setTimeout(() => {
-      api.files(query).then(
+      const pendingProject = draftKey.startsWith('new-chat:') ? draftKey.slice('new-chat:'.length) : undefined
+      api.files(query, pendingProject ? undefined : draftKey, pendingProject).then(
         (body) => { setFiles(body.files) },
         () => { setFiles([]) },
       )
     }, 120)
     return () => { window.clearTimeout(timer) }
-  }, [api, token?.kind, token?.query])
+  }, [api, token?.kind, token?.query, draftKey])
 
   const suggestions = useMemo((): readonly Suggestion[] => {
     if (token?.kind === '@') {
@@ -300,7 +313,8 @@ export function Composer({
     if (token?.kind === '/') {
       const query = token.query.toLowerCase()
       return commands
-        .filter((command) => query === '' || command.name.toLowerCase().includes(query))
+        .filter((command) => !skills.disabled.includes(command.name) &&
+          (query === '' || command.name.toLowerCase().includes(query) || command.description?.toLowerCase().includes(query)))
         .slice(0, 20)
         .map((command) => ({
           id: command.name,
@@ -310,7 +324,7 @@ export function Composer({
         }))
     }
     return []
-  }, [token, files, commands])
+  }, [token, files, commands, skills.disabled])
   const menuOpen = token !== null && dismissedKey !== tokenKey && suggestions.length > 0
   const activeIndex = Math.min(menuIndex, Math.max(suggestions.length - 1, 0))
 

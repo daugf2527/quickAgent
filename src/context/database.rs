@@ -97,7 +97,9 @@ pub(crate) fn open_initialized(
 
 pub(crate) fn open_read_only(root: &Path) -> rusqlite::Result<Connection> {
     Connection::open_with_flags(
-        root.join(".codex-workspace-mcp").join("codex_state.db"),
+        resolve_state_root(root)
+            .join(".codex-workspace-mcp")
+            .join("codex_state.db"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
 }

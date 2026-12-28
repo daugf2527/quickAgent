@@ -565,12 +565,12 @@ export function App() {
       {rightPanelOpen && !workspace.heroPhase && tab !== 'skill-pages' && !workbench && !git && !ssh && !db && (
         <CodexRightPanel
           width={rightPanelWidth}
-          mode={tabs ? mode : 'changes'}
+          mode={tabs || mode === 'archive' ? mode : 'changes'}
           files={tabs?.files}
           activeFile={tabs?.active}
           theme={dark ? 'dark' : 'light'}
           onMode={next => {
-            if (next === 'preview' && taskId) setPreview(current => current?.taskId === taskId ? current : { taskId, files: [], active: undefined })
+            if (next !== 'changes' && taskId) setPreview(current => current?.taskId === taskId ? current : { taskId, files: [], active: undefined })
             setMode(next)
           }}
           onSelectFile={url => setPreview(current => current ? { ...current, active: url } : current)}

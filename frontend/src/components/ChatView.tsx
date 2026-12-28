@@ -78,6 +78,7 @@ function UserCopyButton({ text }: { text: string }) {
 /** User message row with automatic Markdown rendering + Raw/MD toggle and raw copy. */
 function UserTurnRow({
   item,
+  skillTitles,
   turn,
   canRewind,
   taskId,
@@ -86,6 +87,7 @@ function UserTurnRow({
   onChangesUpdated,
 }: {
   item: Extract<ChatItem, { kind: 'user' }>
+  skillTitles: ReadonlyMap<string, string>
   turn: number
   canRewind: boolean
   taskId?: string | undefined
@@ -119,7 +121,9 @@ function UserTurnRow({
               <span>已选 {item.engineeringSkills.length} 个技能</span>
               {item.engineeringSkills.map(id => {
                 const progress = item.skillProgress?.[id]
-                return <span key={id} title={progress?.reason || id}>{id}{progress ? ` · ${progress.status}` : ''}</span>
+                return <span key={id} data-status={progress?.status} title={progress?.reason || undefined}>
+                  {skillTitles.get(id) ?? id}{progress && <small>{progress.status}</small>}
+                </span>
               })}
             </div>
           ) : null}
@@ -519,9 +523,13 @@ export function ChatView({ events, projectedItems, task, running, onOpenTask, on
 }) {
   const api = useAgentApi()
   const [slashNames, setSlashNames] = useState<readonly string[]>([])
+  const [skillTitles, setSkillTitles] = useState<ReadonlyMap<string, string>>(() => new Map())
   useEffect(() => {
     api.commands().then(
-      (body) => { setSlashNames(body.commands.map((command) => command.name)) },
+      (body) => {
+        setSlashNames(body.commands.map((command) => command.name))
+        setSkillTitles(new Map((body.engineering ?? []).map(skill => [skill.id, skill.title])))
+      },
       () => {},
     )
   }, [api])
@@ -692,6 +700,7 @@ export function ChatView({ events, projectedItems, task, running, onOpenTask, on
                     <UserTurnRow
                       key={node.item.key}
                       item={node.item}
+                      skillTitles={skillTitles}
                       turn={node.turn}
                       canRewind={canRewind}
                       taskId={task?.task_id}

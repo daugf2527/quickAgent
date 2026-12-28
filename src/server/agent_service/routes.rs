@@ -151,8 +151,9 @@ pub(crate) async fn create_draft_session(
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let ts = now();
         tx.execute(
-            "INSERT INTO agent_tasks(id,prompt,model,status,created_at,updated_at,provider_name,reasoning_effort,fast_mode) VALUES (?1,'',?2,'draft',?3,?3,?4,?5,?6)",
-            params![id, model, ts, provider_name, reasoning_effort, fast_mode],
+            "INSERT INTO agent_tasks(id,prompt,model,status,created_at,updated_at,provider_name,reasoning_effort,fast_mode,permission_mode) VALUES (?1,'',?2,'draft',?3,?3,?4,?5,?6,?7)",
+            params![id, model, ts, provider_name, reasoning_effort, fast_mode,
+                if archived == 0 { PermissionMode::AutoReview.as_str() } else { PermissionMode::Ask.as_str() }],
         )?;
         tx.execute(
             "INSERT INTO agent_session_meta(task_id,archived,workspace,kind,watched_task_id) VALUES (?1,?2,?3,?4,?5)",

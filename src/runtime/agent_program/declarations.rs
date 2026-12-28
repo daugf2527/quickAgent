@@ -308,6 +308,7 @@ pub(crate) fn lazy_contract_library(name: &str) -> bool {
             | "session"
             | "pricing"
             | "previous"
+            | "agents"
     )
 }
 
@@ -426,6 +427,9 @@ pub fn static_library_header(libraries: &Libraries) -> String {
                 "git_log" => "args?: { repo?: string; rev?: string; limit?: number; paths?: string[] }): { commits: unknown[]; truncated: boolean }",
                 "list_skills" => "args?: {}): Array<{ name: string; description: string }>",
                 "read_skill" => "args: { name: string }): { name: string; content: string }",
+                "list_agent_roles" => "args?: {}): { override_active: boolean; roles: Array<{ id: string; name: string; description: string; permission_mode: string; model: string | null; provider: string | null; reasoning_effort: string | null; skill_sources: string[]; auto_match_dir: string | null; max_matched: number; upstream: string | null }> }",
+                "list_agent_teams" => "args?: {}): { override_active: boolean; teams: Array<{ id: string; name: string; mode: string; description: string; roles: string[]; max_concurrency: number; timeout_secs: number; post_check: string; synthesis_guidance: string }> }",
+                "spawn_agents" => "args: { team?: string; task?: string; agents?: Array<{ role_id?: string; name?: string; task: string; model?: string; provider?: string; reasoning_effort?: string; permission_mode?: 'read_only' | 'workspace_write'; skill_paths?: string[] }>; doc_path?: string; input_docx?: string; as_of_date?: string; max_concurrency?: number; timeout_secs?: number; post_check?: 'none' | 'standards_ledger' }): { team: string | null; completed: number; total: number; wall_s: number; synthesis_guidance: string | null; results: Array<{ agent_id: string; role_id: string; name: string; upstream: string; model: string; permission_mode: string; status: string; elapsed_s: number; tool_count: number; matched_specialized: Array<{ file: string; score: number; hits: string[] }>; report: string; error: string | null }>; standards_ledger_audit: unknown }",
                 "ask_user" => "args: { question: string; options?: Array<{ label: string; description?: string; recommended?: boolean }> }): { code: string; question: string; message: string }",
                 "read_session_history" => "args?: { scope?: 'conversation' | 'project'; view?: 'records' | 'index' | 'tree'; tree_id?: string; task_id?: string; match_offset?: number; query?: string; role?: string; node_id?: string; turn?: number; include_descendants?: boolean; request_id?: number; before_seq?: number; after_seq?: number; event_seq?: number; snapshot_seq?: number; snapshot_id?: number; new_snapshot?: boolean; audit_history_reads?: boolean; limit?: number; char_offset?: number; max_chars?: number; include_event?: boolean; include_context?: boolean; programs?: boolean; directory?: string; program?: string; start_line?: number; end_line?: number; output?: boolean }): unknown",
                 "list_sessions" => "args?: { query?: string; workspace?: string; date?: string; since?: string; until?: string; limit?: number }): { sessions: Array<{ task_id: string; title: string; workspace: string; status: string; kind: 'chat' | 'code'; created_at: number; updated_at: number; message_count: number; image_count: number; file_count: number }>; total: number }",
@@ -440,6 +444,8 @@ pub fn static_library_header(libraries: &Libraries) -> String {
                 "plan_update" => "args: { id: string; status: 'pending' | 'in_progress' | 'done' | 'blocked'; note?: string; pin_facts?: string[]; complete_children?: boolean }): { step: { id: string; title: string; status: 'pending' | 'in_progress' | 'done' | 'blocked'; note?: string; parent_id?: string }; pinned_facts?: string[]; completed: number; total: number }",
                 "plan_add_substeps" => "args: { parent_id: string; steps: Array<{ id: string; title: string; status: 'pending' | 'in_progress' | 'done' | 'blocked'; note?: string; parent_id?: string }> }): { steps: Array<{ id: string; title: string; status: 'pending' | 'in_progress' | 'done' | 'blocked'; note?: string; parent_id?: string }>; added: number; completed: number; total: number }",
                 "http_probe" => "args: { url: string; timeout_ms?: number; reason?: string }): { reachable: boolean; http_status: number | null; check_passed: boolean; elapsed_ms: number; reused?: boolean }",
+                "http_request" if !libraries.contains_key("process") && !libraries.get("io").is_some_and(|m| m.contains_key("write")) =>
+                    "args: { url: string; method?: 'GET' | 'HEAD'; headers?: Record<string, string>; timeout_ms?: number; max_bytes?: number; follow_redirects?: boolean }): unknown",
                 "http_request" => "args: { url: string; method?: 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; headers?: Record<string, string>; body?: string | Record<string, unknown> | unknown[]; timeout_ms?: number; max_bytes?: number; follow_redirects?: boolean }): { url: string; method: string; status: number; ok: boolean; elapsed_ms: number; headers: Record<string, string>; content_type?: string; body: string; json?: unknown; truncated: boolean; bytes: number }",
                 "exec_command" => "args: { cmd: string; workdir?: string; yield_time_ms?: number; max_output_tokens?: number; stdin?: boolean }): { exit_code: number | null; running: boolean; session_id?: string; stdout: string; stderr: string }",
                 "write_stdin" => "args: { session_id: string; chars?: string; yield_time_ms?: number; max_output_tokens?: number; stream?: 'stdout' | 'stderr'; char_offset?: number }): { exit_code: number | null; running: boolean; session_id?: string; stdout: string; stderr: string; output?: string; next_char_offset?: number | null; total_chars?: number }",
@@ -694,8 +700,15 @@ pub fn overview(libraries: &Libraries, definitions: &[Value]) -> String {
         result.push_str(&format!("\n{library}\n"));
         for (method, target) in methods {
             let description = descriptions.get(target.as_str()).copied().unwrap_or("");
-            let summary = description.split(['.', '。', '\n']).next().unwrap_or("");
-            let summary = text(&summary.chars().take(140).collect::<String>());
+            // File extensions, versions and qualified names all contain dots.
+            // Keep the first nonempty line and mark any length truncation.
+            let line = description.lines().map(str::trim).find(|s| !s.is_empty()).unwrap_or("");
+            let mut summary = text(line);
+            if let Some((cut, _)) = summary.char_indices().nth(140) {
+                summary.truncate(cut);
+                summary.pop();
+                summary.push('…');
+            }
             result.push_str(&format!("- {library}.{method}"));
             if !summary.is_empty() {
                 result.push_str(&format!(" — {summary}"));
@@ -1129,5 +1142,19 @@ mod tests {
             contract.contains("const promises: Record<string, (args?: Record<string, unknown>) => Promise<any>>;"),
             "lazy contract header should expose .promises:\n{contract}"
         );
+    }
+
+    #[test]
+    fn overview_keeps_dotted_capabilities_visible_and_marks_truncation() {
+        let libs = Libraries::from([("plugin".into(), BTreeMap::from([("draw".into(), "draw".into())]))]);
+        let describe = |description: &str| {
+            overview(&libs, &[json!({"function":{"name":"draw","description":description}})])
+        };
+        let page = describe("\n Create a .dxf or .dwg (create + out). Supports v1.2.\r\nDetails");
+        assert!(page.contains("plugin.draw — Create a .dxf or .dwg (create + out). Supports v1.2."));
+        assert!(!page.contains("Details"));
+        assert!(describe("导出 .xlsx。调用 io.write */").contains("导出 .xlsx。调用 io.write * /"));
+        assert!(describe(&"图".repeat(140)).ends_with(&format!("{}\n", "图".repeat(140))));
+        assert!(describe(&"图".repeat(141)).ends_with(&format!("{}…\n", "图".repeat(139))));
     }
 }

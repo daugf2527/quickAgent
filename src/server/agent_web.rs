@@ -53,6 +53,7 @@ pub(crate) async fn server_info(state: AgentServiceState) -> serde_json::Value {
         "port": identity.port,
         "base_url": identity.base_url,
         "isolated": identity.isolated,
+        "daily_report_available": cfg!(feature = "internal-daily-report"),
         "workspace": crate::tools::file_edit::display_path(state.workspace.root()),
         "model": state.default_model,
     })

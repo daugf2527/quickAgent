@@ -527,7 +527,7 @@ impl ModelRequestLog {
 
     pub fn headers(&self, response: &reqwest::Response) {
         let mut progress = self.progress.lock().unwrap();
-        progress.headers_ms = Some(self.elapsed());
+        progress.headers_ms = Some(self.net_elapsed_with(&progress));
         progress.phase = if response.status().is_success() {
             "stream_read"
         } else {
@@ -581,7 +581,7 @@ impl ModelRequestLog {
         }
         let mut progress = self.progress.lock().unwrap();
         let first = progress.first_byte_ms.is_none();
-        let elapsed = self.elapsed();
+        let elapsed = self.net_elapsed_with(&progress);
         progress.first_byte_ms.get_or_insert(elapsed);
         progress.last_byte_ms = Some(elapsed);
         progress.bytes += size;
@@ -598,7 +598,7 @@ impl ModelRequestLog {
         }
         let mut progress = self.progress.lock().unwrap();
         let first = progress.first_delta_ms.is_none();
-        let elapsed = self.elapsed();
+        let elapsed = self.net_elapsed_with(&progress);
         progress.first_delta_ms.get_or_insert(elapsed);
         progress.last_progress_ms = Some(elapsed);
         drop(progress);
@@ -637,7 +637,7 @@ impl ModelRequestLog {
             && stats["received_bytes"].as_u64().unwrap_or(0)
                 > progress.decoder["received_bytes"].as_u64().unwrap_or(0)
         {
-            progress.last_progress_ms = Some(self.elapsed());
+            progress.last_progress_ms = Some(self.net_elapsed_with(&progress));
         }
         progress.decoder = Value::Object(summary);
     }
@@ -666,7 +666,10 @@ impl ModelRequestLog {
     fn snapshot(&self) -> Value {
         let progress = self.progress.lock().unwrap();
         json!({
-            "phase":progress.phase,"elapsed_ms":self.elapsed(),"headers_ms":progress.headers_ms,
+            "phase":progress.phase,"elapsed_ms":self.elapsed(),
+            "queue_wait_ms":progress.queue_wait_ms,
+            "net_elapsed_ms":self.net_elapsed_with(&progress),
+            "headers_ms":progress.headers_ms,
             "first_byte_ms":progress.first_byte_ms,"first_delta_ms":progress.first_delta_ms,
             "last_byte_ms":progress.last_byte_ms,"received_bytes":progress.bytes,
             "last_progress_ms":progress.last_progress_ms,
@@ -1047,6 +1050,30 @@ mod tests {
         .unwrap();
         assert!(log.snapshot()["first_delta_ms"].is_null());
         assert_eq!(log.snapshot()["last_progress_ms"], 360_000);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn queue_wait_is_separated_from_headers_and_first_delta_timings() {
+        let (root, log) = watchdog_log();
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        log.sending();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        {
+            let mut progress = log.progress.lock().unwrap();
+            progress.headers_ms = Some(log.net_elapsed_with(&progress));
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        log.delta(&crate::model::model_stream::Delta {
+            text: "ok".into(),
+            ..Default::default()
+        });
+        let snap = log.snapshot();
+        assert_eq!(snap["queue_wait_ms"], 5_000);
+        assert_eq!(snap["headers_ms"], 1_000);
+        assert_eq!(snap["first_delta_ms"], 3_000);
+        assert_eq!(snap["net_elapsed_ms"], 3_000);
+        assert_eq!(snap["elapsed_ms"], 8_000);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

@@ -65,7 +65,7 @@ export function HeroPage({ workspace }: PageProps) {
           <ServiceCheck settings={workspace.settings} model={workspace.modelName ?? undefined} provider={workspace.modelProviderId} />
           <Composer {...{
             variant: 'hero',
-            draftKey: workspace.taskId ?? NEW_CHAT_DRAFT,
+            draftKey: workspace.taskId ?? (workspace.sidebarMode === 'code' ? `${NEW_CHAT_DRAFT}:${currentWs}` : NEW_CHAT_DRAFT),
             disabled: !workspace.ready,
             note: workspace.composerNote,
             running: false,

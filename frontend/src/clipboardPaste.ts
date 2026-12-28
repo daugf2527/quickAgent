@@ -57,11 +57,12 @@ export function extractClipboardFiles(data: DataTransfer | null | undefined): Fi
 export function clipboardHasFileUriList(data: DataTransfer | null | undefined): boolean {
   if (!data) return false
   const types = Array.from(data.types ?? [])
-  if (types.some(type => type === 'text/uri-list' || type === 'x-special/gnome-copied-files' || type === 'application/x-kde4-urilist')) {
+  if (types.some(type => type === 'x-special/gnome-copied-files' || type === 'application/x-kde4-urilist')) {
     return true
   }
+  if (!types.includes('text/uri-list')) return false
   const uriList = data.getData?.('text/uri-list') ?? ''
-  return /(?:^|\n)file:\/\//i.test(uriList.trim())
+  return /^\s*file:\/\//im.test(uriList)
 }
 
 /**

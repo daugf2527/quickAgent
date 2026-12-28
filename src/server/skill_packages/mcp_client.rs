@@ -682,3 +682,26 @@ impl Transport {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apply_description_appends_merges_only_matching_tools() {
+        let mut tools = vec![
+            json!({"name": "cad_eval", "description": "base desc"}),
+            json!({"name": "empty_desc"}),
+            json!({"name": "untouched", "description": "keep"}),
+        ];
+        let appends = BTreeMap::from([
+            ("cad_eval".to_owned(), "extra hint".to_owned()),
+            ("empty_desc".to_owned(), "new hint".to_owned()),
+            ("blank_skip".to_owned(), "   ".to_owned()),
+        ]);
+        apply_description_appends(&mut tools, &appends);
+        assert_eq!(tools[0]["description"], "base desc\n\nextra hint");
+        assert_eq!(tools[1]["description"], "new hint");
+        assert_eq!(tools[2]["description"], "keep");
+    }
+}

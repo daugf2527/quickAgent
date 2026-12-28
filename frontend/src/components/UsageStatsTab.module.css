@@ -1,0 +1,308 @@
+.wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.rangePill {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--bg-tint, rgba(127, 127, 127, 0.1));
+}
+
+.rangeBtn {
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary, #6b7280);
+  font-size: 12px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.rangeBtn:hover {
+  color: var(--text-primary, inherit);
+}
+
+.rangeBtnActive {
+  background: var(--bg-surface, #fff);
+  color: var(--text-primary, #111827);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+.kpiGrid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 780px) {
+  .kpiGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.kpiCard {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--bg-tint, rgba(127, 127, 127, 0.06));
+  border: 1px solid var(--border-subtle, rgba(127, 127, 127, 0.12));
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.kpiLabel {
+  font-size: 11.5px;
+  color: var(--text-secondary, #6b7280);
+}
+
+.kpiValue {
+  font-size: 20px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+  color: var(--text-primary, inherit);
+}
+
+.kpiSub {
+  font-size: 11px;
+  color: var(--text-tertiary, #888);
+  font-variant-numeric: tabular-nums;
+}
+
+.chartsRow {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) minmax(300px, 1.45fr);
+  gap: 12px;
+}
+
+@media (max-width: 780px) {
+  .chartsRow {
+    grid-template-columns: 1fr;
+  }
+}
+
+.card {
+  padding: 14px;
+  border-radius: 12px;
+  background: var(--bg-tint, rgba(127, 127, 127, 0.05));
+  border: 1px solid var(--border-subtle, rgba(127, 127, 127, 0.12));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cardHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cardTitle {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary, inherit);
+}
+
+.miniTabs {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--bg-tint, rgba(127, 127, 127, 0.1));
+}
+
+.miniTab {
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary, #6b7280);
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.miniTabActive {
+  background: var(--bg-surface, #fff);
+  color: var(--text-primary, #111827);
+  font-weight: 600;
+}
+
+.donutWrap {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.donutLegend {
+  flex: 1;
+  min-width: 120px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.legendItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+}
+
+.legendName {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.legendVal {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  color: var(--text-secondary, #6b7280);
+  flex-shrink: 0;
+}
+
+.barLegend {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 11px;
+  color: var(--text-secondary, #6b7280);
+}
+
+.barLegendItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.svgChart {
+  width: 100%;
+  height: 152px;
+  display: block;
+}
+
+.tableWrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.table th {
+  text-align: left;
+  font-weight: 600;
+  color: var(--text-secondary, #6b7280);
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--border-subtle, rgba(127, 127, 127, 0.18));
+  white-space: nowrap;
+}
+
+.table td {
+  padding: 8px;
+  border-bottom: 1px solid var(--border-subtle, rgba(127, 127, 127, 0.1));
+  vertical-align: middle;
+}
+
+.table tr:last-child td {
+  border-bottom: 0;
+}
+
+.num {
+  text-align: right;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: nowrap;
+}
+
+.modelCell {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.modelName {
+  font-weight: 600;
+  color: var(--text-primary, inherit);
+}
+
+.providerSub {
+  font-size: 11px;
+  color: var(--text-tertiary, #888);
+}
+
+.cacheBarTrack {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cacheBar {
+  width: 48px;
+  height: 6px;
+  border-radius: 99px;
+  background: rgba(127, 127, 127, 0.16);
+  overflow: hidden;
+}
+
+.cacheBarFill {
+  height: 100%;
+  border-radius: 99px;
+  background: #10b981;
+}
+
+.footer {
+  font-size: 11.5px;
+  color: var(--text-tertiary, #888);
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.empty {
+  font-size: 12.5px;
+  color: var(--text-secondary, #6b7280);
+  padding: 18px 0;
+  text-align: center;
+}

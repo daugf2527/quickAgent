@@ -135,7 +135,7 @@ pub(super) fn portable_picture(
         }
         other => anyhow::bail!("格式 .{other} 暂不能搬运（支持 png、jpg、webp、gif）"),
     };
-    ensure!(data.len() <= MAX_BYTES, "图片超过 100 MiB");
+    ensure!(data.len() <= MAX_BYTES, "图片超过 512 MiB");
     let (w, h) = image::ImageReader::new(std::io::Cursor::new(&data))
         .with_guessed_format()?
         .into_dimensions()?;

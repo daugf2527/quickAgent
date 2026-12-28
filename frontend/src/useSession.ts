@@ -139,12 +139,13 @@ export function useSession(taskId: string | undefined, onSettled: () => void): S
               return
             }
             // The connection may have dropped before the final events arrived.
-            // Refresh the durable history before settling this task.
-            void api.events(id).then((history) => {
+            // Refresh the latest durable page before settling this task.
+            void api.eventsPage(id, undefined).then((page) => {
               if (stale()) return
               discardPending()
+              const history = page.events
               setEvents(history)
-              resetHistory(false, null)
+              resetHistory(Boolean(page.has_more && page.oldest_seq != null), page.oldest_seq)
               lastSeq.current = history.at(-1)?.seq ?? -1
               if (outageTimer !== undefined) window.clearTimeout(outageTimer)
               outageTimer = undefined

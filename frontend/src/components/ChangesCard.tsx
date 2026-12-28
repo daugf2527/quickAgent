@@ -315,7 +315,41 @@ export function ChangesCard({
               {diff?.unavailable ? (
                 <p>文件超出快照上限，无法显示内容或撤销。</p>
               ) : diff?.binary ? (
-                <p>二进制文件，无法显示文本 Diff。</p>
+                /\.(?:dwg|dxf)$/iu.test(selected) ? (
+                  <iframe
+                    src={
+                      '/agent/skill-packages/cad-viewer/pages/studio/index?' +
+                      new URLSearchParams({
+                        mode: 'preview',
+                        workspacePath: selected,
+                        file:
+                          '/agent/tasks/' +
+                          encodeURIComponent(taskId) +
+                          '/workspace-file?' +
+                          new URLSearchParams({ path: selected }).toString(),
+                        name: selected.split(/[\\/]/u).pop() || selected,
+                      }).toString()
+                    }
+                    style={{ width: '100%', height: '72vh', border: 0, borderRadius: 8, background: '#0f172a' }}
+                    title={`CAD 矢量预览 - ${selected}`}
+                  />
+                ) : (
+                  <div>
+                    <p>二进制文件，无法显示文本 Diff。</p>
+                    {onFilePreview && (
+                      <button
+                        type="button"
+                        className={css.cancelBtn}
+                        onClick={() => {
+                          onFilePreview(selected)
+                          setSelected(null)
+                        }}
+                      >
+                        在预览面板打开此文件
+                      </button>
+                    )}
+                  </div>
+                )
               ) : (
                 hunks.length > 0 && <DiffBlock diffs={hunks} labels={labels} maxLines={120} />
               )}

@@ -324,27 +324,12 @@ pub(super) async fn business_tool_inner(
             s.state.workspace.root(), tool_workspace.root(), s.task, name, &mut args,
         )?;
     }
-    let edit = edit_targets::resolve_edits(tool_workspace.root(), name, &mut args)?;
-    let external_edit = edit.as_ref().filter(|edit| !edit.outside.is_empty());
-    if let Some(edit) = &edit
-        && (s.plugin.is_some() || plugin_owner.is_some())
-    {
-        ensure!(edit.outside.is_empty() && !edit.external_source(tool_workspace.root()),
-            "PLUGIN_SCOPE_DENIED: {name}");
-    }
-    if external_edit.is_some() {
-        ensure!(s.state.permission_mode != agent_service::PermissionMode::ReadOnly && !s.ban_execution,
-            "OUTSIDE_WORKSPACE_EDIT: {name} cannot edit outside the project in read-only mode");
-    }
-    let mut extra_roots =
-        crate::tools::tool_approvals::approved_writable_roots(s.state.workspace.root(), s.task)?;
     let session_dir = if s.plugin.is_none() && name != "view_image" && !s.task.is_empty() {
         let dir = crate::context::session_browser::private_files(s.state.workspace.root(), s.task)?;
         (dir != tool_workspace.root()).then_some(dir)
     } else {
         None
     };
-    let mut args = args;
     let mut tool_workspace = tool_workspace;
     if s.plugin.is_none() && !s.task.is_empty() && name != "view_image" {
         let target = if name == "copy_path" { "to" } else { "path" };
@@ -377,6 +362,20 @@ pub(super) async fn business_tool_inner(
             }
         }
     }
+    let edit = edit_targets::resolve_edits(tool_workspace.root(), name, &mut args)?;
+    let external_edit = edit.as_ref().filter(|edit| !edit.outside.is_empty());
+    if let Some(edit) = &edit
+        && (s.plugin.is_some() || plugin_owner.is_some())
+    {
+        ensure!(edit.outside.is_empty() && !edit.external_source(tool_workspace.root()),
+            "PLUGIN_SCOPE_DENIED: {name}");
+    }
+    if external_edit.is_some() {
+        ensure!(s.state.permission_mode != agent_service::PermissionMode::ReadOnly && !s.ban_execution,
+            "OUTSIDE_WORKSPACE_EDIT: {name} cannot edit outside the project in read-only mode");
+    }
+    let mut extra_roots =
+        crate::tools::tool_approvals::approved_writable_roots(s.state.workspace.root(), s.task)?;
     // Copy reads and writes are distinct permissions. Only the resolved source
     // is read; the destination workspace must never become a read grant.
     let mut outside = if name == "copy_path" {

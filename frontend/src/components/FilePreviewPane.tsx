@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import clsx from 'clsx'
 import { renderPreviewDiagram } from './PreviewDiagram.tsx'
 import { FileTypeIcon, MarkdownText, writeClipboard } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -10,11 +10,15 @@ import { t } from '../i18n.ts'
 import {
   TEXT_PREVIEW_LIMIT,
   previewKind,
+  previewModule,
   previewRevision,
   readPreviewText,
+  studioUrl,
   type PreviewFile,
   type PreviewTheme,
 } from '../filePreview.ts'
+import { convertedOfficeFilename, isLegacyOfficeFile, officeLocalFileUrl } from '../officeRecentFiles.ts'
+import { useReview } from './ReviewDesk.tsx'
 import { buildInlineCodeDiff, findSessionFileChange, type InlineDiffResult } from '../filePreviewDiff.ts'
 import { VirtualizedDiffView } from './VirtualizedDiffView.tsx'
 import css from './FilePreviewPane.module.css'
@@ -352,6 +356,56 @@ function TextPreview({
   )
 }
 
+function convertedStudioTarget(file: PreviewFile): { url: string; name: string } {
+  if (!isLegacyOfficeFile(file.name)) return { url: file.url, name: file.name }
+  const convertedUrl = file.diskPath
+    ? officeLocalFileUrl(file.diskPath, true)
+    : `${file.url}${file.url.includes('?') ? '&' : '?'}convert=1`
+  return { url: convertedUrl, name: convertedOfficeFilename(file.name) }
+}
+
+function OfficeFrame({ file, owner, page, theme, revision }: {
+  file: PreviewFile; owner: string; page: string; theme: PreviewTheme; revision: string
+}) {
+  const frame = useRef<HTMLIFrameElement>(null)
+  const target = useMemo(() => convertedStudioTarget(file), [file])
+  const [src] = useState(() => studioUrl(owner, page, 'preview', target.url, target.name, theme))
+  const loadedRevision = useRef(revision)
+  const [ready, setReady] = useState(false)
+  const [error, setError] = useState('')
+  const [unsupported, setUnsupported] = useState(false)
+  const isCad = /\.(dwg|dxf)$/i.test(file.name)
+  useEffect(() => {
+    if (ready) return
+    const timer = window.setTimeout(() => setUnsupported(true), isCad || isLegacyOfficeFile(file.name) ? 60_000 : 15_000)
+    return () => window.clearTimeout(timer)
+  }, [ready, file.name, isCad])
+  useEffect(() => {
+    const receive = (event: MessageEvent) => {
+      if (event.origin !== location.origin || event.source !== frame.current?.contentWindow) return
+      if (event.data?.type === 'quickagent:preview-escape' && frame.current?.getClientRects().length)
+        window.dispatchEvent(new Event('quickagent:preview-escape'))
+      if (event.data?.type === 'quickagent:preview-ready') { setReady(true); setError('') }
+      if (event.data?.type === 'quickagent:preview-error' && typeof event.data.message === 'string') { setReady(true); setError(event.data.message) }
+    }
+    window.addEventListener('message', receive)
+    return () => window.removeEventListener('message', receive)
+  }, [])
+  useEffect(() => {
+    if (ready) frame.current?.contentWindow?.postMessage({ type: 'quickagent:theme', theme }, location.origin)
+  }, [ready, theme])
+  useEffect(() => {
+    if (!ready || revision === loadedRevision.current) return
+    loadedRevision.current = revision
+    frame.current?.contentWindow?.postMessage({ type: 'quickagent:reload-file', file: target.url, name: target.name }, location.origin)
+  }, [ready, revision, target.url, target.name])
+  return <>
+    {error ? <p className={css.notice} role="alert">{error}</p> : !ready && (unsupported || !isCad) && <p className={css.notice} role="status">{unsupported ? '预览耗时较长，可刷新文件重试或下载原件' : '正在加载文档预览…'}</p>}
+    <iframe ref={frame} className={css.frame} title={file.name} src={src} sandbox="allow-scripts allow-same-origin"
+      aria-hidden={(!ready && !isCad) || !!error} tabIndex={!ready || error ? -1 : undefined} style={(!ready && !isCad) || error ? { position: 'absolute', width: 1, height: 1, visibility: 'hidden' } : undefined} />
+  </>
+}
+
 function ImagePreview({ file, revision }: { file: PreviewFile; revision: string }) {
   const [zoom, setZoom] = useState(100)
   const [failed, setFailed] = useState(false)
@@ -398,7 +452,7 @@ function CloudArtifactCard({ file }: { file: PreviewFile }) {
   )
 }
 
-export function FilePreviewPane({ taskId, files, active, hidden, events, root, onSelect, onClose }: {
+export function FilePreviewPane({ taskId, files, active, hidden, theme, events, root, onSelect, onClose }: {
   taskId?: string | undefined
   files: readonly PreviewFile[]; active: string | undefined; hidden: boolean; theme: PreviewTheme
   events: readonly AgentEvent[]; root: string
@@ -406,6 +460,7 @@ export function FilePreviewPane({ taskId, files, active, hidden, events, root, o
 }) {
   const { packages } = usePluginPagesSnapshot()
   const [refresh, setRefresh] = useState<Record<string, number>>({})
+  const reviewRevision = useReview()?.changed ?? 0
   const [copied, setCopied] = useState('')
   const [diffEnabled, setDiffEnabled] = useState(false)
   const [markdownSourceByUrl, setMarkdownSourceByUrl] = useState<Record<string, boolean>>({})
@@ -453,7 +508,8 @@ export function FilePreviewPane({ taskId, files, active, hidden, events, root, o
     {files.map(file => {
       const selected = file.url === active
       const kind = previewKind(file.name)
-      const revision = previewRevision(file, events, root) + '-' + (refresh[file.url] ?? 0)
+      const module = kind === 'plugin' ? previewModule(file.name, packages) : undefined
+      const revision = previewRevision(file, events, root) + '-' + (refresh[file.url] ?? 0) + (module?.slotId === 'word' ? '-' + reviewRevision : '')
       const isTextLike = kind === 'markdown' || kind === 'code'
       const meta = metaByUrl[file.url]
       const markdownSource = Boolean(markdownSourceByUrl[file.url])
@@ -531,6 +587,7 @@ export function FilePreviewPane({ taskId, files, active, hidden, events, root, o
               onMeta={handleMeta}
             />
           )
+          : kind === 'plugin' && module ? <OfficeFrame key={module.owner + ':' + module.page + ':' + (refresh[file.url] ?? 0)} file={file} owner={module.owner} page={module.page} theme={theme} revision={module.slotId === 'cad-viewer' && file.url.includes('/attachments/') ? file.url : revision} />
           : <CloudArtifactCard file={file} />}
       </section>
     })}
