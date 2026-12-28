@@ -4,7 +4,10 @@ import { useAgentApi } from './host/runtime.tsx'
 
 export type Connection = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'disconnected'
 
+export type HistoryPager = { more: boolean; loading: boolean; failed: boolean; load: () => void }
+
 export interface Session {
+  readonly history?: HistoryPager | undefined
   readonly task: Task | undefined
   readonly events: readonly AgentEvent[]
   readonly connection: Connection
@@ -28,20 +31,54 @@ export function useSession(taskId: string | undefined, onSettled: () => void): S
   const [error, setError] = useState<string>()
   const generation = useRef(0)
   const lastSeq = useRef(-1)
+  const [cursor, setCursor] = useState<number>()
+  const [hasMore, setHasMore] = useState(false)
+  const [pageState, setPageState] = useState<'idle' | 'loading' | 'failed'>('idle')
+  const reading = useRef<AbortController>()
   const close = useRef<() => void>(() => {})
   const settled = useRef(onSettled)
   settled.current = onSettled
+
+  const resetHistory = useCallback((more: boolean, oldest?: number | null) => {
+    reading.current?.abort()
+    reading.current = undefined
+    setPageState('idle')
+    setHasMore(more)
+    setCursor(more && oldest != null ? oldest : undefined)
+  }, [])
+
+  const loadOlder = useCallback(() => {
+    if (!taskId || taskId !== task?.task_id || !hasMore || cursor === undefined || reading.current) return
+    const controller = new AbortController()
+    reading.current = controller
+    setPageState('loading')
+    void api.eventsPage(taskId, cursor, controller.signal).then(page => {
+      if (reading.current !== controller) return
+      const earlier = page.events.filter(e => e.seq < cursor)
+      setEvents(current => [...earlier, ...current])
+      const more = Boolean(page.has_more && page.oldest_seq != null && page.oldest_seq < cursor)
+      setHasMore(more)
+      setCursor(more ? page.oldest_seq! : undefined)
+      setPageState('idle')
+    }).catch(() => {
+      if (reading.current === controller) setPageState('failed')
+    }).finally(() => {
+      if (reading.current === controller) reading.current = undefined
+    })
+  }, [api, cursor, hasMore, taskId, task?.task_id])
 
   const load = useCallback(async (id: string, run: number) => {
     const stale = () => run !== generation.current
     close.current()
     close.current = () => {}
     try {
-      const [nextTask, history] = await Promise.all([api.getTask(id), api.events(id)])
+      const [nextTask, page] = await Promise.all([api.getTask(id), api.eventsPage(id, undefined)])
       if (stale()) return
+      const history = page.events
       setTask(nextTask)
       setError(undefined)
       setEvents(history)
+      resetHistory(Boolean(page.has_more && page.oldest_seq != null), page.oldest_seq)
       lastSeq.current = history.at(-1)?.seq ?? -1
       if (!live(nextTask)) {
         setConnection('idle')
@@ -107,6 +144,7 @@ export function useSession(taskId: string | undefined, onSettled: () => void): S
               if (stale()) return
               discardPending()
               setEvents(history)
+              resetHistory(false, null)
               lastSeq.current = history.at(-1)?.seq ?? -1
               if (outageTimer !== undefined) window.clearTimeout(outageTimer)
               outageTimer = undefined
@@ -144,14 +182,17 @@ export function useSession(taskId: string | undefined, onSettled: () => void): S
     setEvents([])
     setError(undefined)
     setConnection('idle')
+    resetHistory(false, null)
     lastSeq.current = -1
     if (taskId !== undefined) void load(taskId, run)
     return () => {
       generation.current += 1
+      reading.current?.abort()
+      reading.current = undefined
       close.current()
       close.current = () => {}
     }
-  }, [taskId, load])
+  }, [taskId, load, resetHistory])
 
   const reload = useCallback(() => {
     if (taskId === undefined) return
@@ -159,5 +200,12 @@ export function useSession(taskId: string | undefined, onSettled: () => void): S
     void load(taskId, generation.current)
   }, [taskId, load])
 
-  return { task, events, connection, error, reload }
+  const history: HistoryPager = {
+    more: hasMore,
+    loading: pageState === 'loading',
+    failed: pageState === 'failed',
+    load: loadOlder,
+  }
+
+  return { task, events, connection, error, reload, history }
 }

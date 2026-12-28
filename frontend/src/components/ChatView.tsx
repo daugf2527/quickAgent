@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { HistoryRow, HistoryStart } from './HistoryWindow.tsx'
+import type { HistoryPager } from '../useSession.ts'
 import clsx from 'clsx'
 import {
   IconCheckOutlineRegular,
@@ -502,7 +504,7 @@ type ChatNode =
   | { kind: 'turn-end'; item: ChatItem & { kind: 'turn-end' } }
 
 /** Transcript column using ui-chat's ChatView frame, column width, and flow gap; the conversation scroll body scrolls it. */
-export function ChatView({ events, projectedItems, task, running, onOpenTask, onChangesUpdated, onRevealRightPanel, onFilePreview, onAnswerQuestion }: {
+export function ChatView({ events, projectedItems, task, running, onOpenTask, onChangesUpdated, onRevealRightPanel, onFilePreview, onAnswerQuestion, history }: {
   events: readonly AgentEvent[]
   projectedItems?: readonly ChatItem[]
   task?: Task | undefined
@@ -513,6 +515,7 @@ export function ChatView({ events, projectedItems, task, running, onOpenTask, on
   onRevealRightPanel?: (() => void) | undefined
   onFilePreview?: OpenFilePreview | undefined
   onAnswerQuestion?: ((label: string) => Promise<boolean>) | undefined
+  history?: HistoryPager | undefined
 }) {
   const api = useAgentApi()
   const [slashNames, setSlashNames] = useState<readonly string[]>([])
@@ -677,57 +680,69 @@ export function ChatView({ events, projectedItems, task, running, onOpenTask, on
             {acceptancePhase && <div className={chatCss.hint} role="status">{acceptancePhase}</div>}
             {items.length === 0 && !thinking && (running || task?.status !== 'draft') && <div className={chatCss.hint}>{t('app.waiting')}</div>}
 
-            {nodes.map((node) => {
-              if (node.kind === 'user') {
-                const canRewind = Boolean(task && !running && task.parent_task_id === null)
-                return (
-                  <UserTurnRow
-                    key={node.item.key}
-                    item={node.item}
-                    turn={node.turn}
-                    canRewind={canRewind}
-                    taskId={task?.task_id}
-                    slashNames={slashNames}
-                    onFilePreview={onFilePreview}
-                    onChangesUpdated={onChangesUpdated}
-                  />
-                )
-              }
-
-              if (node.kind === 'assistant-turn') {
-                return (
-                  <div key={node.turn.key} className={chatCss.flowItem} data-chat-flow-kind="assistant" data-turn={node.turn.turn}>
-                    <AssistantTurnView
+            <HistoryStart key={task?.task_id} history={history} first={events[0]?.seq}>
+            {nodes.map((node, index) => {
+              const rowKey = node.kind === 'assistant-turn' ? node.turn.key : node.item.key
+              const rowTurn = node.kind === 'assistant-turn' ? node.turn.turn : node.kind === 'user' ? node.turn : undefined
+              const pinned = index >= nodes.length - 4 || node.kind === 'subagent'
+              const renderRow = () => {
+                if (node.kind === 'user') {
+                  const canRewind = Boolean(task && !running && task.parent_task_id === null)
+                  return (
+                    <UserTurnRow
+                      key={node.item.key}
+                      item={node.item}
                       turn={node.turn}
-                      taskId={task?.task_id ?? ''}
-                      changes={changes.get(node.turn.turn)}
-                      trackingError={trackingErrors.get(node.turn.turn)}
-                      showChanges={!running && !!task && isTerminal(task.status)}
-                      onChangesUpdated={onChangesUpdated}
+                      canRewind={canRewind}
+                      taskId={task?.task_id}
+                      slashNames={slashNames}
                       onFilePreview={onFilePreview}
-                      running={running}
-                      liveDurationMs={durationInfo.currentTurnDurationMs}
+                      onChangesUpdated={onChangesUpdated}
+                    />
+                  )
+                }
+
+                if (node.kind === 'assistant-turn') {
+                  return (
+                    <div key={node.turn.key} className={chatCss.flowItem} data-chat-flow-kind="assistant" data-turn={node.turn.turn}>
+                      <AssistantTurnView
+                        turn={node.turn}
+                        taskId={task?.task_id ?? ''}
+                        changes={changes.get(node.turn.turn)}
+                        trackingError={trackingErrors.get(node.turn.turn)}
+                        showChanges={!running && !!task && isTerminal(task.status)}
+                        onChangesUpdated={onChangesUpdated}
+                        onFilePreview={onFilePreview}
+                        running={running}
+                        liveDurationMs={durationInfo.currentTurnDurationMs}
+                        slashNames={slashNames}
+                        onOpenTask={onOpenTask}
+                        workspace={task?.workspace}
+                      questionKey={questionKey}
+                      answerQuestion={answerQuestion}
+                      />
+                    </div>
+                  )
+                }
+
+                return (
+                  <div key={node.item.key} className={chatCss.flowItem} data-chat-flow-kind={node.item.kind} data-event-seq={node.item.key}>
+                    <Item
+                      item={node.item}
+                      turnClosed={true}
                       slashNames={slashNames}
                       onOpenTask={onOpenTask}
-                      workspace={task?.workspace}
-                    questionKey={questionKey}
-                    answerQuestion={answerQuestion}
                     />
                   </div>
                 )
               }
-
               return (
-                <div key={node.item.key} className={chatCss.flowItem} data-chat-flow-kind={node.item.kind} data-event-seq={node.item.key}>
-                  <Item
-                    item={node.item}
-                    turnClosed={true}
-                    slashNames={slashNames}
-                    onOpenTask={onOpenTask}
-                  />
-                </div>
+                <HistoryRow key={rowKey} eventKey={rowKey} turn={rowTurn} pinned={pinned}>
+                  {renderRow()}
+                </HistoryRow>
               )
             })}
+            </HistoryStart>
 
             {task && <ApprovalCards className={chatCss.flowItem} taskId={task.task_id} events={events} />}
 

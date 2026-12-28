@@ -690,6 +690,7 @@ export const api = {
   saveNotes: (workspace: string, content: string) => put<ProjectNotes>('/agent/notes', { workspace, content }),
   addNote: (workspace: string, note: string) => post<ProjectNotes>('/agent/notes', { workspace, note }),
   skillPackages: () => request<{ packages: SkillPackage[] }>('/agent/skill-packages'),
+  healthPackages: () => request<{ packages: SkillPackage[] }>('/agent/skill-packages'),
   installPackage: (path: string) => post<{ packages: SkillPackage[] }>('/agent/skill-packages', { path }),
   connectRemotePackage: (url: string, token: string) => post<{ packages: SkillPackage[] }>('/agent/skill-packages/remote', { url, token }),
   pluginSession: <T>(id: string, payload: unknown) => post<T>(`/agent/skill-packages/${encodeURIComponent(id)}/session`, payload),
@@ -697,7 +698,7 @@ export const api = {
   reloadPackage: (id: string) => post<{ packages: SkillPackage[] }>(`/agent/skill-packages/${encodeURIComponent(id)}/reload`, {}),
   removePackage: (id: string) => request<{ packages: SkillPackage[] }>(`/agent/skill-packages/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   setPackageEnabled: (id: string, enabled: boolean) => post<{ packages: SkillPackage[] }>(`/agent/skill-packages/${encodeURIComponent(id)}/enabled`, { enabled }),
-  skillTool: <T>(id: string, name: string, payload: unknown) => post<T>(`/agent/skill-packages/${encodeURIComponent(id)}/tools/${encodeURIComponent(name)}`, payload),
+  skillTool: <T>(id: string, name: string, payload: unknown, signal?: AbortSignal) => post<T>(`/agent/skill-packages/${encodeURIComponent(id)}/tools/${encodeURIComponent(name)}`, payload, signal),
   info: () => request<AgentInfo>('/agent/info'),
   listTasks: async (limit = 50) => (await request<{ tasks: Task[] }>(`/agent/tasks?limit=${limit}`)).tasks,
   projects: async () => (await request<{projects: Project[]}>('/agent/workspaces')).projects,
@@ -774,6 +775,14 @@ export const api = {
   updateTask: (id: string, payload: { model?: string | undefined; provider?: string | undefined; reasoning_effort?: string | null | undefined; fast_mode?: boolean | undefined; permission_mode?: PermissionMode | undefined }) =>
     patch<Task>(task(id), payload),
   events: async (id: string) => (await request<{ events: AgentEvent[] }>(`${task(id)}/events`)).events,
+  eventsPage: (id: string, before: number | undefined, signal?: AbortSignal) => {
+    const params = new URLSearchParams({ limit: '160' })
+    if (before !== undefined) params.set('before_seq', String(before))
+    return request<{ events: AgentEvent[]; has_more?: boolean; oldest_seq?: number | null; high_water?: number }>(
+      `${task(id)}/events?${params}`,
+      { cache: 'no-store', ...(signal ? { signal } : {}) },
+    )
+  },
   event: (id: string, seq: number) => request<AgentEvent>(`${task(id)}/events/${seq}`, { cache: 'no-store' }),
   contextDebug: (id: string) => request<{ enabled: boolean }>(`${task(id)}/context-debug`, { cache: 'no-store' }),
   setContextDebug: (id: string, enabled: boolean) => put<{ enabled: boolean }>(`${task(id)}/context-debug`, { enabled }),
@@ -820,8 +829,8 @@ export const api = {
   getSettings: () => request<SettingsData>('/agent/settings/data'),
   saveSettings: (payload: SaveSettingsInput) => put<SettingsData>('/agent/settings/data', payload),
   probeImage: (payload: { revision: string; provider: string; model: string }) => post<{ probe: Record<string, unknown>; settings: SettingsData }>('/agent/settings/probe-image', payload),
-  discoverModels: (input: { id: string; url: string; api_key?: string }) =>
-    post<{ models: string[] }>('/agent/settings/discover', input),
+  discoverModels: (input: { id: string; url: string; api_key?: string }, signal?: AbortSignal) =>
+    post<{ models: string[] }>('/agent/settings/discover', input, signal),
   getPlugins: () => request<PluginsSnapshot>('/agent/plugins'),
   files: (query: string, taskId?: string, workspace?: string) => {
     const params = new URLSearchParams({ q: query })

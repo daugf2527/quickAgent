@@ -1,0 +1,25 @@
+.check {
+  color: var(--dsw-alias-text-secondary, inherit);
+  font-size: 12px;
+  line-height: 1.6;
+  margin: 4px 8px 6px;
+  background: var(--dsw-alias-bg-base);
+  overflow-wrap: anywhere;
+  max-height: 26vh;
+  overflow-y: auto;
+}
+.row { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
+.row span { flex: 1 1 200px; }
+.check[data-warning="true"] .row span { color: #995219; }
+:global(body[data-ds-dark-theme]) .check[data-warning="true"] .row span { color: #f9bd73; }
+.check button {
+  font: inherit;
+  color: inherit;
+  border: none;
+  background: transparent;
+  padding: 2px;
+  cursor: pointer;
+}
+.check button:hover { text-decoration: underline; }
+.check button:disabled { opacity: .5; cursor: default; }
+.list { padding-block: 6px; }

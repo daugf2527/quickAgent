@@ -10,6 +10,8 @@ import { latestContextUsage } from './contextUsage.ts'
 import { SkillPagesView } from './SkillPagesView.tsx'
 import { ChatView } from './ChatView.tsx'
 import { Composer } from './Composer.tsx'
+import { ServiceCheck } from './ServiceCheck.tsx'
+import { TaskActivity } from './TaskActivity.tsx'
 import { FlowView } from './FlowView.tsx'
 import type { OpenFilePreview } from '../filePreview.ts'
 import { NEW_CHAT_DRAFT } from '../composerDraft.ts'
@@ -60,6 +62,7 @@ export function HeroPage({ workspace }: PageProps) {
           </h1>
         </div>
         <div className={welcomeCss.composerWrap}>
+          <ServiceCheck settings={workspace.settings} model={workspace.modelName ?? undefined} provider={workspace.modelProviderId} />
           <Composer {...{
             variant: 'hero',
             draftKey: workspace.taskId ?? NEW_CHAT_DRAFT,
@@ -378,7 +381,7 @@ export function ConversationPage({
           <div className={css.session} data-slot="conversation.session" style={tab === 'flow' ? { height: '100%', flex: 1, display: 'flex', flexDirection: 'column' } : undefined}>
             <div className={root.viewArea} style={tab === 'flow' ? { height: '100%', flex: 1, minHeight: 520, display: 'flex' } : undefined}>
               {tab === 'chat'
-                ? <ChatView events={session.events} projectedItems={items} task={task} running={running} onOpenTask={openTask} onChangesUpdated={session.reload} onRevealRightPanel={revealRightPanel} onFilePreview={onFilePreview}
+                ? <ChatView events={session.events} history={session.history} projectedItems={items} task={task} running={running} onOpenTask={openTask} onChangesUpdated={session.reload} onRevealRightPanel={revealRightPanel} onFilePreview={onFilePreview}
                   onAnswerQuestion={canContinue && !isChild ? label => submit(label, workspace.permissionMode) : undefined} />
                 : <FlowView taskId={workspace.taskId} events={session.events} task={task} running={running} />}
             </div>
@@ -391,6 +394,8 @@ export function ConversationPage({
             />
           )}
           <div ref={composerRef} className={root.composerSeat}>
+            {!isChild && <ServiceCheck muted={!!session.error || session.connection === 'reconnecting'} settings={workspace.settings} model={workspace.modelName ?? undefined} provider={workspace.modelProviderId} />}
+            {workspace.taskId && <TaskActivity key={'activity:' + workspace.taskId} session={session} id={workspace.taskId} />}
             {session.error && <div className={css.connectionError} role="alert">
               <span>{session.error}</span>
               <button type="button" onClick={session.reload}>重新连接</button>
