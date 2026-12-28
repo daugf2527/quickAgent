@@ -211,3 +211,78 @@
   text-decoration: underline;
   cursor: pointer;
 }
+
+.mobileMenuBtn {
+  display: none;
+}
+
+.mobileBackdrop {
+  display: none;
+}
+
+/* Mobile / phone remote-control responsive layout */
+@media (max-width: 768px) {
+  .appFrame {
+    height: 100dvh;
+    padding-bottom: calc(52px + env(safe-area-inset-bottom, 0px));
+    box-sizing: border-box;
+  }
+
+  .centerCol {
+    height: 100%;
+    position: relative;
+  }
+
+  .dragHandle {
+    display: none !important;
+  }
+
+  .sidebarCol {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: calc(52px + env(safe-area-inset-bottom, 0px));
+    height: auto;
+    width: min(82vw, 300px) !important;
+    z-index: 50;
+    transform: translateX(-105%);
+    transition: transform 0.2s ease;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
+  }
+
+  .sidebarColMobileOpen {
+    transform: translateX(0);
+  }
+
+  .mobileBackdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    bottom: calc(52px + env(safe-area-inset-bottom, 0px));
+    background: rgba(15, 23, 42, 0.32);
+    z-index: 45;
+  }
+
+  .mobileMenuBtn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    position: absolute;
+    top: 8px;
+    left: 10px;
+    z-index: 25;
+    padding: 5px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--codex-card-border);
+    background: var(--codex-card-bg);
+    color: var(--codex-text-primary);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .workbenchHint {
+    display: none;
+  }
+}

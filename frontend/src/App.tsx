@@ -2,9 +2,8 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode
 import { ConversationPage, HeroPage, SkillPackagesPage, type Tab } from './components/AgentPage.tsx'
 import { SkillWorkbench } from './components/SkillWorkbench.tsx'
 import { PluginPageHost } from './components/PluginPageHost.tsx'
-import { OfficeStudioView } from './components/OfficeStudioView.tsx'
 import { BLUEPRINT_OBSERVER_ENABLED, BlueprintObserverHost } from './experimental/blueprintObserver/index.ts'
-import type { StudioAskAiRequest, StudioViewContext } from './plugins/protocol.ts'
+import type { StudioViewContext } from './plugins/protocol.ts'
 import { BlueprintContext } from './builtin_plugins/blueprint/api.ts'
 import { BlueprintAgentDock, type BlueprintAgentCommand } from './builtin_plugins/blueprint/BlueprintAgentDock.tsx'
 import { buildDistillPlaybookPrompt } from './builtin_plugins/blueprint/playbookPrompts.ts'
@@ -24,7 +23,7 @@ import { isCodeShellContext } from './shellSetup.ts'
 import { Sidebar } from './components/Sidebar.tsx'
 import { toggleTheme } from './theme.ts'
 import { usePluginPagesSnapshot } from './host/runtime.tsx'
-import { previewFile, previewModule, type OpenFilePreview, type PendingOpen, type PreviewFile } from './filePreview.ts'
+import { previewFile, type OpenFilePreview, type PreviewFile } from './filePreview.ts'
 import { useAgentWorkspace } from './useAgentWorkspace.ts'
 import css from './App.module.css'
 
@@ -40,7 +39,7 @@ const HiddenFreeze = memo(
 /** Assemble the task model and the Codex 4-column layout + SettingsModal overlay. */
 export function App() {
   const workspace = useAgentWorkspace()
-  const { packages: pluginPackages } = usePluginPagesSnapshot()
+  usePluginPagesSnapshot()
   const [tab, setTab] = useState<Tab>('chat')
   const [workbench, setWorkbench] = useState(false)
   const [workbenchMode, setWorkbenchMode] = useState<'flows' | 'blueprint'>('flows')
@@ -58,7 +57,7 @@ export function App() {
   const distillTaskToBlueprint = useCallback((task: Task) => {
     const targetWorkspace = task.workspace || workspace.activeWorkspace || workspace.info?.workspace || ''
     if (targetWorkspace) setBlueprintWorkspace(targetWorkspace)
-    setOffice(false); setSsh(false); setGit(false); setWorkbench(true); setWorkbenchMode('blueprint')
+    setDb(false); setSsh(false); setGit(false); setWorkbench(true); setWorkbenchMode('blueprint')
     sendBlueprintCommand(buildDistillPlaybookPrompt([task]))
   }, [workspace.activeWorkspace, workspace.info?.workspace, sendBlueprintCommand])
   const [ssh, setSsh] = useState(false)
@@ -79,21 +78,16 @@ export function App() {
   // command opens the remote terminal.
   const [dailyReportPage, setDailyReportPage] = useState<{ owner: string; seq: number }>()
   const dailyReportWatch = useRef<{ taskId: string; seq: number } | null>(null)
-  const [office, setOffice] = useState(false)
-  const [officeMounted, setOfficeMounted] = useState(false)
-  const [officeResetSignal, setOfficeResetSignal] = useState(0)
-  const [officeViewContext, setOfficeViewContext] = useState<StudioViewContext | null>(null)
-  const [officeDraft, setOfficeDraft] = useState<{ text: string; kind: 'prompt' }>()
-  const [officeChatOpenSignal, setOfficeChatOpenSignal] = useState(0)
-  const handleOfficeAskAi = useCallback((req: StudioAskAiRequest) => {
-    if (req.prompt && req.prompt.trim()) setOfficeDraft({ text: req.prompt, kind: 'prompt' })
-    setOfficeChatOpenSignal(value => value + 1)
-  }, [])
+  const [db, setDb] = useState(false)
+  const [dbMounted, setDbMounted] = useState(false)
+  const [dbViewContext, setDbViewContext] = useState<StudioViewContext | null>(null)
+  const [dbChatOpenSignal] = useState(0)
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false)
   const [dark, setDark] = useState(() => document.body.hasAttribute('data-ds-dark-theme'))
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [sidebarWidth, setSidebarWidth] = useState(() => {
     const saved = localStorage.getItem('codex_sidebar_width')
-    return saved ? Number(saved) : 276
+    return saved ? Number(saved) : 248
   })
   const [rightPanelOpen, setRightPanelOpen] = useState(false)
   const [rightPanelWidth, setRightPanelWidth] = useState(() => {
@@ -103,7 +97,6 @@ export function App() {
   const [newChatVersion, setNewChatVersion] = useState(0)
   const [mode, setMode] = useState<'preview' | 'changes'>('changes')
   const [preview, setPreview] = useState<PreviewTabs>()
-  const [pendingOpen, setPendingOpen] = useState<PendingOpen>()
   const taskId = workspace.taskId
   useEffect(() => {
     if (sshObservation.current?.taskId !== taskId) sshObservation.current = undefined
@@ -150,7 +143,7 @@ export function App() {
     observation.seq = Math.max(observation.seq, events.at(-1)?.seq ?? -1)
     if (latest) setAiFocus(latest)
     if (open) {
-      setSsh(true); setSshMounted(true); setOffice(false); setGit(false); setWorkbench(false)
+      setSsh(true); setSshMounted(true); setDb(false); setGit(false); setWorkbench(false)
       setSshChatOpenSignal(value => value + 1)
     }
   }, [taskId, workspace.session.task, workspace.session.events, workspace.newTaskLaunch, followAi])
@@ -171,7 +164,7 @@ export function App() {
     const ready = events.filter(event => event.type === 'daily_report/draft_ready' && event.seq > baseline.seq).at(-1)
     if (last > baseline.seq) dailyReportWatch.current = { taskId, seq: last }
     if (!ready) return
-    setSsh(false); setGit(false); setOffice(false); setWorkbench(true); setWorkbenchMode('flows')
+    setSsh(false); setGit(false); setDb(false); setWorkbench(true); setWorkbenchMode('flows')
     setDailyReportPage({ owner: 'daily-report', seq: ready.seq })
     announceDraftReady()
   }, [taskId, workspace.session])
@@ -196,30 +189,17 @@ export function App() {
     const files = current.files.filter(file => file.url !== url)
     return { ...current, files, active: current.active === url ? files[Math.min(index, files.length - 1)]?.url : current.active }
   })
-  const editPreview = useCallback((slotId: string, file: PreviewFile) => {
-    setPendingOpen(prev => ({
-      slotId,
-      fileUrl: file.url,
-      filename: file.name,
-      ...(file.diskPath ? { filePath: file.diskPath } : {}),
-      seq: (prev?.seq ?? 0) + 1,
-    }))
-    setOffice(true)
-    setSsh(false)
-    setSshDraft(undefined)
-    setOfficeMounted(true)
-    setGit(false)
-    setWorkbench(false)
+  const editPreview = useCallback((_slotId: string, file: PreviewFile) => {
+    // Web mode hides desktop Office/Editor UIs; trigger direct file download instead.
+    const a = document.createElement('a')
+    a.href = file.url
+    a.download = file.name
+    a.click()
   }, [])
   const openDockFile = useCallback((targetTaskId: string, path: string, options?: { line?: number; url?: string }, root = '') => {
     const file = previewFile(targetTaskId, path, options, root)
     if (!file) return
-    const mod = previewModule(file.name, pluginPackages)
-    if (mod) {
-      editPreview(mod.slotId, file)
-      return
-    }
-    setOffice(false); setSsh(false); setSshDraft(undefined); setGit(false); setWorkbench(false)
+    setDb(false); setSsh(false); setSshDraft(undefined); setGit(false); setWorkbench(false)
     setTab('chat')
     if (targetTaskId !== taskId) workspace.openTask(targetTaskId)
     setPreview(current => {
@@ -230,7 +210,7 @@ export function App() {
     setMode('preview')
     setRightPanelOpen(true)
     setRightPanelWidth(width => limitPanelWidth(width < 520 ? 560 : width))
-  }, [pluginPackages, editPreview, taskId, workspace.openTask])
+  }, [taskId, workspace.openTask])
   useEffect(() => {
     const resize = () => setRightPanelWidth(limitPanelWidth)
     window.addEventListener('resize', resize)
@@ -261,8 +241,9 @@ export function App() {
   }
 
   const handleNewChat = () => {
-    setOffice(false)
+    setDb(false)
     setWorkbench(false)
+    setMobileSidebarOpen(false)
     setGit(false)
     setSsh(false)
     setSshDraft(undefined)
@@ -327,28 +308,28 @@ export function App() {
     titleFor: titleForTask,
     ...(gitWorkspace ? { diagnose: diagnoseSsh } : {}),
   }), [taskId, openSshChat, aiFocus, followAi, toggleFollowAi, titleForTask, gitWorkspace, diagnoseSsh])
-  const isHome = !office && !ssh && !git && !workbench && tab !== 'skill-pages'
+  const isHome = !db && !ssh && !git && !workbench && tab !== 'skill-pages'
   const showHomeSidebar = !sidebarCollapsed && isHome
 
   return (
     <div className={css.appFrame} data-ds-dark-theme={dark ? '' : undefined}>
-      {/* 1. Activity Dock (48px fixed on left) */}
+      {/* 1. Activity Dock (48px fixed on left on desktop; bottom tab bar on mobile phones) */}
       <CodexDock
-        activeTab={office ? 'office' : ssh ? 'ssh' : git ? 'git' : workbench ? 'skills' : tab === 'skill-pages' ? 'plugins' : 'home'}
+        activeTab={db ? 'db' : ssh ? 'ssh' : git ? 'git' : workbench ? 'skills' : tab === 'skill-pages' ? 'plugins' : 'home'}
         onSelectTab={selected => {
+          setMobileSidebarOpen(false)
           setSsh(selected === 'ssh')
           if (selected === 'ssh') setSshMounted(true)
           if (selected !== 'ssh') setSshDraft(undefined)
-          if (selected === 'office') {
-            if (office) setOfficeResetSignal(n => n + 1)
-            setOffice(true)
-            setOfficeMounted(true)
+          if (selected === 'db') {
+            setDb(true)
+            setDbMounted(true)
             setGit(false)
             setWorkbench(false)
             if (tab === 'skill-pages') setTab('chat')
             return
           }
-          setOffice(false)
+          setDb(false)
           setGit(selected === 'git')
           if (selected === 'plugins') {
             setWorkbench(false)
@@ -368,9 +349,26 @@ export function App() {
         }}
       />
 
-      {/* 2. Codex Sidebar (collapsible & resizable; kept mounted for instant Home <-> SSH switching) */}
+      {/* Mobile slide-over backdrop for session sidebar */}
+      {mobileSidebarOpen && isHome && (
+        <div
+          className={css.mobileBackdrop}
+          aria-hidden="true"
+          onClick={() => setMobileSidebarOpen(false)}
+        />
+      )}
+
+      {/* 2. Codex Sidebar (collapsible & resizable on desktop; slide-over drawer on phones) */}
       {!sidebarCollapsed && (
-        <div className={css.sidebarCol} style={{ width: actualSidebarWidth, display: showHomeSidebar ? undefined : 'none' }}>
+        <div
+          className={`${css.sidebarCol} ${mobileSidebarOpen ? css.sidebarColMobileOpen : ''}`}
+          style={{ width: actualSidebarWidth, display: showHomeSidebar ? undefined : 'none' }}
+          onClick={e => {
+            if (window.innerWidth <= 768 && (e.target as HTMLElement).closest('button')) {
+              setMobileSidebarOpen(false)
+            }
+          }}
+        >
           <HiddenFreeze hidden={!showHomeSidebar}>
             {sidebar}
           </HiddenFreeze>
@@ -398,35 +396,37 @@ export function App() {
 
       {/* 3. Center Main Column (Header + Conversation + Floating Composer) */}
       <div className={css.centerCol}>
-        {officeMounted && (
-          <div className={css.dockedView} style={{ display: office ? 'flex' : 'none' }}>
+        {isHome && (
+          <button
+            type="button"
+            className={css.mobileMenuBtn}
+            aria-label="打开会话列表"
+            onClick={() => setMobileSidebarOpen(v => !v)}
+          >
+            ☰ 会话
+          </button>
+        )}
+        {dbMounted && (
+          <div className={css.dockedView} style={{ display: db ? 'flex' : 'none' }}>
             <div className={css.dockedPage}>
-              <OfficeStudioView
+              <PluginPageHost
+                owner="db"
+                page="studio"
                 workspaceRoot={gitWorkspace}
-                resetSignal={officeResetSignal}
-                pendingOpen={pendingOpen}
                 theme={dark ? 'dark' : 'light'}
-                onStudioContext={setOfficeViewContext}
-                onAskAi={handleOfficeAskAi}
-                onManagePlugins={() => {
-                  setOffice(false)
-                  setWorkbench(false)
-                  setGit(false)
-                  setTab('skill-pages')
-                }}
+                onStudioContext={setDbViewContext}
               />
             </div>
-            <HiddenFreeze hidden={!office}>
+            <HiddenFreeze hidden={!db}>
               <CodeChatDock
-                key="office"
+                key="db"
                 workspace={gitWorkspace}
-                onOpenInChat={id => { setOffice(false); setOfficeDraft(undefined); setWorkbench(false); setTab('chat'); workspace.openTask(id) }}
+                onOpenInChat={id => { setDb(false); setWorkbench(false); setTab('chat'); workspace.openTask(id) }}
                 onFilePreview={openDockFile}
-                diagnostic={officeDraft}
-                viewContext={officeViewContext}
+                viewContext={dbViewContext}
                 sessions={workspace.allTasks}
                 embeddedLauncher
-                openSignal={officeChatOpenSignal}
+                openSignal={dbChatOpenSignal}
               />
             </HiddenFreeze>
           </div>
@@ -439,7 +439,7 @@ export function App() {
             <CodeChatDock key="ssh" workspace={gitWorkspace} onOpenInChat={openSshChat} onFilePreview={openDockFile} diagnostic={sshDraft} viewContext={sshViewContext} sessions={workspace.allTasks} embeddedLauncher linkedTaskId={taskId} linkedSession={workspace.session} openSignal={sshChatOpenSignal} />
           </HiddenFreeze>
         </div>}
-        {!office && !ssh && (git ? <div className={css.dockedView}>
+        {!db && !ssh && (git ? <div className={css.dockedView}>
           <div className={css.dockedPage}><PluginPageHost owner="git" page="history" workspaceRoot={gitWorkspace} /></div>
           {gitWorkspace && <CodeChatDock key="git" workspace={gitWorkspace} sessions={workspace.allTasks} onOpenInChat={id => { setGit(false); setWorkbench(false); setTab('chat'); workspace.openTask(id) }} onFilePreview={openDockFile} />}
         </div>
@@ -540,7 +540,7 @@ export function App() {
       </div>
 
       {/* Drag handle for Right Panel */}
-      {rightPanelOpen && !workspace.heroPhase && tab !== 'skill-pages' && !workbench && !git && !ssh && !office && (
+      {rightPanelOpen && !workspace.heroPhase && tab !== 'skill-pages' && !workbench && !git && !ssh && !db && (
         <div
           className={css.dragHandle}
           role="separator" aria-orientation="vertical" aria-label="调整预览抽屉宽度"
@@ -560,7 +560,7 @@ export function App() {
       )}
 
       {/* 4. Right Inspector Panel (Changes, Sources) */}
-      {rightPanelOpen && !workspace.heroPhase && tab !== 'skill-pages' && !workbench && !git && !ssh && !office && (
+      {rightPanelOpen && !workspace.heroPhase && tab !== 'skill-pages' && !workbench && !git && !ssh && !db && (
         <CodexRightPanel
           width={rightPanelWidth}
           mode={tabs ? mode : 'changes'}

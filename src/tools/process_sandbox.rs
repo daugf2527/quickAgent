@@ -388,6 +388,34 @@ fn valid_bearer_token(headers: &axum::http::HeaderMap) -> bool {
     false
 }
 
+pub(crate) fn is_same_origin_for_host(origin: &str, raw_host: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(origin) else {
+        return false;
+    };
+    if !matches!(url.scheme(), "http" | "https") {
+        return false;
+    }
+    let Some(origin_host) = url.host_str() else {
+        return false;
+    };
+    let origin_authority = match url.port() {
+        Some(p) => format!("{origin_host}:{p}"),
+        None => origin_host.to_owned(),
+    };
+    let trimmed = raw_host.trim();
+    if origin_authority.eq_ignore_ascii_case(trimmed) {
+        return true;
+    }
+    // Also match when explicit default port (80/443) is omitted on either side.
+    if let Some(default_port) = url.port_or_known_default() {
+        let with_port = format!("{origin_host}:{default_port}");
+        if with_port.eq_ignore_ascii_case(trimmed) {
+            return true;
+        }
+    }
+    false
+}
+
 pub(crate) fn is_loopback_origin(origin: &str) -> bool {
     let Ok(url) = reqwest::Url::parse(origin) else {
         return false;
@@ -470,7 +498,12 @@ pub async fn local_http_guard(
         let Ok(origin_str) = origin.to_str() else {
             return (StatusCode::FORBIDDEN, "FORBIDDEN: invalid Origin header").into_response();
         };
-        if !is_loopback_origin(origin_str) {
+        let allowed_remote_same_origin = !server_addr.ip().is_loopback()
+            && headers
+                .get(header::HOST)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|host| is_same_origin_for_host(origin_str, host));
+        if !is_loopback_origin(origin_str) && !allowed_remote_same_origin {
             return (
                 StatusCode::FORBIDDEN,
                 "FORBIDDEN: untrusted Origin for local service",

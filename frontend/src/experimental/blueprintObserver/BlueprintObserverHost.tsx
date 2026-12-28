@@ -736,6 +736,25 @@ function BlueprintObserverInner({
               >
                 {observerRunning ? '正在查库分析…' : '立即巡检 DB'}
               </button>
+              {observerRunning && observerTaskId && (
+                <button
+                  type="button"
+                  className={css.subtleBtn}
+                  onClick={() => {
+                    void api.cancel(observerTaskId).then(
+                      () => {
+                        showToast('已请求停止观察者巡检')
+                        observerSession.reload()
+                      },
+                      (err: unknown) => setError(err instanceof Error ? err.message : String(err)),
+                    )
+                  }}
+                  title="立即中止正在运行或卡住的观察者巡检"
+                  style={{ color: 'var(--codex-diff-del)', borderColor: 'var(--codex-diff-del)' }}
+                >
+                  停止巡检
+                </button>
+              )}
               <button
                 type="button"
                 className={css.subtleBtn}

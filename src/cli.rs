@@ -206,11 +206,81 @@ impl Drop for IsolatedDirGuard {
 // Entry point
 // ---------------------------------------------------------------------------
 
+#[derive(Debug, Clone)]
+struct CloudOptions {
+    bind: SocketAddr,
+    workspace_dir: Option<PathBuf>,
+    web_dir: Option<PathBuf>,
+    resources_dir: Option<PathBuf>,
+}
+
+fn parse_cloud_options(
+    args: &[String],
+    cwd: &std::path::Path,
+) -> anyhow::Result<Option<CloudOptions>> {
+    if !args.iter().any(|arg| arg == "--cloud") {
+        return Ok(None);
+    }
+    let mut bind_raw = env::var("QUICKAGENT_CLOUD_BIND").unwrap_or_else(|_| "0.0.0.0:41201".into());
+    let mut workspace_dir: Option<PathBuf> = None;
+    let mut web_dir: Option<PathBuf> = None;
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--bind" => {
+                i += 1;
+                bind_raw = args
+                    .get(i)
+                    .ok_or_else(|| anyhow::anyhow!("--bind requires an ip:port address"))?
+                    .clone();
+            }
+            "--workspace" => {
+                i += 1;
+                let value = args
+                    .get(i)
+                    .ok_or_else(|| anyhow::anyhow!("--workspace requires a directory path"))?;
+                workspace_dir = Some(PathBuf::from(value));
+            }
+            "--web-dir" => {
+                i += 1;
+                let value = args
+                    .get(i)
+                    .ok_or_else(|| anyhow::anyhow!("--web-dir requires a directory path"))?;
+                web_dir = Some(PathBuf::from(value));
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let bind: SocketAddr = bind_raw
+        .parse()
+        .map_err(|e| anyhow::anyhow!("invalid --bind address `{bind_raw}`: {e}"))?;
+    let web_dir = web_dir.or_else(|| {
+        let local = cwd.join("frontend/dist");
+        local.join("index.html").is_file().then_some(local)
+    });
+    let resources_dir = cwd
+        .join("src/server/builtin_plugins")
+        .is_dir()
+        .then(|| cwd.to_path_buf());
+    Ok(Some(CloudOptions {
+        bind,
+        workspace_dir,
+        web_dir,
+        resources_dir,
+    }))
+}
+
 pub fn run_cli() -> anyhow::Result<()> {
     crate::tools::sys_info::mark_process_started();
     let args: Vec<String> = env::args().collect();
     let cwd = env::current_dir()?;
     let isolated = parse_isolated_options(&args, &cwd)?;
+    let cloud = if isolated.is_none() {
+        parse_cloud_options(&args, &cwd)?
+    } else {
+        None
+    };
     let _isolated_guard = if let Some(ref opts) = isolated {
         let source_config = ai_proxy::config_dir();
         prepare_isolated_dirs(opts, &source_config)?;
@@ -231,15 +301,31 @@ pub fn run_cli() -> anyhow::Result<()> {
             cleanup: opts.cleanup_on_exit,
         })
     } else {
+        if let Some(ref opts) = cloud {
+            unsafe {
+                if let Some(ref ws) = opts.workspace_dir {
+                    env::set_var("WORKSPACE_ROOT", ws);
+                }
+                if let Some(ref web) = opts.web_dir {
+                    env::set_var("AGENT_WEB_DIR", web);
+                }
+                if let Some(ref resources) = opts.resources_dir {
+                    env::set_var("GROW_RESOURCES_DIR", resources);
+                }
+            }
+        }
         None
     };
 
     crate::memory_trim::runtime_builder()
         .build()?
-        .block_on(async_main(isolated))
+        .block_on(async_main(isolated, cloud))
 }
 
-async fn async_main(isolated: Option<IsolatedOptions>) -> anyhow::Result<()> {
+async fn async_main(
+    isolated: Option<IsolatedOptions>,
+    cloud: Option<CloudOptions>,
+) -> anyhow::Result<()> {
     tracing_subscriber::fmt().with_timer(ChinaTime).init();
     if isolated.is_none() {
         match ai_proxy::import_dsh_config(&ai_proxy::config_dir()) {
@@ -269,6 +355,18 @@ async fn async_main(isolated: Option<IsolatedOptions>) -> anyhow::Result<()> {
     } else {
         env::current_dir()?.join(ai_config_path)
     };
+    if let Some(opts) = cloud {
+        use std::io::Write;
+        crate::tools::sys_info::set_launch_mode("cloud", false);
+        let listener = TcpListener::bind(opts.bind).await?;
+        let bound = listener.local_addr()?;
+        crate::tools::sys_info::set_listen_addr(bound);
+        println!("QuickAgent Cloud (Private LAN) listening on http://{bound}/agent/");
+        println!("Workspace: {}", workspace.root().display());
+        println!("Open from any desktop or phone browser on your private network: http://<server-ip>:{}/", bound.port());
+        std::io::stdout().flush()?;
+        return ai_proxy::run(listener, &ai_config_path, workspace).await;
+    }
     if let Some(opts) = isolated {
         use std::io::Write;
         crate::tools::sys_info::set_launch_mode("isolated", true);

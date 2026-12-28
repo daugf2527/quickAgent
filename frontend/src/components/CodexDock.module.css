@@ -49,8 +49,49 @@
 }
 
 :global(body[data-ds-dark-theme]) .dockBtn:hover {
-  background: #27272a;
-  color: #f4f4f5;
+  background: var(--codex-hover-bg, #222e2b);
+  color: var(--codex-text-primary, #eef4f1);
+}
+
+/* Mobile phone remote-control layout: morph left 48px rail into fixed bottom tab bar */
+@media (max-width: 768px) {
+  .dock {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    height: calc(52px + env(safe-area-inset-bottom, 0px));
+    padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
+    flex-direction: row;
+    justify-content: space-between;
+    border-right: none;
+    border-top: 1px solid var(--codex-border-subtle);
+    z-index: 60;
+  }
+
+  .topGroup {
+    flex-direction: row;
+    justify-content: space-around;
+    width: auto;
+    flex: 1;
+    gap: 2px;
+  }
+
+  .bottomGroup {
+    flex-direction: row;
+    width: auto;
+    gap: 4px;
+    padding-left: 6px;
+    margin-left: 4px;
+    border-left: 1px solid var(--codex-border-subtle);
+  }
+
+  .dockBtn {
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+  }
 }
 
 .dockBtn.active {

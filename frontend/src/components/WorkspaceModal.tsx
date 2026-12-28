@@ -29,7 +29,15 @@ export function WorkspaceModal({ open, onClose, onAddWorkspace }: {
   const nameEdited = useRef(false)
 
   useEffect(() => {
-    if (open) { setName(''); setPath(''); setTyping(false); setPicking(false); setError(null); nameEdited.current = false }
+    if (open) {
+      setName('')
+      setPath('')
+      // In browser/cloud mode without a native OS folder dialog, open directly in server-path input mode.
+      setTyping(systemFolderPicker() === undefined)
+      setPicking(false)
+      setError(null)
+      nameEdited.current = false
+    }
   }, [open])
 
   // The folder's name stands in as the project name until the user types their own.

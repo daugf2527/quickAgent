@@ -5,7 +5,7 @@ import { ParchmentQuillIcon } from './ParchmentQuillIcon.tsx'
 /** The rail's icons: a 2px round stroke on a 24px grid, like the workbench's. */
 const STROKE = { width: 20, height: 20, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', style: { display: 'block' } } as const
 
-export type DockTab = 'home' | 'skills' | 'git' | 'ssh' | 'office' | 'plugins'
+export type DockTab = 'home' | 'skills' | 'git' | 'ssh' | 'db' | 'plugins'
 
 interface CodexDockProps {
   activeTab?: DockTab
@@ -73,21 +73,15 @@ export function CodexDock({
 
         <button
           type="button"
-          className={clsx(css.dockBtn, activeTab === 'office' && css.active)}
-          title="办公创作台（PPT / Word / Markdown / Excel / PDF）"
-          aria-label="办公创作台"
-          onClick={() => onSelectTab?.('office')}
+          className={clsx(css.dockBtn, activeTab === 'db' && css.active)}
+          title="数据库工作台（表浏览 / SQL 查询 / 库-码诊治图）"
+          aria-label="数据库工作台"
+          onClick={() => onSelectTab?.('db')}
         >
           <svg {...STROKE} aria-hidden="true">
-            <rect x="3" y="4" width="18" height="12.5" rx="2.2" />
-            <path d="M12 16.5V20M8.5 20h7" />
-            {/* Exact primary leaf from QuickAgent BrandMark, centered inside the monitor screen */}
-            <path
-              d="M32.4 29.0C31.5 13.5 39.5 8.5 55.5 8.5C55.5 24.5 50.5 32.5 35.0 31.6L47.2 16.8Z"
-              transform="translate(12 10.25) scale(0.32) translate(-43.9 -20.1)"
-              fill="currentColor"
-              stroke="none"
-            />
+            <ellipse cx="12" cy="5.5" rx="7.5" ry="3" />
+            <path d="M4.5 5.5v6.5c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3V5.5" />
+            <path d="M4.5 12v6.5c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3V12" />
           </svg>
         </button>
 

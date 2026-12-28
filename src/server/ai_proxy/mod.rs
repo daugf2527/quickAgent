@@ -211,6 +211,7 @@ impl AgentServices {
         let runtime = state.runtime.clone();
 
         let agent_routes = Router::new()
+            .route("/", get(|| async { axum::response::Redirect::temporary("/agent/") }))
             .route("/agent", get(crate::server::agent_web::page))
             .route("/agent/", get(crate::server::agent_web::page))
             .nest_service(
