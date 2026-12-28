@@ -22,6 +22,10 @@ mod routes;
 mod streaming;
 mod tools;
 mod workspace_editor;
+pub(crate) mod project_archive;
+pub(crate) mod project_review;
+pub(crate) mod engineering_skills;
+pub(crate) mod multi_agent;
 
 pub use db::acquire_service_lock_and_recover;
 pub(crate) use db::{ServiceLock, schedule_terminal_maintenance};
@@ -148,6 +152,7 @@ impl AgentProviderRoute {
 
 #[derive(Clone)]
 pub struct AgentServiceState {
+    pub(crate) engineering: engineering_skills::TurnSkills,
     pub workspace: Arc<crate::tools::Workspace>,
     pub model_client: Client,
     /// Shared by all task sessions created by this host.
@@ -257,6 +262,8 @@ pub struct DraftSessionInput {
 
 #[derive(Debug, Deserialize)]
 pub struct ContinueTaskRequest {
+    #[serde(default)]
+    pub engineering: Option<engineering_skills::Selection>,
     #[serde(default)]
     pub program_resource: Option<String>,
     #[serde(default)]

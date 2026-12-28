@@ -194,6 +194,7 @@ mod tests {
                 provider_routes: routes,
                 default_model: "gpt-6.3-astra".into(),
                 model_map: HashMap::new(),
+                engineering: Default::default(),
                 reasoning_effort: None,
                 fast_mode: false,
                 permission_mode: PermissionMode::AutoReview,

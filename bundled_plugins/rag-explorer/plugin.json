@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "id": "rag-explorer",
+  "library": "rag_explorer",
+  "title": "知识库多模态检索与图搜图",
+  "enabled_by_default": true,
+  "skill": "SKILL.md",
+  "pages": [
+    {
+      "id": "studio",
+      "title": "知识库多模态检索与图搜图",
+      "entry": "page/index.html",
+      "renderer": "html"
+    }
+  ],
+  "local_service": {
+    "program": "bin/rag-explorer-server"
+  },
+  "attachment_extensions": [
+    "png",
+    "jpg",
+    "jpeg",
+    "webp"
+  ],
+  "tools": []
+}

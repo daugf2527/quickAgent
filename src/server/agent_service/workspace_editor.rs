@@ -510,7 +510,7 @@ pub(crate) fn patch_workspace_doc_under(
     save_in(primary_root)
 }
 
-fn resolve_task_roots(
+pub(super) fn resolve_task_roots(
     store: &FsPath,
     task_id: &str,
     require_writable: bool,

@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+PLUGIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+pick_python() {
+  local cand
+  if [[ -n "${SHIELD_V3_PYTHON:-}" && -x "${SHIELD_V3_PYTHON}" ]]; then
+    printf '%s\n' "${SHIELD_V3_PYTHON}"
+    return 0
+  fi
+  for cand in \
+    "/opt/agent-joint-runtime/python3" \
+    "/opt/agent-joint-runtime/bin/python3" \
+    "/home/sunsun/work/14ju-lab/.venv-render/bin/python" \
+    "${HOME:-/root}/.venv-html-to-docx/bin/python3"
+  do
+    if [[ -n "$cand" && -x "$cand" ]]; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  done
+  if command -v python3 >/dev/null 2>&1; then
+    command -v python3
+    return 0
+  fi
+  echo "shield-review-server: python3 interpreter not found" >&2
+  exit 127
+}
+
+PYTHON_BIN="$(pick_python)"
+exec "$PYTHON_BIN" -u "$PLUGIN_DIR/server.py" "$@"

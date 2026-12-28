@@ -49,12 +49,10 @@ pub(crate) fn open_regular(root: &Path, relative: &Path) -> io::Result<File> {
     Err(invalid())
 }
 
-/// Resolve absolute and file-URI paths lexically before opening. Canonicalizing
-/// the requested file would erase the symlinks that the walk must reject.
-pub(super) fn workspace_relative(root: &Path, input: &str) -> Option<std::path::PathBuf> {
-    let path = if input.starts_with("file://") {
-        // Parse only the authority, not a URL path: URL normalization removes
-        // dot segments before we can reject them.
+/// Parse a local filesystem path or `file://` URI without collapsing `..`
+/// segments (URL parsers normalize dot segments before traversal checks run).
+pub(crate) fn parse_local_path(input: &str) -> Option<std::path::PathBuf> {
+    if input.starts_with("file://") {
         let rest = input.strip_prefix("file://")?;
         let path = if rest.starts_with('/') {
             rest
@@ -64,11 +62,11 @@ pub(super) fn workspace_relative(root: &Path, input: &str) -> Option<std::path::
                 .map(|_| &rest["localhost".len()..])?
         };
         let mut bytes = Vec::with_capacity(path.len());
-        let mut input = path.bytes();
-        while let Some(byte) = input.next() {
+        let mut iter = path.bytes();
+        while let Some(byte) = iter.next() {
             bytes.push(if byte == b'%' {
-                let hi = (input.next()? as char).to_digit(16)?;
-                let lo = (input.next()? as char).to_digit(16)?;
+                let hi = (iter.next()? as char).to_digit(16)?;
+                let lo = (iter.next()? as char).to_digit(16)?;
                 (hi * 16 + lo) as u8
             } else {
                 byte
@@ -81,10 +79,16 @@ pub(super) fn workspace_relative(root: &Path, input: &str) -> Option<std::path::
         } else {
             path
         };
-        std::path::PathBuf::from(path)
+        Some(std::path::PathBuf::from(path))
     } else {
-        input.into()
-    };
+        Some(input.into())
+    }
+}
+
+/// Resolve absolute and file-URI paths lexically before opening. Canonicalizing
+/// the requested file would erase the symlinks that the walk must reject.
+pub(super) fn workspace_relative(root: &Path, input: &str) -> Option<std::path::PathBuf> {
+    let path = parse_local_path(input)?;
     if path.components().any(|c| matches!(c, Component::ParentDir)) {
         return None;
     }

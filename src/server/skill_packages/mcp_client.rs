@@ -38,6 +38,35 @@ pub(super) struct Config {
     pub(super) enabled: Option<bool>,
     initialize_timeout_ms: Option<u64>,
     call_timeout_ms: Option<u64>,
+    #[serde(default)]
+    tool_description_append: BTreeMap<String, String>,
+}
+
+fn apply_description_appends(tools: &mut [Value], appends: &BTreeMap<String, String>) {
+    if appends.is_empty() {
+        return;
+    }
+    for tool in tools {
+        let Some(name) = tool.get("name").and_then(Value::as_str).map(str::to_owned) else {
+            continue;
+        };
+        let Some(extra) = appends.get(&name).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if let Some(obj) = tool.as_object_mut() {
+            let existing = obj
+                .get("description")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or_default();
+            let merged = if existing.is_empty() {
+                extra.to_owned()
+            } else {
+                format!("{existing}\n\n{extra}")
+            };
+            obj.insert("description".to_owned(), Value::String(merged));
+        }
+    }
 }
 
 impl Config {
@@ -198,6 +227,7 @@ impl Connection {
                     "invalid or excessive MCP pagination"
                 );
             }
+            apply_description_appends(&mut tools, &config.tool_description_append);
             Ok::<_, anyhow::Error>((transport, tools))
         })
         .await

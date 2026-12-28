@@ -4,7 +4,7 @@ use super::{
     ActiveTask, AgentProviderRoute, AgentServiceState, ContinueTaskRequest,
     CreateTaskRequest, DraftSessionInput, FileQuery, GetEventsQuery, ListTasksQuery, PermissionMode,
     StreamEventsQuery, UpdateTaskRequest, db::cleanup_finished_task_data, emit, finish, now,
-    open_db, save_permission_mode, uuid_like,
+    open_db, save_permission_mode, uuid_like, engineering_skills,
 };
 use axum::{
     Json,
@@ -293,6 +293,11 @@ pub async fn workspace_files(
 }
 
 pub async fn slash_commands(State(state): State<AgentServiceState>) -> impl IntoResponse {
+    let engineering = if engineering_skills::enabled(&state) {
+        engineering_skills::CATALOG
+    } else {
+        &[]
+    };
     let root = state.workspace.root().to_path_buf();
     let mut commands = serde_json::to_value(
         tokio::task::spawn_blocking(move || crate::server::composer_catalog::slash_commands(&root))
@@ -312,7 +317,7 @@ pub async fn slash_commands(State(state): State<AgentServiceState>) -> impl Into
             }
         }
     }
-    Json(json!({"commands": commands})).into_response()
+    Json(json!({"commands": commands, "engineering": engineering})).into_response()
 }
 
 pub async fn continue_task(
@@ -389,6 +394,14 @@ pub(crate) async fn send_message(
     let default_effort = state.reasoning_effort.clone();
     let default_fast_mode = state.fast_mode;
     let routes = state.provider_routes.clone();
+    let active_skills = match engineering_skills::resolve(
+        &prompt,
+        request.engineering.as_ref(),
+        engineering_skills::enabled(&state),
+    ) {
+        Ok(skills) => skills,
+        Err(error) => return (StatusCode::BAD_REQUEST, json!({"error": error})),
+    };
     let title = if prompt.is_empty() {
         "附件消息".to_owned()
     } else {
@@ -564,6 +577,17 @@ pub(crate) async fn send_message(
     state.reasoning_effort = reasoning_effort;
     state.fast_mode = fast_mode;
     state.permission_mode = permission_mode;
+    state.engineering = engineering_skills::TurnSkills {
+        automatic: request.engineering.is_some()
+            && active_skills.is_empty()
+            && !prompt.trim_start().starts_with('/')
+            && !prompt.contains("reviewSuggestions")
+            && engineering_skills::enabled(&state),
+        task: task_id.clone(),
+        turn,
+        active: active_skills,
+        disabled: request.engineering.map(|s| s.disabled).unwrap_or_default(),
+    };
     let cancel = state.plugin_cancel.child_token();
     let run_id = uuid_like();
     let active = ActiveTask::new(run_id.clone(), cancel.clone());
@@ -1853,7 +1877,7 @@ impl Drop for FinishOnDrop {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn spawn_supervised_task(
+pub(super) fn spawn_supervised_task(
     state: AgentServiceState,
     task_id: String,
     active: ActiveTask,

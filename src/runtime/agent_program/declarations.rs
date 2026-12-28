@@ -544,8 +544,9 @@ pub fn directory(libraries: &Libraries) -> String {
             ("vision", "View and analyze images."),
         ]),
         ("Documents and office workflows", &[
+            ("十四局工程", "标准原文用检索知识库，跨文档查证用查询知识图谱。先 libraries，catalog 查台账，standard 查原文。explore 的 engine 可选 rag、graph、code_kg、lightrag、image，线索须回查。适用性核查用 search，按用户要求传项目、用途和审查日 as_of_date，历史复核须获授权，缺依据提示人工复核。工程资料、图纸变化、方案和现场核查优先调用 十四局工程.工程核查({mode:'变更复核'})，mode 可选资料盘点、图算核对、依据追溯、变更复核、方案编审、现场核查。返回对应 Skill 和本项目数据。用 path 读取图纸、Word、Excel、PDF 原文，勿直接读取 DXF 组码。仅使用当前目录中开放的方法。工程答复说明证据、影响和待办，接口地址、程序异常和调用记录留在诊断中。未核实的依据必须标明待核实，禁止据此自动签认。"),
             ("excel", "Inspect, read, edit, format, search, create `.xlsx` spreadsheets, and highlight/select whole columns, rows, cells, or ranges in Excel Studio (`excel.focus_view`); discover full schemas on demand with `host.contracts({ libraries: [\"excel\"] })`."),
-            ("word", "Inspect outlines, read, edit, replace, and create `.docx` documents; discover full schemas on demand with `host.contracts({ libraries: [\"word\"] })`."),
+            ("word", "Inspect outlines, read, edit, replace, and create plain `.docx` documents; discover full schemas on demand with `host.contracts({ libraries: [\"word\"] })`. NEVER use `word` (`word-server`) to export, edit, or annotate engineering construction plan `.docx` files — use `十四局工程.方案合规审稿` or external Python OOXML instead."),
             ("pdf", "Inspect, read, search, merge, split, annotate, and render PDF pages; discover full schemas on demand with `host.contracts({ libraries: [\"pdf\"] })`."),
             ("ppt", "Design slides using SVG (`ppt.compose_svg`, compiling 1280x720 SVG directly into native editable `.pptx` shapes/text + high-DPI vector graphics with live PPT Studio canvas sync) or surgically inspect/edit/table/theme/focus existing `.pptx` decks; discover full schemas on demand with `host.contracts({ libraries: [\"ppt\"] })`."),
             ("daily_report", "Read/update daily-report guides, inspect today's activity, list past reports, and prepare or submit drafts; discover full schemas on demand with `host.contracts({ libraries: [\"daily_report\"] })`."),

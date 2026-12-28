@@ -1190,6 +1190,7 @@ mod tests {
             provider_routes: HashMap::new(),
             default_model: String::new(),
             model_map: HashMap::new(),
+            engineering: Default::default(),
             reasoning_effort: None,
             fast_mode: false,
             permission_mode: PermissionMode::AutoReview,
@@ -1291,6 +1292,7 @@ mod tests {
                 reasoning_effort: None,
                 fast_mode: None,
                 permission_mode: None,
+                engineering: None,
             },
         )
         .await;

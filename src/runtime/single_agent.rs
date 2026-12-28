@@ -30,6 +30,10 @@ mod model_pricing_tool;
 pub(crate) mod modules;
 mod program_bundle;
 mod prompts;
+mod question_evidence;
+mod edition_policy;
+mod skill_review;
+mod power_review;
 mod runtime_nudges;
 mod session_diagnostics;
 mod step_runner;
@@ -165,9 +169,16 @@ impl AgentTurnRunner<'_> {
         let model = ModelGateway::new(s);
         let tools = ToolExecutor::new(s);
         let runner = JsStepRunner::new(s);
+        let review_enabled = s.state.engineering.review_enabled(s.task, s.turn);
+        let review_prompt = if review_enabled {
+            prompt.clone()
+        } else {
+            String::new()
+        };
         let (mut w, libs) = context.begin_turn(prompt).await?;
         let allow_shell = s.plugin.is_none() && !s.ban_execution;
         let turn_started = std::time::Instant::now();
+        let mut review_draft: Option<String> = None;
 
         if let Some(resource) = program_resource {
             let bundle = match program_bundle::load(s, &resource).await {
@@ -276,6 +287,56 @@ impl AgentTurnRunner<'_> {
                         .await?
                     {
                         continue;
+                    }
+                    let mut markdown = markdown;
+                    if review_enabled {
+                        if let Some(draft) = &review_draft {
+                            question_evidence::restore(&review_prompt, draft, &mut markdown);
+                        }
+                        let report = skill_review::assess(
+                            s,
+                            &review_prompt,
+                            &mut markdown,
+                            review_draft.as_deref(),
+                        )?;
+                        let substantial_cited_draft =
+                            markdown.chars().count() >= 800 && markdown.contains("chunk-");
+                        if review_draft.is_none()
+                            && !substantial_cited_draft
+                            && step < max_rounds
+                            && let Some(note) = report.reminder()
+                        {
+                            review_draft = Some(markdown.clone());
+                            append_event(
+                                s,
+                                "engineering/recheck",
+                                json!({
+                                    "turn": s.turn,
+                                    "step": step,
+                                    "items": report.items,
+                                    "questions": report.questions
+                                }),
+                                false,
+                            )
+                            .await?;
+                            w.context_doc.record_interjection(note, Some(markdown));
+                            context.save_window(&mut w).await?;
+                            continue;
+                        }
+                        if !report.items.is_empty() || !report.questions.is_empty() {
+                            report.finish(&review_prompt, &mut markdown);
+                            append_event(
+                                s,
+                                "engineering/review",
+                                json!({
+                                    "turn": s.turn,
+                                    "items": report.items,
+                                    "questions": report.questions
+                                }),
+                                false,
+                            )
+                            .await?;
+                        }
                     }
                     context
                         .finish_turn_with_reply(&mut w, step, markdown)

@@ -8,6 +8,7 @@ repository = "https://github.com/quickagent-lab/quickagent"
 [workspace]
 members = [
     "quickagent-bridge",
+    "plugins/standard-retrieval",
     "crates/qa-agent-vm",
     "crates/qa-code-index",
     "crates/qa-hermitcrab",
@@ -45,6 +46,10 @@ path = "src/runtime/vm_measurements.rs"
 required-features = ["vm-measurements"]
 
 [dependencies]
+standard-retrieval = { path = "plugins/standard-retrieval" }
+rust-docx = { git = "https://github.com/quickagent-lab/quickoffice.git", tag = "v0.1.1" }
+calamine = "0.40"
+lopdf = { version = "0.42", default-features = false, features = ["rayon"] }
 mimalloc = { version = "0.1", default-features = false }
 flate2 = "1"
 getrandom = "0.4.2"

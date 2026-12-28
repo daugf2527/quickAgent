@@ -148,6 +148,7 @@
             provider_routes: HashMap::new(),
             default_model: "fake-model".into(),
             model_map: HashMap::new(),
+            engineering: Default::default(),
             reasoning_effort: None,
             fast_mode: false,
             permission_mode: PermissionMode::FullAccess,

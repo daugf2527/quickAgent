@@ -636,6 +636,7 @@ mod tests {
             provider_routes: std::collections::HashMap::new(),
             default_model: "fake-model".into(),
             model_map: std::collections::HashMap::new(),
+            engineering: Default::default(),
             reasoning_effort: None,
             fast_mode: false,
             permission_mode: agent_service::PermissionMode::FullAccess,

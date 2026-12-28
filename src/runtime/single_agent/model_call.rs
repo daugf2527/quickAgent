@@ -505,7 +505,35 @@ pub(super) fn pinned_system_prompt(s: &Session<'_>, libs: &Libraries) -> String 
         }
         role @ (SessionRole::Virtual | SessionRole::Blueprint | SessionRole::Standard) => {
             let is_blueprint = matches!(role, SessionRole::Blueprint);
-            let mut text = String::from(V2_SYSTEM_PROMPT);
+            let read_only =
+                s.state.permission_mode == crate::server::agent_service::PermissionMode::ReadOnly;
+            let mut text = if read_only && matches!(role, SessionRole::Standard) {
+                format!(
+                    "{SLIM_SYSTEM_PROMPT}\n当前会话只读。只能使用下方列出的方法，HTTP 仅限 GET、HEAD。对用户只说明核查结果、影响和待办。\n"
+                )
+            } else {
+                String::from(V2_SYSTEM_PROMPT)
+            };
+            if !matches!(role, SessionRole::Virtual) && s.parent.is_none() {
+                if libs.get("host").is_some_and(|methods| methods.contains_key("read_skill"))
+                    && libs.get("十四局工程").is_some_and(|methods| methods.contains_key("工程核查"))
+                {
+                    agent_service::engineering_skills::append_catalog(
+                        &mut text,
+                        &s.state.engineering,
+                        s.task,
+                        s.turn,
+                    );
+                }
+                agent_service::engineering_skills::append_instructions(
+                    &mut text,
+                    s.state.engineering.current(s.task, s.turn),
+                    read_only,
+                );
+                if libs.get("agents").is_some_and(|methods| methods.contains_key("spawn")) {
+                    text.push_str("\n\nMulti-agent collaboration: call `agents.list_teams()` / `agents.list_roles()` to inspect intact role presets. When the user naturally asks for 多专家会审 / 五席会审 / 专家组审查 (or 并行协同编制施工方案), route directly to `agents.spawn({ team: \"plan_review_panel\", doc_path, as_of_date?, task })` (or `plan_authoring_team`, or custom `agents: [{ role_id?, name?, task, model?, permission_mode?, skill_paths? }]`) — never expect users to type code syntax. After `agents.spawn` returns, strictly synthesize using `synthesis_guidance` and `standards_ledger_audit` without inventing unverified defects.\n");
+                }
+            }
             if matches!(role, SessionRole::Standard)
                 && let Some(rules) = crate::context::project_notes::imported_global_rules(s.state.config_path.as_deref())
             {
@@ -530,7 +558,7 @@ pub(super) fn pinned_system_prompt(s: &Session<'_>, libs: &Libraries) -> String 
             } else {
                 text.push_str(&model_library_header(libs));
             }
-            if !matches!(role, SessionRole::Virtual) {
+            if !read_only && !matches!(role, SessionRole::Virtual) {
                 if let Some(catalog_hint) = format_delegate_model_catalog(s) {
                     text.push_str(&catalog_hint);
                 }

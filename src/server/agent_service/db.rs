@@ -71,6 +71,7 @@ fn agent_schema(conn: &rusqlite::Connection, root: &std::path::Path) -> anyhow::
     crate::tools::plan_tools::schema(conn)?;
     crate::tools::workspace_changes::schema(conn)?;
     crate::runtime::function_frames::schema(conn)?;
+    super::multi_agent::schema(conn)?;
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS task_events_node ON agent_task_events(task_id,node_id,seq);
          CREATE INDEX IF NOT EXISTS idx_task_events_call_id

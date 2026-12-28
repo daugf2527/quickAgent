@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "note": "默认内置多 Agent 团队预设。可通过在 <state_root>/multi_agent/teams.json 放置同名覆盖文件实现免重编热更。支持只读审查会审与并行方案编制。",
+  "teams": [
+    {
+      "id": "plan_review_panel",
+      "name": "五席原装专家会审团（默认推荐）",
+      "mode": "review",
+      "description": "5 个独立原装专席并行盲审（中方红线 + 中方对账 + 外方工程逻辑 + 中方专项自动匹配 + 十四局地下洞室补充席），自动过 rag-go 实时台账拦截过期规范号。3-10 实测 28/30（BN 12/12, EX 8/9, SC 8/9）。",
+      "roles": [
+        "cn_redline",
+        "cn_crosscheck",
+        "intl_engineering",
+        "cn_specialized",
+        "ent_14ju_supplement"
+      ],
+      "max_concurrency": 3,
+      "timeout_secs": 480,
+      "post_check": "standards_ledger",
+      "synthesis_guidance": "只做汇总、去重、标注来源专席与冲突校验，严禁新增各专席未提到的缺陷或编造条号。按“晚发现代价/安全致命度”排序给出「不过会必改清单」、多席共识缺陷、单席独抓高危缺陷、编制依据全量复核表（以 rag-go 实时台账为唯一口径）及被台账拦截的上游过期标准号。收尾必做三件套（默认交付，无需用户再提醒；仅只读会话跳过写盘）：1) 先用 io.write 将完整综合意见书 Markdown 写入 `<原文档所在目录>/<原文档去后缀名>_五席会审意见书.md`；2) 再调用 process.exec_command 执行 `/home/user10/v2-deploy/.venv-ooxml/bin/python /home/user10/v2-deploy/quickagent-web/resources/src/server/builtin_plugins/eng_14ju/export_review_xlsx.py \"<意见书.md>\" \"<原文档所在目录>/<原文档去后缀名>_五席会审意见表_带批注.xlsx\"` 生成带原生单元格批注与复核下拉菜单的 Excel 会审意见表；3) 若受审文件为 `.docx`，再由主会话调用 `十四局工程.修订Word文档` 在原稿副本上写入原生 Word 批注（严禁覆盖原稿，统一输出 `<原文档所在目录>/<原文档去后缀名>_修订审稿版.docx`；默认只挂批注不改字，即仅传 `old`+`comment`、省略 `new`、`author: \"五席会审\"`，`comment` 含 `[等级｜来源专席] 问题描述；依据/台账口径；整改建议`，先 `dry_run: true` 核验 `skipped_count == 0` 后一次落盘，若传入 `as_of_date` 则一并透传）；4) 最终回复附上 `.md`、`.xlsx`、`_修订审稿版.docx` 三份路径及实际 sheet/批注数、Word `applied_count`/`skipped_count`/`xml_comment_count` 与 Accept/Reject 校验结果。"
+    },
+    {
+      "id": "plan_review_panel_full",
+      "name": "六席原装会审团（含外方数值卡尺）",
+      "mode": "review",
+      "description": "在五席默认会审团基础上加挂 venilanet 数值卡尺席（耗时较长，仅建议超危大重大方案按需选用）。",
+      "roles": [
+        "cn_redline",
+        "cn_crosscheck",
+        "intl_engineering",
+        "cn_specialized",
+        "intl_numeric",
+        "ent_14ju_supplement"
+      ],
+      "max_concurrency": 3,
+      "timeout_secs": 480,
+      "post_check": "standards_ledger",
+      "synthesis_guidance": "同五席会审口径，若某一专席超时无输出须在报告开头显式注明覆盖缺口。收尾必做三件套（默认交付，无需用户再提醒；仅只读会话跳过写盘）：1) 先用 io.write 将完整综合意见书 Markdown 写入 `<原文档所在目录>/<原文档去后缀名>_六席会审意见书.md`；2) 再调用 process.exec_command 执行 `/home/user10/v2-deploy/.venv-ooxml/bin/python /home/user10/v2-deploy/quickagent-web/resources/src/server/builtin_plugins/eng_14ju/export_review_xlsx.py \"<意见书.md>\" \"<原文档所在目录>/<原文档去后缀名>_六席会审意见表_带批注.xlsx\"` 生成带原生单元格批注与复核下拉菜单的 Excel 会审意见表；3) 若受审文件为 `.docx`，再由主会话调用 `十四局工程.修订Word文档` 在原稿副本上写入原生 Word 批注（严禁覆盖原稿，统一输出 `<原文档所在目录>/<原文档去后缀名>_修订审稿版.docx`；默认只挂批注不改字，即仅传 `old`+`comment`、省略 `new`、`author: \"六席会审\"`，`comment` 含 `[等级｜来源专席] 问题描述；依据/台账口径；整改建议`，先 `dry_run: true` 核验 `skipped_count == 0` 后一次落盘，若传入 `as_of_date` 则一并透传）；4) 最终回复附上 `.md`、`.xlsx`、`_修订审稿版.docx` 三份路径及实际 sheet/批注数、Word `applied_count`/`skipped_count`/`xml_comment_count` 与 Accept/Reject 校验结果。"
+    },
+    {
+      "id": "plan_authoring_team",
+      "name": "施工方案总工因果协同编制组（4→3→1 三波六专席并行版）",
+      "mode": "author",
+      "description": "严格遵循总工真实思维顺序并按十四局官方十章制（第一章～第十章 计算书及相关施工图纸）并行精写：Wave 1 先定第 4 章工艺工法与附图 → Wave 2 三席并行定第 3 章、第 5 章、第 6～8 章 → Wave 3 跑计算器后两席并行回头写第 1/2 章与第 9/10 章。",
+      "roles": [
+        "plan_drafter_process",
+        "plan_drafter_resources",
+        "plan_author_compliance",
+        "plan_author_itp_emergency",
+        "plan_drafter_org",
+        "plan_drafter_mandatory"
+      ],
+      "max_concurrency": 3,
+      "timeout_secs": 900,
+      "post_check": "standards_ledger",
+      "synthesis_guidance": "按 tool-and-schema-playbook.md 三波六专席并行顺序调用原生 role_id + post_check: standards_ledger 执行：Stage 0 先建档（含 Excel 孤岛切表、正交投影蓝图消歧、图号版本覆盖 version_conflicts.json 与 unprovided_referenced_docs）并跑 verify_plan_calcs.py 产出 geometry_receipt.json 锁死横断面跨度 B 与分层高程闭合；Wave 1 role_id=plan_drafter_process 精读第零节全部附件并核对版本差异与缺图边界、主动调检索知识库（无真值禁成规范表）、按出现顺序递增生成附图、遵循表格单一宿主写 04-process.md + ch4_craft_decision.json，并在退出前通过 run_redline_audit.py --wave 1 --strict（0 HARD_FAIL）；再 Wave 2 三席并行（max_concurrency=3）role_id=plan_drafter_resources（03-construction-plan.md + ch3_resource_plan.json）、role_id=plan_author_compliance（05-guarantee.md 双源无字数上限）、role_id=plan_author_itp_emergency（06/07/08）；最后主控按手册 schema 跑 verify_plan_calcs.py 后 Wave 3 两席并行（max_concurrency=2）role_id=plan_drafter_org（01-overview.md 含1.8风险辨识与LEC表 + 02-basis.md 四节正式公文无表2.4-1）与 role_id=plan_drafter_mandatory（09-mandatory.md 第九章强条识别及执行 + 10-drawings-calcs.md 第十章计算书及相关施工图纸）。严禁主控席翻读 scripts/*.py 或 rules/*.json 源码，严禁从兄弟目录拷旧 ingest/；收尾直接读 redline_audit.json 的 findings 数组修稿至 0 HARD_FAIL，再跑 export_annotated_docx.py 导出带图双版 Word 与 draft.md。"
+    }
+  ]
+}

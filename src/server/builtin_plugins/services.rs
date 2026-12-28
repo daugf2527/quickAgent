@@ -852,6 +852,7 @@ impl Plugin for AgentTasksPlugin {
             provider_routes: Default::default(),
             default_model: String::new(),
             model_map: Default::default(),
+            engineering: Default::default(),
             reasoning_effort: None,
             fast_mode: false,
             permission_mode: crate::server::agent_service::PermissionMode::default(),

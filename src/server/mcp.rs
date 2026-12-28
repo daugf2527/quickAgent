@@ -178,6 +178,7 @@ impl McpShellScope {
                 provider_routes: Default::default(),
                 default_model: String::new(),
                 model_map: Default::default(),
+                engineering: Default::default(),
                 reasoning_effort: None,
                 fast_mode: false,
                 // External MCP keeps the same host access as run_program.

@@ -164,6 +164,14 @@ pub fn check_hash(original: Option<&[u8]>, expected: Option<&str>) -> Result<()>
 }
 
 pub fn commit(path: &Path, original: Option<&[u8]>, content: &[u8]) -> Result<bool> {
+    if original != Some(content) {
+        crate::server::agent_service::project_review::check_unreviewed_write(path)
+            .map_err(|e| ToolError::WriteConflict(e.to_string()))?;
+    }
+    commit_reviewed(path, original, content)
+}
+
+pub(crate) fn commit_reviewed(path: &Path, original: Option<&[u8]>, content: &[u8]) -> Result<bool> {
     if snapshot(path)?.as_deref() != original {
         return Err(ToolError::WriteConflict(
             "file changed since it was read; no edit was applied".into(),

@@ -4,6 +4,7 @@ pub mod code_index;
 #[cfg(feature = "internal-daily-report")]
 pub(crate) mod daily_report;
 pub(crate) mod desktop;
+pub(crate) mod eng_14ju;
 pub mod git;
 pub(crate) mod headless_ui;
 pub(crate) mod medical;
@@ -48,7 +49,7 @@ pub(crate) async fn scoped_plugin<F: Future>(task: String, approved: bool, actio
 
 #[allow(unused_mut)]
 pub fn packages() -> anyhow::Result<Vec<crate::server::skill_packages::Package>> {
-    let mut roster = vec![blueprint::package()?, git::package()?, code_index::package()?, web::package()?, desktop::package()?, headless_ui::package()?, ssh::package()?, medical::package()?, nes::package()?, soulsmod::package()?];
+    let mut roster = vec![blueprint::package()?, git::package()?, code_index::package()?, web::package()?, desktop::package()?, headless_ui::package()?, ssh::package()?, eng_14ju::package()?, medical::package()?, nes::package()?, soulsmod::package()?];
     if let Some(package) = studio3d::package()? {
         roster.push(package);
     }

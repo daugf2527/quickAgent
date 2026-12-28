@@ -1,0 +1,79 @@
+{
+  "project_name": "云南富民抽水蓄能电站 V13 双层可读性原型对拍",
+  "as_of_date": "2026-12-26",
+  "run_dir": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v13_proto_20261228",
+  "tables_md": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v11_ab_20261228/S4_steel/tables_rendered.md",
+  "table_facts": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v11_ab_20261228/S4_steel/table_facts.json",
+  "sections": [
+    {
+      "id": "S4_4_1",
+      "heading": "## 4.1 施工准备、结构形式与主要构件统计",
+      "instruction": "写出施工准备、结构形式与设计条件、主要构件统计（原样插入 {{TABLE:tbl_01}}），规范新旧对照放成简洁表格放 body 或把旧标异常放 issues；正文写干净短句，把“管棚桁架”定性矛盾、审查证明缺失、尺寸差异(84m vs 64m)、主材缺工程量全放进 issues[]！",
+      "table_ids": ["tbl_01"],
+      "sources": [
+        {
+          "path": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v10_proto_20261227/S4_steel/ingest/extracted/02_设计院终版CAD_拌合站料棚包封施工图-终版_dwg.txt",
+          "keywords": ["图纸设计说明", "五、施工", "涂装", "防火", "35045"],
+          "max_chars": 5000
+        },
+        {
+          "path": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v10_proto_20261227/S4_steel/ingest/extracted/01_设计蓝图_现行_拌合站料棚施工图_1_pdf.txt",
+          "keywords": ["钢柱", "抗风柱", "屋面", "彩钢瓦", "Q235"],
+          "max_chars": 3000
+        }
+      ],
+      "rag_queries": ["GB 50205-2020 钢结构 安装", "GB 50018-2002 废止 替代"],
+      "must_cover": [
+        "原样独占一行插入 {{TABLE:tbl_01}}",
+        "写明 Q235-B、风压/雪压 0.30kN/m²、恒载 0.10、活载 0.30、除锈 Sa2½、8h(高湿2～4h)涂漆、承载力 162kPa、C25",
+        "所有旧标替代、尺寸冲突、管棚术语矛盾、主材缺单重数量全部入 issues[]"
+      ]
+    },
+    {
+      "id": "S4_4_4",
+      "heading": "## 4.4 吊装作业施工与专项动态监测",
+      "instruction": "把所有大地坐标点位放进一张整洁 Markdown 表格（设施名称｜E/X坐标｜N/Y坐标｜方位分区｜安全控制），正文只用 3 句人话讲清楚北/东/西/南周边设施；25t 吊车选型与试吊按短句写清楚；8.5m 异常行、缺吊装计算书、风速条文待补等全放 issues[]！",
+      "table_ids": [],
+      "sources": [
+        {
+          "path": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v10_proto_20261227/S4_steel/ingest/extracted/02_设计院终版CAD_拌和站封装起重吊装示意图_dwg.txt",
+          "keywords": [],
+          "max_chars": 10500,
+          "full_if_under": 11000
+        },
+        {
+          "path": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v10_proto_20261227/S4_steel/ingest/extracted/03_施工附图与配套计算证件_附件4_汽车起重机起重性能表_主臂_docx.txt",
+          "keywords": [],
+          "max_chars": 2000,
+          "full_if_under": 2500
+        }
+      ],
+      "rag_queries": ["JGJ 276-2012 吊装 试吊 风速", "GB 55034-2022 起重吊装"],
+      "must_cover": [
+        "坐标点位进表格，正文仅概括北/东/西/南设施（100T地磅、1#/2#线、皮带轴线、斜坡倒车台、挡墙、沉淀池、污水池、办公宿舍）",
+        "8.5m 行异常(7.2 > 6.4)、缺最不利构件重量与地基计算书全部入 issues[]",
+        "吊装监测与停止作业要点简洁写进 body"
+      ]
+    },
+    {
+      "id": "S1_4_8",
+      "heading": "## 4.8 脚手架安装、拆除与验收",
+      "instruction": "统一承插型盘扣式钢管脚手架，先给核心参数表，再按安装→拆除→检查验收写干净短句（让人一看就会搭、会拆、会验）；规范效力对照做成 4 行小表放本节末或放 issues[]，严禁在开头堆 300 字废止说明！附件5 的 0.071/0.1kN/m² 异常荷载、截面不符、扣件抗滑混写、风压取值等全放 issues[]！",
+      "table_ids": [],
+      "sources": [
+        {
+          "path": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v10_proto_20261227/S1_tailgate/ingest/extracted/5_施工方案_3_超危大工程_6_尾闸洞开挖支护专项施工方案_2_尾闸洞开挖支护专项施_782ca428_附件5_边墙支护脚手架计算书_docx.txt",
+          "keywords": [],
+          "max_chars": 9200,
+          "full_if_under": 10000
+        }
+      ],
+      "rag_queries": ["GB 55023-2022 作业脚手架 施工荷载标准值 表4.2.4-1", "JGJ/T 231-2021 盘扣式 插销 验收"],
+      "must_cover": [
+        "核心参数表（纵距1.8m、步距2.0m、5排、高17.5m、首排横距0.35m、其余1.8m、扫地杆250mm、连墙件一步两跨）",
+        "安装流程、拆除顺序（先上后下）、注意事项、验收表要点",
+        "附件5 异常取值（0.071/0.1kN/m²、A=424/W=4490/I=107800、扣件抗滑、ωk=0.342）全部入 issues[]"
+      ]
+    }
+  ]
+}

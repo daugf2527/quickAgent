@@ -1,11 +1,13 @@
 #![recursion_limit = "512"]
 
+mod standard_edition;
 mod cli;
 mod embedded;
 mod resources;
 mod index;
 mod media;
 pub mod memory_trim;
+pub mod engineering;
 pub mod session_metrics;
 pub mod platform;
 #[doc(hidden)]

@@ -9,6 +9,48 @@ use crate::server::builtin_plugins::blueprint::portrait_pack;
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 
+/// Forwards only backend-native category and date filters without injecting `_edition_scope`.
+/// Single-code `standards/resolve` locks caused deadlocks on multi-standard and out-of-library queries;
+/// rag-go enforces abolished/upcoming/historical gating natively.
+fn apply_edition_passthrough(tool_name: &str, policy: &Value, args: &mut Value) -> Result<(), &'static str> {
+    if let Some(categories) = policy.get("standard_categories") {
+        if !args.is_object()
+            || args["action"] == "outline"
+            || (matches!(tool_name, "查询知识图谱" | "rag_v2_kg_query")
+                && policy.get("mode").is_none())
+        {
+            return Err("请用检索知识库按原题标准类别检索原件");
+        }
+        args["standard_categories"] = categories.clone();
+    }
+    if let Some(day) = policy
+        .get("as_of_date")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+    {
+        let is_graph = matches!(tool_name, "查询知识图谱" | "rag_v2_kg_query");
+        let action = args.get("action").and_then(Value::as_str);
+        let accepts_date = is_graph
+            || action.is_none()
+            || action == Some("search")
+            || (action == Some("explore")
+                && matches!(
+                    args.get("engine").and_then(Value::as_str),
+                    None | Some("rag" | "image")
+                ));
+        if accepts_date
+            && args
+                .get("as_of_date")
+                .and_then(Value::as_str)
+                .is_none_or(|cur| cur.trim().is_empty())
+        {
+            args["as_of_date"] = json!(day);
+        }
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn proxy_rust_tool(
     s: &Session<'_>,
@@ -22,6 +64,57 @@ pub(super) async fn proxy_rust_tool(
 ) -> Result<(Value, bool)> {
     if tool_name == "edit_file" {
         normalize_edit_file_args(&mut args);
+    }
+    let mut intercepted_comment_citations: Vec<String> = Vec::new();
+    let edition_binding: Option<Value> = None;
+    if matches!(tool_name, "检索知识库" | "查询知识图谱" | "rag_v2_search" | "rag_v2_kg_query") {
+        match super::edition_policy::from_turn(s, &args) {
+            Ok(Some(policy)) => {
+                if let Err(msg) = apply_edition_passthrough(tool_name, &policy, &mut args) {
+                    return Ok((json!({"error": msg, "block_auto_signoff": true}), true));
+                }
+            }
+            Ok(None) => {}
+            Err(e) => return Ok((json!({"error": e.to_string(), "block_auto_signoff": true}), true)),
+        }
+    }
+    if matches!(tool_name, "修订Word文档" | "docx_track_changes") {
+        let checks = match super::skill_review::load_checks(s, true) {
+            Ok(rows) => rows,
+            Err(err) => {
+                tracing::error!(
+                    task = %s.task,
+                    turn = s.turn,
+                    tool = tool_name,
+                    error = %err,
+                    "Failed to load engineering/check receipts; failing closed for docx comment citation guard"
+                );
+                return Ok((
+                    json!({
+                        "error": format!("CITATION_GUARD_DB_ERROR: {err:#}"),
+                        "block_auto_signoff": true
+                    }),
+                    true,
+                ));
+            }
+        };
+        if let Some(revs) = args.get_mut("revisions").and_then(Value::as_array_mut) {
+            for rev in revs.iter_mut() {
+                if let Some(raw_c) = rev.get("comment").and_then(Value::as_str)
+                    && !raw_c.is_empty()
+                {
+                    let mut comment = raw_c.to_owned();
+                    let bad =
+                        super::question_evidence::render_human_citations(&mut comment, &checks);
+                    if !bad.is_empty() {
+                        intercepted_comment_citations.extend(bad);
+                    }
+                    if comment != raw_c {
+                        rev["comment"] = json!(comment);
+                    }
+                }
+            }
+        }
     }
     let call_seq = append_event(
         s,
@@ -40,6 +133,22 @@ pub(super) async fn proxy_rust_tool(
     .await?;
 
     let args_snapshot = args.clone();
+    // Local provenance only. Never forward question numbers as backend filters.
+    if matches!(tool_name, "检索知识库" | "查询知识图谱" | "工程核查" | "解析CAD图纸" | "识别扫描蓝图")
+        && let Some(obj) = args.as_object_mut()
+    {
+        obj.remove("question_ids");
+    }
+    if matches!(tool_name, "检索知识库" | "查询知识图谱" | "rag_v2_search" | "rag_v2_kg_query")
+        && let Some(obj) = args.as_object_mut()
+    {
+        obj.remove("question_ids");
+        obj.remove("_edition_scope");
+        obj.remove("_resolved_edition");
+        if let Some(policy) = edition_binding {
+            obj.insert("_edition_scope".into(), policy);
+        }
+    }
     let (mut result, is_error) = match tool_name {
         "ask_user" => handle_ask_user(&args),
         "read_asset" => match crate::context::context_assets::read(
@@ -227,7 +336,26 @@ pub(super) async fn proxy_rust_tool(
         }
         "list_skills" => handle_list_skills(s, libs.contains_key("design")),
         "read_skill" => handle_read_skill(s, &args, libs.contains_key("design")),
+        "list_agent_roles" => match crate::server::agent_service::multi_agent::handle_list_roles(s.state.workspace.root()) {
+            Ok(val) => (val, false),
+            Err(err) => (json!({"error": format!("{err:#}")}), true),
+        },
+        "list_agent_teams" => match crate::server::agent_service::multi_agent::handle_list_teams(s.state.workspace.root()) {
+            Ok(val) => (val, false),
+            Err(err) => (json!({"error": format!("{err:#}")}), true),
+        },
+        "spawn_agents" => match crate::server::agent_service::multi_agent::handle_spawn_agents(s.state, s.task, s.cancel, &args).await {
+            Ok(val) => (val, false),
+            Err(err) => (json!({"error": format!("{err:#}")}), true),
+        },
         "read_tool_contracts" => read_tool_contracts_for_session(s, libs, &args),
+        "read_program_guide" if s.state.permission_mode == crate::server::agent_service::PermissionMode::ReadOnly => (
+            json!({
+                "guide": "只读会话。使用 host.contracts 查询参数。HTTP 仅限 GET、HEAD。",
+                "builtin_contracts": agent_program::declarations::static_library_header(libs),
+            }),
+            false,
+        ),
         "read_program_guide" => (
             json!({
                 "guide": agent_program::CAPABILITIES,
@@ -310,6 +438,59 @@ pub(super) async fn proxy_rust_tool(
         }
     }
 
+    if !is_error
+        && matches!(
+            tool_name,
+            "检索知识库" | "查询知识图谱" | "rag_v2_search" | "rag_v2_kg_query"
+        )
+    {
+        super::question_evidence::label_sources(&mut result);
+        if let Some(data) = result.get_mut("data") {
+            super::question_evidence::label_sources(data);
+        }
+        if let Some(leads) = result.get_mut("leads") {
+            super::question_evidence::label_sources(leads);
+        }
+    }
+    // Preserve project evidence without injecting an unselected or disabled workflow.
+    if !is_error
+        && tool_name == "工程核查"
+        && let Some(sk) = crate::server::agent_service::engineering_skills::CATALOG
+            .iter()
+            .find(|sk| !sk.mode.is_empty() && args_snapshot["mode"] == sk.mode)
+        && !s.state.engineering.allows(s.task, s.turn, sk.id)
+        && let Some(object) = result.as_object_mut()
+    {
+        object.remove("skill");
+    }
+    if !intercepted_comment_citations.is_empty()
+        && let Some(obj) = result.as_object_mut()
+    {
+        obj.insert(
+            "intercepted_comment_citations".into(),
+            json!(intercepted_comment_citations),
+        );
+    }
+    if (!s.state.engineering.current(s.task, s.turn).is_empty()
+        || s.state.engineering.automatic
+        || matches!(
+            tool_name,
+            "检索知识库" | "查询知识图谱" | "rag_v2_search" | "rag_v2_kg_query"
+        ))
+        && let Some(signal) = super::skill_review::signal(tool_name, &args_snapshot, &result, is_error)
+    {
+        append_event(
+            s,
+            "engineering/check",
+            json!({
+                "turn": s.turn,
+                "callId": call_id,
+                "check": signal
+            }),
+            false,
+        )
+        .await?;
+    }
     let result_seq = append_event(
         s,
         "tool/result",
@@ -393,6 +574,29 @@ fn ask_user_payload(args: &Value) -> Result<Value> {
     Ok(payload)
 }
 
+fn engineering_catalog<'a>(
+    s: &'a Session<'_>,
+) -> impl Iterator<Item = &'static crate::server::agent_service::engineering_skills::Skill> + 'a {
+    use crate::server::agent_service::engineering_skills;
+    let enabled = engineering_skills::enabled(s.state);
+    engineering_skills::CATALOG
+        .iter()
+        .filter(move |sk| enabled && s.state.engineering.allows(s.task, s.turn, sk.id))
+}
+
+fn engineering_body(sk: &crate::server::agent_service::engineering_skills::Skill) -> Value {
+    json!({
+        "name": sk.id,
+        "skill": sk.id,
+        "title": sk.title,
+        "mode": sk.mode,
+        "team": sk.team,
+        "scope": "eng-14ju",
+        "description": sk.description,
+        "content": sk.body,
+    })
+}
+
 fn handle_list_skills(s: &Session<'_>, design: bool) -> (Value, bool) {
     let project = crate::context::project_notes::task_project(s.state.workspace.root(), s.task)
         .ok()
@@ -418,6 +622,15 @@ fn handle_list_skills(s: &Session<'_>, design: bool) -> (Value, bool) {
             }
         }
     }
+    for sk in engineering_catalog(s) {
+        if !items.iter().any(|it| it["name"] == sk.id) {
+            items.push(json!({
+                "name": sk.id,
+                "description": format!("{} · {}", sk.title, sk.description),
+                "scope": "eng-14ju",
+            }));
+        }
+    }
     for (name, desc) in crate::runtime::flow_libraries::list_libraries(s) {
         if !items.iter().any(|it| it["name"] == name) {
             items.push(json!({"name": name, "description": desc, "library": true}));
@@ -430,7 +643,24 @@ fn handle_list_skills(s: &Session<'_>, design: bool) -> (Value, bool) {
 }
 
 fn handle_read_skill(s: &Session<'_>, args: &Value, design: bool) -> (Value, bool) {
-    let name = args["name"].as_str().unwrap_or("");
+    let name = args["name"].as_str().unwrap_or("").trim();
+    if name.is_empty() {
+        return (json!({"error": "skill name is required"}), true);
+    }
+    // A namesake project file must not shadow the advertised engineering skill.
+    let turn = &s.state.engineering;
+    if turn.task == s.task
+        && turn.turn == s.turn
+        && (turn.automatic || !turn.active.is_empty())
+        && crate::server::agent_service::engineering_skills::CATALOG
+            .iter()
+            .any(|sk| sk.id == name)
+    {
+        return match engineering_catalog(s).find(|sk| sk.id == name) {
+            Some(sk) => (engineering_body(sk), false),
+            None => (json!({"error": "该工程技能本轮不可用"}), true),
+        };
+    }
     let project = crate::context::project_notes::task_project(s.state.workspace.root(), s.task)
         .ok()
         .flatten()
@@ -449,6 +679,11 @@ fn handle_read_skill(s: &Session<'_>, args: &Value, design: bool) -> (Value, boo
             }
             let root = crate::runtime::flow_skills::imported_root(s.state.config_path.as_deref())?;
             crate::runtime::flow_skills::read(&root, name)
+        })
+        .or_else(|| {
+            engineering_catalog(s)
+                .find(|sk| sk.id == name)
+                .map(|sk| Ok(engineering_body(sk)))
         })
         .or_else(|| {
             if design { portrait_pack::read(name).map(Ok) } else { None }
@@ -531,6 +766,36 @@ fn handle_read_tool_contracts_with_defs(
             selection["libraries"] = Value::Array(libraries);
         }
     }
+    let scope_libs: Vec<String> = selection
+        .get("libraries")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    if !scope_libs.is_empty()
+        && let Some(methods) = selection.get_mut("methods").and_then(Value::as_array_mut)
+    {
+        for item in methods.iter_mut() {
+            if let Some(name) = item.as_str() {
+                let trimmed = name.trim();
+                if !trimmed.is_empty() && !trimmed.contains('.') {
+                    let hits: Vec<&String> = scope_libs
+                        .iter()
+                        .filter(|lib| libs.get(*lib).is_some_and(|m| m.contains_key(trimmed)))
+                        .collect();
+                    if hits.len() == 1 {
+                        *item = Value::String(format!("{}.{trimmed}", hits[0]));
+                    }
+                }
+            }
+        }
+    }
     let has_selection = selection.get("libraries").and_then(Value::as_array).is_some_and(|v| !v.is_empty())
         || selection.get("methods").and_then(Value::as_array).is_some_and(|v| !v.is_empty());
     let selected = if has_selection {
@@ -584,6 +849,9 @@ fn handle_find_library_methods(
                 matched.push(json!({"library": lib, "method": method, "tool": target}));
             }
         }
+    }
+    if s.state.permission_mode == crate::server::agent_service::PermissionMode::ReadOnly {
+        return (json!({"methods": matched}), false);
     }
     for (lib, desc) in crate::runtime::flow_libraries::list_libraries(s) {
         if library.is_some_and(|name| name != lib) { continue; }

@@ -1522,6 +1522,7 @@ pub(crate) async fn dispatch_observer_prompt(
         reasoning_effort,
         fast_mode,
         permission_mode: Some(PermissionMode::ReadOnly),
+        engineering: None,
     };
     agent_service::dispatch_internal_turn(state, observer_task_id.clone(), req).await?;
     Ok(observer_task_id)
@@ -1619,6 +1620,7 @@ pub(crate) fn on_task_turn_finished(state: AgentServiceState, task_id: String) {
                         reasoning_effort: None,
                         fast_mode: None,
                         permission_mode: None,
+                        engineering: None,
                     };
                     if let Err(err) = agent_service::dispatch_internal_turn(
                         state.clone(),
