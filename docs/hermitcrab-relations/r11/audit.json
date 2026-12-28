@@ -1,0 +1,36 @@
+{
+  "counts": {
+    "tasks": 3456,
+    "candidates": 113175,
+    "views": 17280
+  },
+  "weights": 3,
+  "details": {
+    "held": {
+      "choice_0": 14,
+      "protected": 501,
+      "protected_loss": 0,
+      "choice_1": 12,
+      "choice_2": 12,
+      "choice_3": 10
+    },
+    "deep": {
+      "choice_0": 11,
+      "protected": 176,
+      "protected_loss": 1,
+      "choice_2": 18,
+      "choice_1": 11,
+      "choice_3": 8
+    },
+    "shift": {
+      "choice_3": 13,
+      "protected": 183,
+      "protected_loss": 8,
+      "choice_2": 9,
+      "choice_1": 18,
+      "choice_0": 8
+    }
+  },
+  "source": "4c181191b038b45174588fa0b3787d88500cbaf53bcfc8b2845de70ea765a61e",
+  "report": "67f7fceea0208d0a12e2fc984fe21a6ac66f48399b1c67a6dfa2469a4193d7f8"
+}
