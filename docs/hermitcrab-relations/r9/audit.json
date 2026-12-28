@@ -1,0 +1,209 @@
+{
+  "report": "d57089ef882ab7b1cbdd5fa2eb3d592a7a46d76aff59ff2990c159dad09e6cb1",
+  "source": "bb8cfede5deeb77e2176becb9463671098dde24aeebf1227e63b363667412c33",
+  "stream": "16939f20df7cf4c60c6d6939a1503245014dc817a6204f3aedaf13b017ef0533",
+  "prefix": 2059,
+  "actions": 34340,
+  "episodes": 2375,
+  "interventions": 9500,
+  "stream_runs": [
+    {
+      "seed": 9101,
+      "split": "held",
+      "scores": {
+        "policy": {
+          "n": 391,
+          "solved": 383,
+          "cost": 445,
+          "calls": 390,
+          "open": 0.8571428571428571,
+          "one": 0.984375,
+          "two": 0.9765625
+        },
+        "warm": {
+          "n": 391,
+          "solved": 391,
+          "cost": 2342,
+          "calls": 1081,
+          "open": 1,
+          "one": 1,
+          "two": 1
+        },
+        "cold": {
+          "n": 391,
+          "solved": 372,
+          "cost": 3832,
+          "calls": 1104,
+          "open": 0.7142857142857143,
+          "one": 0.953125,
+          "two": 0.9609375
+        }
+      }
+    },
+    {
+      "seed": 9111,
+      "split": "held",
+      "scores": {
+        "policy": {
+          "n": 391,
+          "solved": 384,
+          "cost": 454,
+          "calls": 393,
+          "open": 0.7142857142857143,
+          "one": 0.98828125,
+          "two": 0.984375
+        },
+        "warm": {
+          "n": 391,
+          "solved": 391,
+          "cost": 2342,
+          "calls": 1081,
+          "open": 1,
+          "one": 1,
+          "two": 1
+        },
+        "cold": {
+          "n": 391,
+          "solved": 372,
+          "cost": 3832,
+          "calls": 1104,
+          "open": 0.7142857142857143,
+          "one": 0.953125,
+          "two": 0.9609375
+        }
+      }
+    },
+    {
+      "seed": 9127,
+      "split": "held",
+      "scores": {
+        "policy": {
+          "n": 391,
+          "solved": 376,
+          "cost": 439,
+          "calls": 384,
+          "open": 0.7142857142857143,
+          "one": 0.9609375,
+          "two": 0.9765625
+        },
+        "warm": {
+          "n": 391,
+          "solved": 391,
+          "cost": 2341,
+          "calls": 1081,
+          "open": 1,
+          "one": 1,
+          "two": 1
+        },
+        "cold": {
+          "n": 391,
+          "solved": 372,
+          "cost": 3832,
+          "calls": 1104,
+          "open": 0.7142857142857143,
+          "one": 0.953125,
+          "two": 0.9609375
+        }
+      }
+    },
+    {
+      "seed": 9101,
+      "split": "deep",
+      "scores": {
+        "policy": {
+          "n": 400,
+          "solved": 373,
+          "cost": 537,
+          "calls": 394,
+          "open": 0.625,
+          "one": 0.95703125,
+          "two": 0.921875
+        },
+        "warm": {
+          "n": 400,
+          "solved": 395,
+          "cost": 3011,
+          "calls": 1089,
+          "open": 0.9375,
+          "one": 0.9921875,
+          "two": 0.984375
+        },
+        "cold": {
+          "n": 400,
+          "solved": 354,
+          "cost": 4128,
+          "calls": 1141,
+          "open": 0.6875,
+          "one": 0.90234375,
+          "two": 0.875
+        }
+      }
+    },
+    {
+      "seed": 9111,
+      "split": "deep",
+      "scores": {
+        "policy": {
+          "n": 401,
+          "solved": 375,
+          "cost": 546,
+          "calls": 398,
+          "open": 0.6470588235294118,
+          "one": 0.953125,
+          "two": 0.9375
+        },
+        "warm": {
+          "n": 401,
+          "solved": 396,
+          "cost": 3012,
+          "calls": 1090,
+          "open": 0.9411764705882353,
+          "one": 0.9921875,
+          "two": 0.984375
+        },
+        "cold": {
+          "n": 401,
+          "solved": 354,
+          "cost": 4144,
+          "calls": 1145,
+          "open": 0.6470588235294118,
+          "one": 0.90234375,
+          "two": 0.875
+        }
+      }
+    },
+    {
+      "seed": 9127,
+      "split": "deep",
+      "scores": {
+        "policy": {
+          "n": 401,
+          "solved": 377,
+          "cost": 568,
+          "calls": 404,
+          "open": 0.6470588235294118,
+          "one": 0.95703125,
+          "two": 0.9453125
+        },
+        "warm": {
+          "n": 401,
+          "solved": 396,
+          "cost": 3017,
+          "calls": 1091,
+          "open": 0.9411764705882353,
+          "one": 0.9921875,
+          "two": 0.984375
+        },
+        "cold": {
+          "n": 401,
+          "solved": 353,
+          "cost": 4158,
+          "calls": 1148,
+          "open": 0.5882352941176471,
+          "one": 0.90234375,
+          "two": 0.875
+        }
+      }
+    }
+  ]
+}
