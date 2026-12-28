@@ -1,0 +1,19 @@
+{
+  "reference_cases": 6,
+  "max_abs": 5.5730342864990234e-06,
+  "unknown_chars": [],
+  "hce1": "ee01bfeff07f286f1526faefc6ccb7d6237499ba0d3d110e9025bf64de787443",
+  "hcom1": "5d1137a0a3e4ed6a6ad1d6ec2fbd7e904b585e364ece326a7e5100c22baca293",
+  "original": "9dfa91956162d5b8e361e9435298419ee695da1c8e51ddc4c05a0826580905ed",
+  "prior_n": 77930,
+  "fresh_n": 5094,
+  "unique_inputs": 167587,
+  "features": "732d4d8af5d6b65594b88892b9092d9467e12e42d08fc9d52f3712110e9eecf4",
+  "fresh": "94ae43723d0637ed601eb90f5e5e186e48ed469a31bde350399aab257bcf1680",
+  "code": {
+    "backbone.py": "b47a324af489b95f2672499204d221b17d16a53e8f4ae2bc66aa88481f25507b",
+    "r7_encode.py": "97e9523905c4ae0e32e367cbbbdf7f74e4eda041e60932a11840a0a178b90130",
+    "r7b_spans.py": "b832162d8a305101a6c612cfa1754fd0e49629ae7ab46f969b58a56257b935b2",
+    "r7b_encode.py": "14d2d42737eba345a90ba6e7c1f015c3125300700bed937ed2f1062428db964d"
+  }
+}
