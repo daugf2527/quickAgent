@@ -22,7 +22,12 @@ arch="$(uname -m)"
 stage="$(mktemp -d "${TMPDIR:-/tmp}/quickagent-macos.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 desktop_args=(--release --manifest-path "$ROOT/desktop-iced/Cargo.toml" --bin quickagent-iced)
-if [[ "$INTERNAL" == 1 ]]; then desktop_args+=(--features internal-daily-report); fi
+iced_features=()
+if [[ "$INTERNAL" == 1 ]]; then iced_features+=(internal-daily-report); fi
+if [[ "$SMART" == 1 ]]; then iced_features+=(experimental-smart-search); fi
+if [[ ${#iced_features[@]} -gt 0 ]]; then
+  desktop_args+=(--features "$(IFS=,; echo "${iced_features[*]}")")
+fi
 echo "构建 QuickAgent（${arch}）"
 cargo build "${desktop_args[@]}"
 echo "构建 Office 服务"
@@ -60,13 +65,14 @@ if [[ -f "$ROOT/scripts/quickagent_mcp.py" ]]; then
   fi
 fi
 if [[ "$SMART" == 1 ]]; then
-  engine="${SMART_SEARCH_ENGINE_BIN:-$ROOT/engines/smart_search/bin/smart-search-engine}"
-  [[ -f "$engine" ]] || { echo "找不到智能搜索引擎：$engine" >&2; exit 1; }
-  mkdir -p "$resources/engines/smart_search/bin"
-  install -m 755 "$engine" "$resources/engines/smart_search/bin/smart-search-engine"
-  if [[ -d "$ROOT/engines/smart_search/brain" ]]; then
-    rsync -a "$ROOT/engines/smart_search/brain/" "$resources/engines/smart_search/brain/"
-  fi
+  hc_models="${HC_MODELS_DIR:-$ROOT/models/hermitcrab}"
+  [[ -d "$hc_models" ]] || { echo "找不到寄居蟹模型目录：$hc_models" >&2; exit 1; }
+  mkdir -p "$resources/models/hermitcrab"
+  shopt -s nullglob
+  for wf in "$hc_models"/*.hce1 "$hc_models"/*.hcom1; do
+    cp -p "$wf" "$resources/models/hermitcrab/$(basename "$wf")"
+  done
+  shopt -u nullglob
 fi
 # 若仓库 `cores/` 或 ~/.quickagent/cores/ 下有对应架构的 FBNeo 核心，自动打入 App 资源目录（随同 codesign 签名）
 fbneo_src=""
@@ -106,11 +112,19 @@ cat > "$app/Contents/Info.plist" <<EOF
 <key>CFBundleShortVersionString</key><string>$VERSION</string>
 <key>CFBundleVersion</key><string>$VERSION</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>NSMicrophoneUsageDescription</key><string>在你主动加入 QuickAgent Hub 语音通话时使用麦克风。</string>
 </dict></plist>
 EOF
 ln -s /Applications "$stage/image/Applications"
 if [[ -n "${MACOS_CODESIGN_IDENTITY:-}" ]]; then
-  codesign --force --deep --options runtime --sign "$MACOS_CODESIGN_IDENTITY" "$app"
+  cat > "$stage/voice-entitlements.plist" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>com.apple.security.device.audio-input</key><true/>
+</dict></plist>
+EOF
+  codesign --force --deep --options runtime --entitlements "$stage/voice-entitlements.plist" --sign "$MACOS_CODESIGN_IDENTITY" "$app"
 else
   # Ad-hoc signing is required on Apple Silicon so bundled Mach-O binaries launch cleanly.
   codesign --force --deep --sign - "$app"

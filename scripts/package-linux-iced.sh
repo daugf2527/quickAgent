@@ -7,16 +7,19 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="${VERSION:-0.2.1}"
+VERSION="${VERSION:-$(sed -n 's/^version = "\([^"]*\)".*/\1/p' "$REPO_ROOT/Cargo.toml" | head -n 1)}"
+VERSION="${VERSION:-0.2.5}"
 OUT_DIR="${OUT_DIR:-$REPO_ROOT/dist}"
 INTERNAL_DAILY_REPORT="${INTERNAL_DAILY_REPORT:-0}"
 ENABLE_SMART_SEARCH="${ENABLE_SMART_SEARCH:-0}"
+SKIP_DEB="${SKIP_DEB:-0}"
 for arg in "$@"; do
   case "$arg" in
     --internal-daily-report) INTERNAL_DAILY_REPORT=1 ;;
     --smart-search) ENABLE_SMART_SEARCH=1 ;;
+    --skip-deb) SKIP_DEB=1 ;;
     *)
-      echo "ERROR: Unknown argument: $arg (supported: --internal-daily-report, --smart-search)" >&2
+      echo "ERROR: Unknown argument: $arg (supported: --internal-daily-report, --smart-search, --skip-deb)" >&2
       exit 2
       ;;
   esac
@@ -28,10 +31,9 @@ case "$ARCH" in
   *)       DEB_ARCH="$ARCH" ;;
 esac
 
-SMART_SEARCH_ENGINE_BIN="${SMART_SEARCH_ENGINE_BIN:-$REPO_ROOT/engines/smart_search/bin/smart-search-engine}"
-SMART_SEARCH_SEED_DIR="${SMART_SEARCH_SEED_DIR:-$REPO_ROOT/engines/smart_search/brain}"
-if [[ "$ENABLE_SMART_SEARCH" == "1" && ! -f "$SMART_SEARCH_ENGINE_BIN" ]]; then
-  echo "ERROR: Smart Search engine not found: $SMART_SEARCH_ENGINE_BIN" >&2
+HC_MODELS_DIR="${HC_MODELS_DIR:-$REPO_ROOT/models/hermitcrab}"
+if [[ "$ENABLE_SMART_SEARCH" == "1" && ! -d "$HC_MODELS_DIR" ]]; then
+  echo "ERROR: HermitCrab model weights directory not found: $HC_MODELS_DIR" >&2
   exit 1
 fi
 
@@ -41,10 +43,18 @@ step() {
 
 mkdir -p "$OUT_DIR"
 
-ICED_CARGO_FEATURES=()
+ICED_FEATURES=()
 if [[ "$INTERNAL_DAILY_REPORT" == "1" ]]; then
-  ICED_CARGO_FEATURES+=(--features internal-daily-report)
-  step "Building quickagent-iced (release, Linux $ARCH, internal-daily-report)"
+  ICED_FEATURES+=(internal-daily-report)
+fi
+if [[ "$ENABLE_SMART_SEARCH" == "1" ]]; then
+  ICED_FEATURES+=(experimental-smart-search)
+fi
+ICED_CARGO_FEATURES=()
+if [[ ${#ICED_FEATURES[@]} -gt 0 ]]; then
+  FEAT_CSV="$(IFS=,; echo "${ICED_FEATURES[*]}")"
+  ICED_CARGO_FEATURES+=(--features "$FEAT_CSV")
+  step "Building quickagent-iced (release, Linux $ARCH, features: $FEAT_CSV)"
 else
   step "Building quickagent-iced (release, Linux $ARCH)"
 fi
@@ -113,16 +123,16 @@ if [[ -d "$REPO_ROOT/bundled_plugins" ]]; then
   done
 fi
 
-# Stage optional standalone Smart Search engine binary + pretrained seed weights only when enabled
-if [[ "$ENABLE_SMART_SEARCH" == "1" && -f "$SMART_SEARCH_ENGINE_BIN" ]]; then
-  step "Staging standalone Smart Search engine + pretrained seed weights"
-  mkdir -p "$APP_DIR/engines/smart_search/bin" "$APP_DIR/engines/smart_search/brain"
-  install -m 0755 "$SMART_SEARCH_ENGINE_BIN" "$APP_DIR/engines/smart_search/bin/smart-search-engine"
-  for sf in code_locator_3x6.npz code_locator_3x6_meta.json contradiction_3x6.npz contradiction_3x6_meta.json; do
-    if [[ -f "$SMART_SEARCH_SEED_DIR/$sf" ]]; then
-      cp -p "$SMART_SEARCH_SEED_DIR/$sf" "$APP_DIR/engines/smart_search/brain/$sf"
-    fi
+# In-process HermitCrab (`qa-hermitcrab`) is compiled directly into `quickagent-iced`
+# when `--smart-search` is passed — bundle only its compact frozen weights!
+if [[ "$ENABLE_SMART_SEARCH" == "1" && -d "$HC_MODELS_DIR" ]]; then
+  step "Staging HermitCrab Smart-RAG weights (HCE1 + HCOM1)"
+  mkdir -p "$APP_DIR/models/hermitcrab"
+  shopt -s nullglob
+  for wf in "$HC_MODELS_DIR"/*.hce1 "$HC_MODELS_DIR"/*.hcom1; do
+    cp -p "$wf" "$APP_DIR/models/hermitcrab/$(basename "$wf")"
   done
+  shopt -u nullglob
 fi
 
 # Stage Antigravity / MCP control bridge so portable users can connect out of the box
@@ -175,13 +185,19 @@ exec "$HERE/quickagent-iced" "$@"
 EOF
 chmod 0755 "$APP_DIR/run-quickagent.sh"
 
-step "Creating portable tar.gz archive"
+step "Creating portable directory & tar.gz archive"
+PORTABLE_DIR="$OUT_DIR/QuickAgent-$VERSION-Linux-$ARCH-portable"
+rm -rf "$PORTABLE_DIR"
+cp -a "$APP_DIR" "$PORTABLE_DIR"
 TAR_PATH="$OUT_DIR/QuickAgent-$VERSION-Linux-$ARCH-portable.tar.gz"
 rm -f "$TAR_PATH"
 tar -C "$STAGE_ROOT" -czf "$TAR_PATH" "QuickAgent-$VERSION-Linux-$ARCH"
+echo "Portable dir ready: $PORTABLE_DIR"
 echo "Portable tar.gz ready: $TAR_PATH"
 
-if command -v dpkg-deb >/dev/null 2>&1; then
+if [[ "$SKIP_DEB" == "1" ]]; then
+  step "Skipping Debian/Ubuntu .deb installer (--skip-deb)"
+elif command -v dpkg-deb >/dev/null 2>&1; then
   step "Building Debian/Ubuntu .deb installer"
   DEB_ROOT="$STAGE_ROOT/deb"
   mkdir -p \
