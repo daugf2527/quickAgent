@@ -521,12 +521,12 @@ fn model_content_keeps_part_only_text_and_names_the_v2_js_calls() {
 }
 
 #[test]
-fn attachments_total_limit_is_100_mib() {
-    assert_eq!(MAX_BYTES, 100 * 1024 * 1024);
-    assert_eq!(MAX_TOTAL_BYTES, 100 * 1024 * 1024);
+fn attachments_total_limit_is_512_mib() {
+    assert_eq!(MAX_BYTES, 512 * 1024 * 1024);
+    assert_eq!(MAX_TOTAL_BYTES, 512 * 1024 * 1024);
     let f = Fixture::new();
-    let part_a = vec![b'a'; 60 * 1024 * 1024];
-    let part_b = vec![b'b'; 40 * 1024 * 1024];
+    let part_a = vec![b'a'; 300 * 1024 * 1024];
+    let part_b = vec![b'b'; 212 * 1024 * 1024];
     let part_c = vec![b'c'; 1024 * 1024];
     let up_a = store(&f.state, "a", "a.txt", &part_a).unwrap();
     let up_b = store(&f.state, "a", "b.txt", &part_b).unwrap();
@@ -548,7 +548,7 @@ fn attachments_total_limit_is_100_mib() {
         None,
     )
     .unwrap_err();
-    assert!(err.to_string().contains("附件总量超过 100 MiB"), "{err:#}");
+    assert!(err.to_string().contains("附件总量超过 512 MiB"), "{err:#}");
     tx.rollback().unwrap();
 
     let tx2 = conn.transaction().unwrap();

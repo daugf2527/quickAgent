@@ -86,6 +86,7 @@ export function HeroPage({ workspace, onArchive }: PageProps & { onArchive: () =
             onOpenSettings: workspace.openSettings,
             permissionMode: workspace.permissionMode,
             onSelectPermissionMode: workspace.selectPermissionMode,
+            onMountFolder: workspace.mountLocalFolder,
             onSubmit: workspace.submit,
             onStop: undefined,
           }} />
@@ -460,6 +461,7 @@ export function ConversationPage({
                   onOpenSettings: workspace.openSettings,
                   permissionMode: workspace.permissionMode,
                   onSelectPermissionMode: workspace.selectPermissionMode,
+                  onMountFolder: workspace.mountLocalFolder,
                   onSubmit: submit,
                   onStop: stop,
                   onInterject: workspace.interject,

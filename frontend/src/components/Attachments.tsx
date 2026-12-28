@@ -9,7 +9,7 @@ import css from './Attachments.module.css'
 
 export interface AttachmentRef { attachmentId: string; name: string; bytes: number; mediaType?: string; width?: number; height?: number }
 export type UploadState = { file: File; percent: number; phase: 'uploading' | 'processing' | 'ready' | 'sending' }
-export interface AttachmentSubmission { engineering?: import('../api.ts').EngineeringSelection; files: readonly File[]; signal: AbortSignal; requestId: string; onProgress: (state: UploadState) => void }
+export interface AttachmentSubmission { engineering?: import('../api.ts').EngineeringSelection; files: readonly File[]; signal: AbortSignal; requestId: string; onProgress: (state: UploadState) => void; folderKey?: string | undefined }
 
 /**
  * The files a session has picked but not sent. They belong to the session, not

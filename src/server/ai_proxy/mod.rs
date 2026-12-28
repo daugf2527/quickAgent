@@ -276,7 +276,18 @@ impl AgentServices {
             )
             .route(
                 "/agent/workspaces/import",
-                post(crate::context::session_browser::import_project_file),
+                post(crate::context::session_browser::import_project_file)
+                    .layer(axum::extract::DefaultBodyLimit::disable()),
+            )
+            .route(
+                "/agent/workspaces/sync-manifest",
+                post(crate::context::session_browser::sync_manifest_handler)
+                    .layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024)),
+            )
+            .route(
+                "/agent/workspaces/upload-chunk",
+                post(crate::context::session_browser::upload_chunk_handler)
+                    .layer(axum::extract::DefaultBodyLimit::max(32 * 1024 * 1024)),
             )
             .route(
                 "/agent/workspaces",
@@ -444,6 +455,7 @@ impl AgentServices {
         memory_monitor
             .clone()
             .spawn_background_sampler(agent_state.clone());
+        crate::context::session_browser::spawn_cas_prewarm(agent_state.workspace.root().to_path_buf());
         let diagnostics_routes = Router::new()
             .route(
                 "/api/diagnostics/memory",

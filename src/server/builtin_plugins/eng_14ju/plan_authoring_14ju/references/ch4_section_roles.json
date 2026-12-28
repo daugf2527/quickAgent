@@ -1,0 +1,91 @@
+{
+  "version": 1,
+  "note": "第四章小节角色表（SSOT）。Wave 1 专席在 ch4_source_ledger.json 里为每个叶子小节声明 role；门禁 run_redline_audit.py --wave 1 按此表校验来源类型。本表只含角色与规则，不含任何具体项目名称/数值。",
+  "source_kinds": {
+    "project_file": "项目资料夹原件（施工附图、进度横道图、技联单、计算书、设计蓝图等）",
+    "uploaded_tech_spec": "上传资料中的设计技术要求/技术规范原文（摘录须逐字可在 ingest/extracted 中查到）",
+    "kb_standard": "rag-go 知识库规范原文（摘录须逐字可由 /api/v1/retriever 再查到）",
+    "template_practice": "通用成熟做法（无条文出处，仅限允许的角色；不得编造参数）",
+    "not_found": "已按上传资料、知识库两路检索仍未找到（须在 queries 列出所用检索词，正文写“待提供”）"
+  },
+  "roles": {
+    "overall_sequence": {
+      "label": "总体施工程序",
+      "type": "A",
+      "allowed_kinds": [
+        "project_file"
+      ],
+      "require_source_annotation": false
+    },
+    "overall_scheme_table": {
+      "label": "总体施工方案一览表",
+      "type": "A",
+      "allowed_kinds": [
+        "project_file"
+      ],
+      "require_source_annotation": false
+    },
+    "flow_chart": {
+      "label": "工艺流程框图",
+      "type": "A",
+      "allowed_kinds": [
+        "project_file",
+        "template_practice"
+      ],
+      "require_source_annotation": false
+    },
+    "special_part": {
+      "label": "本体实有的关键/特殊部位或引用第一章表的综述",
+      "type": "A",
+      "allowed_kinds": [
+        "project_file",
+        "uploaded_tech_spec",
+        "kb_standard"
+      ],
+      "require_source_annotation": false
+    },
+    "carried_method": {
+      "label": "规范/设计技术要求搬运型（钻爆、支护、监测、接地、脚手架、超前预报等）",
+      "type": "B",
+      "allowed_kinds": [
+        "uploaded_tech_spec",
+        "kb_standard",
+        "not_found"
+      ],
+      "require_source_annotation": true
+    },
+    "risk_measure": {
+      "label": "不良地质/塌方/地下水/掉块等通用措施",
+      "type": "T",
+      "allowed_kinds": [
+        "uploaded_tech_spec",
+        "kb_standard",
+        "project_file",
+        "template_practice",
+        "not_found"
+      ],
+      "require_source_annotation": false
+    },
+    "project_owned_method": {
+      "label": "项目自有做法（设备型号、预报距离、第三方单位等）",
+      "type": "C",
+      "allowed_kinds": [
+        "project_file",
+        "template_practice",
+        "not_found"
+      ],
+      "require_placeholder_when": [
+        "template_practice",
+        "not_found"
+      ]
+    }
+  },
+  "placeholder_tokens": [
+    "待提供",
+    "待项目部提供",
+    "待现场试验确定",
+    "待总工确认",
+    "待原图核定"
+  ],
+  "min_excerpt_chars": 15
+}

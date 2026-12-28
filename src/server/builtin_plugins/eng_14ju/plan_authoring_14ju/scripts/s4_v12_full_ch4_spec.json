@@ -1,0 +1,139 @@
+{
+  "project_name": "云南富民抽水蓄能电站拌和站料棚钢结构封装专项施工方案",
+  "as_of_date": "2026-12-26",
+  "run_dir": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v12_full_20261228/S4_steel",
+  "tables_md": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v11_ab_20261228/S4_steel/tables_rendered.md",
+  "table_facts": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v11_ab_20261228/S4_steel/table_facts.json",
+  "forbidden_terms_file": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v12_full_20261228/S4_steel/forbidden_terms.json",
+  "must_cover_file": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v12_full_20261228/S4_steel/must_cover.json",
+  "forbidden_terms": ["掌子面", "掏槽孔", "预裂爆破", "砂浆锚杆", "岩壁吊车梁", "岩台", "反井钻机", "炮烟", "主变洞"],
+  "sections": [
+    {
+      "id": "01-4_1-prep-materials",
+      "heading": "## 4.1 施工准备、结构形式与主要构件统计",
+      "instruction": "写出结构形式、设计条件、终版CAD与蓝图引用核查（把终版CAD里列出的旧版/废止规范逐一按 rag-go 台账亮红牌改引现行规范！），原样独占一行插入 {{TABLE:tbl_01}}，揭示主材表缺数量/单重/总重及构件定性矛盾。绝不得带入任何地下洞室、钻爆或锚喷词汇。",
+      "exemplar": "",
+      "table_ids": ["tbl_01"],
+      "sources": [
+        {
+          "path": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v10_proto_20261227/S4_steel/ingest/extracted/02_设计院终版CAD_拌合站料棚包封施工图-终版_dwg.txt",
+          "keywords": ["图纸设计说明", "五、施工", "涂装", "防火", "35045"],
+          "max_chars": 5000
+        },
+        {
+          "path": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v10_proto_20261227/S4_steel/ingest/extracted/01_设计蓝图_现行_拌合站料棚施工图_1_pdf.txt",
+          "keywords": ["钢柱", "抗风柱", "屋面", "彩钢瓦", "Q235"],
+          "max_chars": 3000
+        }
+      ],
+      "rag_queries": ["GB 50205-2020 钢结构 安装 主控项目", "GB 50018-2002 废止 替代 GB 50018"],
+      "must_cover": [
+        "原样独占一行插入 {{TABLE:tbl_01}} 并揭示缺数量/单重/总重",
+        "核查终版CAD旧标准（GB50205-2001/GB50204-2002/GB50202-2002/GB50018-2002/YBJ216-88/JGJ81-2002），以 rag-go 台账为准改引或标待核",
+        "标明钢材材质 Q235-B"
+      ]
+    },
+    {
+      "id": "02-4_2-fabrication",
+      "heading": "## 4.2 檩条、墙梁及彩钢板加工制作与涂装",
+      "instruction": "写出冷弯薄壁型钢檩条/墙梁加工、单层彩钢板/屋面板加工、工厂预拼接、焊接质量等级（揭示“未注明焊脚 6mm”与薄壁管 1.5～2.0mm 的冲突！）、除锈 Sa2½ 与 8h（高湿 2～4h）防锈漆涂装、以及刚架计算书“不考虑防火设计”与 CAD 防火条款的矛盾。",
+      "exemplar": "",
+      "table_ids": [],
+      "sources": [
+        {
+          "path": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v10_proto_20261227/S4_steel/ingest/extracted/02_设计院终版CAD_拌合站料棚包封施工图-终版_dwg.txt",
+          "keywords": ["焊接质量检验等级", "涂装", "防火", "Sa2", "彩钢瓦"],
+          "max_chars": 4500
+        },
+        {
+          "path": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v10_proto_20261227/S4_steel/ingest/extracted/03_施工附图与配套计算证件_拌合站料棚刚架计算书_pdf.txt",
+          "keywords": ["防火设计", "荷载分项系数", "地震烈度"],
+          "max_chars": 2500
+        }
+      ],
+      "rag_queries": ["GB 50661-2011 钢结构焊接 焊脚", "GB 50205-2020 涂装 除锈 Sa2.5"],
+      "must_cover": [
+        "除锈 Sa2½ 级与 8h（湿度大 2～4h）内涂防锈漆",
+        "揭示未注明焊脚 6mm 与 1.5～2.0mm 薄壁管/0.3mm 彩钢瓦冲突〔待设计确认〕",
+        "揭示刚架计算书“不考虑防火设计”与 CAD“按建筑要求达到耐火极限”冲突〔待复核〕"
+      ]
+    },
+    {
+      "id": "03-4_3-erection",
+      "heading": "## 4.3 预埋件、基础加固与钢结构安装施工",
+      "instruction": "写出独立基础开挖预留 200mm 与 C25 垫层/基础参数（fa=162kPa、埋深 d=1.10m、DZ 400×400、钢筋 HRB400 保护层≥40mm、D8@250）、柱脚锚栓双螺母与盖板焊接、A/B/C 轴加固待核事项、钢柱→柱间支撑（揭示 CAD 写“沿宽度方向”疑似笔误）→屋面梁→檩条墙梁→彩钢板安装顺序。",
+      "exemplar": "",
+      "table_ids": [],
+      "sources": [
+        {
+          "path": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v10_proto_20261227/S4_steel/ingest/extracted/03_施工附图与配套计算证件_拌合站料棚基础计算书_pdf.txt",
+          "keywords": ["fa(kPa)", "400,400", "台阶长度", "pmax", "D 8@250"],
+          "max_chars": 4500
+        },
+        {
+          "path": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v10_proto_20261227/S4_steel/ingest/extracted/02_设计院终版CAD_拌合站料棚包封施工图-终版_dwg.txt",
+          "keywords": ["独立基础", "柱脚锚栓", "柱间支撑", "预留适当厚度", "162KPa"],
+          "max_chars": 3500
+        },
+        {
+          "path": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v10_proto_20261227/S4_steel/ingest/extracted/01_设计蓝图_现行_附件1_拌合站封装施工图_pdf.txt",
+          "keywords": ["加固", "抗风柱", "Φ22", "钢筋网"],
+          "max_chars": 2500
+        }
+      ],
+      "rag_queries": ["GB 50205-2020 单层钢结构安装 允许偏差", "GB 55006-2021 钢结构 通用规范"],
+      "must_cover": [
+        "基础参数 fa=162kPa、埋深 d=1.10m、DZ 400×400、C25、保护层≥40mm、开挖预留 200mm",
+        "区分 GB 50009-2012/GB 50205-2020 现行非废止条文与 GB 55001-2021/GB 55006-2021 替代强条",
+        "揭示柱间支撑“沿宽度方向”及 A/B/C 轴加固参数〔待设计确认〕"
+      ]
+    },
+    {
+      "id": "04-4_4-hoisting-monitor",
+      "heading": "## 4.4 吊装作业施工与专项动态监测",
+      "instruction": "依据大地测量坐标（E/X、N/Y）还原吊装现场平面周边设施关系（严禁颠倒东西南北！：100T 地磅、1#/2#线、皮带轴线、斜坡倒车台、挡墙、办公室/宿舍/食堂、一级沉淀池/污水处理池），写出 25t 汽车吊性能表核对（严禁虚构工况验算闭合，必须揭示 8.5m 行异常且缺构件单重/幅度计算书〔待复核〕）、吊装动态监测与停工临界条件、试吊及风速要求（严格区分 JGJ 276-2012 与 GB 55034-2022）。",
+      "exemplar": "",
+      "table_ids": [],
+      "sources": [
+        {
+          "path": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v10_proto_20261227/S4_steel/ingest/extracted/02_设计院终版CAD_拌和站封装起重吊装示意图_dwg.txt",
+          "keywords": [],
+          "max_chars": 10500,
+          "full_if_under": 11000
+        },
+        {
+          "path": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v10_proto_20261227/S4_steel/ingest/extracted/03_施工附图与配套计算证件_附件4_汽车起重机起重性能表_主臂_docx.txt",
+          "keywords": [],
+          "max_chars": 2000,
+          "full_if_under": 2500
+        }
+      ],
+      "rag_queries": ["JGJ 276-2012 吊装 试吊 风速", "GB 55034-2022 起重吊装"],
+      "must_cover": [
+        "严格按大地坐标写清北南东西周边设施（地磅100T、1#/2#线、皮带轴线、斜坡倒车台、挡墙、宿舍/办公/食堂、沉淀池/污水池）",
+        "揭示附件4 性能表 8.5m 行异常且缺最不利构件重量/幅度/地基承载力验算〔待复核〕",
+        "吊装过程动态监测措施与停止作业风速临界条件（严格区分 GB 55034-2022 与 JGJ 276-2012 非废止条文）"
+      ]
+    },
+    {
+      "id": "05-4_5-dismantle-accept",
+      "heading": "## 4.5 拆除施工与验收要求",
+      "instruction": "写出封装临时拆除/检修拆卸安全顺序（严禁与安装顺序倒置出错，由上而下、先围护后骨架、临时支撑稳固）以及按现行 GB 50205-2020 的分项验收清单（进场材料、焊接、紧固件、单层钢结构安装、压型金属板、涂装），把缺少设计指标的防腐/防火涂层厚度标〔待核实〕。",
+      "exemplar": "",
+      "table_ids": [],
+      "sources": [
+        {
+          "path": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v10_proto_20261227/S4_steel/ingest/extracted/02_设计院终版CAD_拌合站料棚包封施工图-终版_dwg.txt",
+          "keywords": ["五、施工", "涂装", "防火", "双螺母"],
+          "max_chars": 2800
+        }
+      ],
+      "rag_queries": ["GB 50205-2020 压型金属板 涂装 紧固件 验收", "GB 55006-2021 验收"],
+      "must_cover": [
+        "拆除顺序（先围护彩钢板/檩条、后支撑与屋面梁、最后钢柱，严禁先拆柱间支撑）",
+        "6 个分项验收清单（进场、焊接、紧固件、单层安装、压型金属板、涂装）按 GB 50205-2020 与 GB 55006-2021",
+        "防腐/防火设计指标缺失项如实标〔待核实〕"
+      ]
+    }
+  ]
+}

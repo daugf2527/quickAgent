@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "description": "通用工程与跨行业合规行为禁令（标准版次废止、/T前缀错配、旧书名、部令失效与45项淘汰工艺统一由 rag-go POST /api/v1/standards/check-batch 单一真源负责，本文件严禁手抄旧标准号黑名单）",
+  "ruleSets": {
+    "domain-behavior-redlines": {
+      "appliesToIndustries": ["*"],
+      "rules": [
+        {
+          "id": "RL-BEHAVIOR-001",
+          "severity": "error",
+          "name": "行业术语与跨行业标准误引及违法处置禁令",
+          "action": "block",
+          "blockedPatterns": [
+            {
+              "pattern": "SL(?:/T)?\\s*\\d{2,4}(?:[—\\-]\\d{4})?",
+              "appliesToIndustries": ["pumped_storage_power", "hydropower"],
+              "reason": "电力/抽蓄工程严禁混入纯水利行业 SL 标准（应改用现行 NB/T、DL/T 或 GB 标准）"
+            },
+            {
+              "pattern": "JGJ(?:/T)?\\s*46\\b",
+              "appliesToIndustries": ["pumped_storage_power", "hydropower"],
+              "reason": "水电/抽蓄工程严禁直接引用房建市政临时用电标准 JGJ/T 46 系列（应执行电力行业现行临时用电及施工供电标准）"
+            },
+            {
+              "pattern": "有限空间",
+              "appliesToIndustries": ["pumped_storage_power", "hydropower"],
+              "reason": "电力/抽蓄工程现行规范已将地下洞室移出有限空间范畴，方案全文严禁出现“有限空间”术语（通风散烟与气体监测统一归入施工通风与有害气体检测措施）"
+            },
+            {
+              "pattern": "(?:有害物质|危险废物|危废)[^。\\n]{0,50}(?:掩埋|填埋|焚烧)",
+              "allowNegation": true,
+              "reason": "严禁对有害物质或危险废物进行掩埋、填埋或焚烧，必须按国家现行危险废物贮存污染控制标准防渗暂存并交有资质单位联单处置"
+            },
+            {
+              "pattern": "1211\\s*灭火器|卤代烷\\s*1211",
+              "allowNegation": true,
+              "reason": "国家已淘汰卤代烷 1211 灭火器，严禁写入方案，应改配磷酸铵盐 ABC 干粉或二氧化碳（CO2）灭火器"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

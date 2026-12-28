@@ -1,0 +1,3 @@
+# 仅出 docx 与 Excel 套表需要；其余脚本纯标准库
+python-docx
+openpyxl

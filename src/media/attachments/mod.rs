@@ -26,9 +26,10 @@ pub(crate) use office_render::python_command;
 #[allow(unused_imports)]
 use office_render::*;
 
-pub const MAX_BYTES: usize = 100 * 1024 * 1024;
-pub const MAX_TOTAL_BYTES: u64 = 100 * 1024 * 1024;
-pub const MAX_FILES: usize = 20;
+pub const MAX_BYTES: usize = 512 * 1024 * 1024;
+pub const MAX_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
+pub const MAX_FILES: usize = 100;
+pub const PROJECT_MAX_FILE_BYTES: u64 = 1024 * 1024 * 1024;
 #[cfg(test)]
 pub const DOCUMENT_EXTENSIONS: &[&str] = &[
     "png", "jpg", "jpeg", "webp", "pdf", "docx", "pptx", "txt", "md",
@@ -83,7 +84,7 @@ pub(super) fn path(root: &FsPath, id: &str) -> Result<PathBuf> {
 fn check(bytes: &[u8], name: &str, extensions: Option<&[String]>) -> Result<String> {
     ensure!(
         !bytes.is_empty() && bytes.len() <= MAX_BYTES,
-        "附件必须非空且不超过 100 MiB"
+        "附件必须非空且不超过 512 MiB"
     );
     let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     if let Some(allowed) = extensions {
@@ -235,7 +236,7 @@ fn store_on(
 }
 pub fn encoded(state: &AgentServiceState, task: &str, input: &Value) -> Result<Value> {
     let encoded = input["data"].as_str().context("file data required")?;
-    ensure!(encoded.len() <= MAX_BYTES * 4 / 3 + 4, "附件超过 100 MiB");
+    ensure!(encoded.len() <= MAX_BYTES * 4 / 3 + 4, "附件超过 512 MiB");
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(encoded)
         .context("invalid file encoding")?;
@@ -346,7 +347,7 @@ pub(crate) fn admit_parts(
                 ensure!(encoded.len() <= MAX_BYTES * 4 / 3 + 4, "image too large");
                 let bytes = base64::engine::general_purpose::STANDARD.decode(encoded)?;
                 total += bytes.len() as u64;
-                ensure!(total <= MAX_TOTAL_BYTES, "附件总量超过 100 MiB");
+                ensure!(total <= MAX_TOTAL_BYTES, "附件总量超过 512 MiB");
                 let default_name = format!("image.{ext}");
                 let saved = store_on(
                     c,
@@ -376,7 +377,7 @@ pub(crate) fn admit_parts(
                 );
                 check(&b, r["name"].as_str().context("missing name")?, policy)?;
                 total += b.len() as u64;
-                ensure!(total <= MAX_TOTAL_BYTES, "附件总量超过 100 MiB");
+                ensure!(total <= MAX_TOTAL_BYTES, "附件总量超过 512 MiB");
                 c.execute(
                     "UPDATE agent_attachments SET turn=?2 WHERE receipt=?1 AND turn IS NULL",
                     params![receipt, turn],
@@ -394,7 +395,7 @@ pub(crate) fn admit_parts(
     }
     ensure!(
         out.iter().filter(|p| p["type"] != "text").count() <= MAX_FILES,
-        "每条消息最多 20 个附件"
+        "每条消息最多 100 个附件"
     );
     ensure!(!out.is_empty(), "prompt content must not be empty");
 
@@ -747,7 +748,7 @@ pub async fn store_binary_stream(
         .and_then(|h| h.to_str().ok())
         .and_then(|s| s.parse::<usize>().ok())
     {
-        ensure!(len <= MAX_BYTES, "附件超过 100 MiB");
+        ensure!(len <= MAX_BYTES, "附件超过 512 MiB");
     }
     let folder = state
         .workspace
@@ -767,7 +768,7 @@ pub async fn store_binary_stream(
         while let Some(chunk) = stream.next().await {
             let chunk = chunk?;
             size += chunk.len();
-            ensure!(size <= MAX_BYTES, "附件超过 100 MiB");
+            ensure!(size <= MAX_BYTES, "附件超过 512 MiB");
             file.write_all(&chunk).await?;
         }
         file.sync_all().await?;

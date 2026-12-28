@@ -282,6 +282,303 @@
     "electrical-plan-review/SKILL.md": {
       "sha256": "fa664b18dcc3f360ab78a8e3ceb14aaf19f86ec1186bd622fbdf9e39bb14afaa",
       "bytes": 21076
+    },
+    "water-engineering-skill/.github/ISSUE_TEMPLATE/bug_report.md": {
+      "sha256": "40d8feeda435c7c9b2f1073086d305852fbf0c3bf63d55970872f42aa795fb72",
+      "bytes": 456
+    },
+    "water-engineering-skill/.github/ISSUE_TEMPLATE/feature_request.md": {
+      "sha256": "d9f63aa1c7dd3842bccdd0a97b39f2277a81ef86080523b0d2602c7bf5fdd345",
+      "bytes": 433
+    },
+    "water-engineering-skill/.github/workflows/release.yml": {
+      "sha256": "3ca456661e976b4103d1341b0b0bcd0cf4a31364640c47ba27f3bde71cdb0ce1",
+      "bytes": 329
+    },
+    "water-engineering-skill/.github/workflows/validate.yml": {
+      "sha256": "ee23743f60c5b09e7e2ba835d24031b40cde24aabb8ee210c0c842b606904635",
+      "bytes": 523
+    },
+    "water-engineering-skill/.gitignore": {
+      "sha256": "15b9ac03fe548f32f41526480c8be1faf151223063c7c25d51503813f47128c8",
+      "bytes": 155
+    },
+    "water-engineering-skill/CHANGELOG.md": {
+      "sha256": "8ce7680dfe73919ce9956529ac04413ee0c22497970200bf5c67b9a2a29a4623",
+      "bytes": 1538
+    },
+    "water-engineering-skill/LICENSE": {
+      "sha256": "49fa3180c3b3051c3a24e78e5001b648c11d0837411166056c30989063ea0643",
+      "bytes": 1068
+    },
+    "water-engineering-skill/Makefile": {
+      "sha256": "c4990d721f3ee04e18ebc23a9c31556469bab522dc515c7136863aca9bba51ee",
+      "bytes": 409
+    },
+    "water-engineering-skill/README.md": {
+      "sha256": "4a8c0759e332f45a08e3377e2f09f22a917422ec6dcfe7e50fa89e5392577696",
+      "bytes": 5081
+    },
+    "water-engineering-skill/VERSION": {
+      "sha256": "44e161e4495cac2cf7858043e9e6418e9579f0ddcfae826f9a372622968ce066",
+      "bytes": 6
+    },
+    "water-engineering-skill/evals/evals.json": {
+      "sha256": "8876d42cf9211eda422b8b2a9001d4e0fa0b946bf9ada882e90601c6dd4102cd",
+      "bytes": 756
+    },
+    "water-engineering-skill/references/external-tools.md": {
+      "sha256": "b4b3fba710fc7e529ee1982c4e8887b2110ef235d77eefe654bd565e0e30a239",
+      "bytes": 33115
+    },
+    "water-engineering-skill/references/flood-evaluation.md": {
+      "sha256": "4fa7e84e9b090d76a4d1e6dcab9e85577499ee5c0694cd59f86614d870254afd",
+      "bytes": 2978
+    },
+    "water-engineering-skill/references/groundwater.md": {
+      "sha256": "9e2eeeb5266ab659dd8a7335279b48e04f8731fca2c5e8b247cd54ca36a66d6b",
+      "bytes": 1547
+    },
+    "water-engineering-skill/references/hydraulics.md": {
+      "sha256": "8d6f5772ae7d0f5253728efc0f32fac6586d25fa01a06caae2b94f3e10aa5c74",
+      "bytes": 668
+    },
+    "water-engineering-skill/references/hydrology.md": {
+      "sha256": "2ce561e87f47da25867adee33fb48e42c4dd27f566375c2e682ac4345ac0a4c9",
+      "bytes": 1197
+    },
+    "water-engineering-skill/references/hydropower-irrigation.md": {
+      "sha256": "5213fead411197b11ffbb0fccd33ddce57c384c31b18871d261ef4120de64b03",
+      "bytes": 5308
+    },
+    "water-engineering-skill/references/landlab.md": {
+      "sha256": "957c505960b99b8d6f2fa78e2805c47f27d72261f25358da7d0977ec6746b840",
+      "bytes": 1810
+    },
+    "water-engineering-skill/references/projects.md": {
+      "sha256": "7cde63359ae043c3ec5b498e081fe624fcef9b4bc4824b435247f6616e3d53c8",
+      "bytes": 8080
+    },
+    "water-engineering-skill/references/report-templates.md": {
+      "sha256": "13728940be2c7cccd26ad35c0520be153fbdaff33cc1a7f67ede670f2e569458",
+      "bytes": 17738
+    },
+    "water-engineering-skill/references/reporting.md": {
+      "sha256": "c6925003567fd72fe107fb5007efcb3d318d63fc38b2575106a4ad6147eac4f0",
+      "bytes": 834
+    },
+    "water-engineering-skill/references/software.md": {
+      "sha256": "3868ee35637c81912d157e08969c896ba149e87d1adb9ca9aa166299a77e0e5a",
+      "bytes": 16595
+    },
+    "water-engineering-skill/references/standards.md": {
+      "sha256": "674efd3179a24bbad412d182037d8520e1d3f8bd2c936bb74496e62c0bb2148e",
+      "bytes": 950
+    },
+    "water-engineering-skill/references/structural-engineering.md": {
+      "sha256": "c37a007da97330aeae5521d7471d78f9a99ff59277d2a25a2b6d1c070e19f343",
+      "bytes": 5883
+    },
+    "water-engineering-skill/references/structures.md": {
+      "sha256": "fe869b021566180d3694dfa2bff593ab7b723d69f21e64c030bd72f7ac554511",
+      "bytes": 812
+    },
+    "water-engineering-skill/scripts/validate.py": {
+      "sha256": "8debd4569326f1ef14f995790a62dc0c0ffb4441879e4cf3d0cc2ff94c78673e",
+      "bytes": 3032
+    },
+    "water-engineering-skill/skill.md": {
+      "sha256": "04029f189a8f4b243153f882525828c6009412d3df3dcb6ec7008f61fe8fbde5",
+      "bytes": 5248
+    },
+    "domain-experts/LICENSE": {
+      "sha256": "f7cb14446ec035b188d38be0c2c0ef7b2c990a17e2e4e9426f7e43b2469acae3",
+      "bytes": 1100
+    },
+    "domain-experts/roles/blaster/SKILL.md": {
+      "sha256": "2f482f0d15f2ed3c4c3e7da5536ab2d96b9a8b668ee09c6d1f19ec829a33fee5",
+      "bytes": 16919
+    },
+    "domain-experts/roles/blaster/references/playbook.md": {
+      "sha256": "012e1dee84771040ca340225adcb8988fcd64f91e9391e42d69b8dfa0b9abee0",
+      "bytes": 6304
+    },
+    "domain-experts/roles/blaster/references/red-flags.md": {
+      "sha256": "cce84844ad751f094184a2e87862b6b00b45ead936c752570bc14696bd1a82c5",
+      "bytes": 6194
+    },
+    "domain-experts/roles/blaster/references/vocabulary.md": {
+      "sha256": "c53bcd1ba5ede77b9c81d5f61d2c3c0e476afd3ffa9977f6ca54eb2c77971066",
+      "bytes": 7252
+    },
+    "domain-experts/roles/mining-geological-engineer/SKILL.md": {
+      "sha256": "9a70cee71fe047ec51e342403b235b3a0e7978b6c7dcbc69c30405a26b2c4629",
+      "bytes": 18561
+    },
+    "domain-experts/roles/mining-geological-engineer/references/playbook.md": {
+      "sha256": "1b95b7eb72be14fd8c7be2a0feff51ffdcd312eac7eb660a45f8d8488475fa32",
+      "bytes": 7354
+    },
+    "domain-experts/roles/mining-geological-engineer/references/red-flags.md": {
+      "sha256": "27aa2727320fed1b71bd932c4419a3024c2f3607d506810ed542af878dbd22c7",
+      "bytes": 7398
+    },
+    "domain-experts/roles/mining-geological-engineer/references/vocabulary.md": {
+      "sha256": "89189b64918a37c89f9bdc7009247f6cae211c14c691c060c6a6f82a96f2cf88",
+      "bytes": 10509
+    },
+    "archsight-aios/LICENSE": {
+      "sha256": "f3f5e56e84389491e7d1f75bb1fa394dfd195ee7fd73592bcbc5e2f2112bf2e7",
+      "bytes": 10240
+    },
+    "archsight-aios/skills/aios-scheme-write/SKILL.md": {
+      "sha256": "f03133ed398fcdb8b4ed79bf59068e536b9f28757c59f890246fde0ba568db80",
+      "bytes": 6537
+    },
+    "archsight-aios/skills/aios-scheme-write/agents/openai.yaml": {
+      "sha256": "7a828c36054fe023901c900ed7fab078bc4bd6e60eb53cc40607df4f9de3bfce",
+      "bytes": 690
+    },
+    "archsight-aios/skills/aios-scheme-write/prompts/basic-prompt.md": {
+      "sha256": "a4e5cdc77037509a60b782472574e81620d11ed0dc14b1ef1bab323e1c6b9b12",
+      "bytes": 3864
+    },
+    "fsr-geotech/CHANGELOG.md": {
+      "sha256": "ebacfaa1833627fae22d535159752e07ca73be2ce11d88ab65269c072857927b",
+      "bytes": 1324
+    },
+    "fsr-geotech/LICENSE.md": {
+      "sha256": "06a9f5df6df5586ece76dc91a20fed5b6fa2d177c63eb02c3bc02693e2d71fb4",
+      "bytes": 1098
+    },
+    "fsr-geotech/README.md": {
+      "sha256": "65fafb91703554c50e2386f4f242fa0a84bc024b1034b372790f5f6323c812c1",
+      "bytes": 1926
+    },
+    "fsr-geotech/SKILL.md": {
+      "sha256": "0bac7b1304a4005404e041281ba4611e91231f67440b2db3901ac45498b6a47f",
+      "bytes": 20547
+    },
+    "fsr-geotech/_meta.json": {
+      "sha256": "173b80be8ffbdc4247929e8051deef25d3c7824ecc6a54ac647ec24b6c6f5231",
+      "bytes": 104
+    },
+    "fsr-geotech/config.yaml": {
+      "sha256": "2bda8753bccea853a630ca18373e0452b4f3b21905e2b24a8817a5efea57d81c",
+      "bytes": 2144
+    },
+    "fsr-geotech/references/01-稳定性计算与工程量核算表.md": {
+      "sha256": "2a8d2dccde32be7b2c999e2e7ff6448791b75cb6b68d8477f3696bf960ea1deb",
+      "bytes": 10586
+    },
+    "fsr-geotech/references/02-评审退件与答辩要点.md": {
+      "sha256": "fe6de0f06e5cac67ecf643cb154bfd4ff52e0a19e712c5503d42ebd4a44cf5a5",
+      "bytes": 6649
+    },
+    "fsr-geotech/requirements.txt": {
+      "sha256": "bac6255af631d2f834a485f2cf6e37a83609eebafe81bee5f91568d834b52f09",
+      "bytes": 85
+    },
+    "fsr-geotech/scripts/fsr_geotech_check.py": {
+      "sha256": "b50723f3bee48f2b53f17571f9e5ba03868f6b002c07259e309495a3ecb92c10",
+      "bytes": 9666
+    },
+    "calculation-audit/SKILL.md": {
+      "sha256": "c2c59212eda16003c76d0cad15ef3abc29079ff5b80b8af7dae747c7ca7b8b28",
+      "bytes": 38653
+    },
+    "calculation-audit/_meta.json": {
+      "sha256": "4c431c6979e366bbbc12f5f0baa8ac7448c583c897e1b96b5035d56e3fe9a830",
+      "bytes": 110
+    },
+    "calculation-audit/references/case-library.md": {
+      "sha256": "02b785c1c3addb0ce95d51149c5a6efddc03009c7d30233db5bd59b7975ef2e8",
+      "bytes": 6810
+    },
+    "calculation-audit/references/output-template.md": {
+      "sha256": "9a8144e61d2a44acff6ed56e0ec44fafed0619a3d50eba39ec3c0df802ab200e",
+      "bytes": 6063
+    },
+    "calculation-audit/references/source/建筑施工手册_第5章_施工常用数据.md": {
+      "sha256": "245c6cefa34a21fe6124bb2fe0856b397214d652be30c096442be9055c46e145",
+      "bytes": 595759
+    },
+    "calculation-audit/references/source/建筑施工手册_第6章_施工常用结构计算.md": {
+      "sha256": "63b56afab4e36a00bf4d16010df18b39aedc67f92da2d3835320a949dd22648f",
+      "bytes": 290451
+    },
+    "calculation-audit/references/standards-database.md": {
+      "sha256": "84cd94f09ffbab09013865d2758ccf84a89fcc4f15fe20e670339675d4b5e6f7",
+      "bytes": 5918
+    },
+    "calculation-audit/references/施工手册_公式参数索引.md": {
+      "sha256": "5c5ec1c4f1941d984a625f8460c6da5c43f3453530e3a923c627aa663860adba",
+      "bytes": 8258
+    },
+    "calculation-audit/references/标准库路由.md": {
+      "sha256": "3a033ef68229df2f0c34433fa4ccbc7615bfcaf28f6922319957a9da1bc349da",
+      "bytes": 3207
+    },
+    "calculation-audit/references/深度审核要点与关键控制值.md": {
+      "sha256": "1a492288db3b3437d28535439ec1c8a2fbf926877a48f52df46a4a9e9dd2fa45",
+      "bytes": 9947
+    },
+    "calculation-audit/references/计算书完整性要件_48号文.md": {
+      "sha256": "5db2125240d491e0298ac9dc2c7bd66e90de2b315c6003806de8f87181066eab",
+      "bytes": 17893
+    },
+    "calculation-audit/scripts/verify.py": {
+      "sha256": "8e2238bf00571770f92ec66b17d4c9218f808286d967e1ef3a67c944b0cba69e",
+      "bytes": 6352
+    },
+    "pengge-temporary-power-safety/SKILL.md": {
+      "sha256": "d0c33dca9f02d7a2ff0cedfef326e1c57f25b111b6193550b5b54b25ac068714",
+      "bytes": 24058
+    },
+    "pengge-temporary-power-safety/_meta.json": {
+      "sha256": "6d42bcfaba145d527536e58e57f7646ae4cb456ac1382d0837c9c40db5300769",
+      "bytes": 172
+    },
+    "pengge-high-risk-demonstration/SKILL.md": {
+      "sha256": "cbc6c909ac71ccb8b15873e9b2cebdb383bb670d5d7365561372969093076a30",
+      "bytes": 44316
+    },
+    "pengge-high-risk-demonstration/_meta.json": {
+      "sha256": "c29bbea245850cb10c06b642f4b014d530e1fb6c4a8c3abb5d6aeebc999addd3",
+      "bytes": 165
+    },
+    "construction-agent-skills/skills/method-statement-draft/SKILL.md": {
+      "sha256": "fa3ba9c9eb373e02a323de8cfa6882427d940ba25d2fdf38e20fba8828a2cb5f",
+      "bytes": 4253
+    },
+    "construction-agent-skills/skills/method-statement-draft/examples/precast-stair-install.md": {
+      "sha256": "f66eb6c1710134713d9320c91536001c3e9d0bc825256eacb57d55ff3c5db0cc",
+      "bytes": 3385
+    },
+    "construction-agent-skills/skills/inspection-and-test-plan/SKILL.md": {
+      "sha256": "08cead724f7bc6c3a755c884743549ef19743f1e847d96ce2fd49dd79c6500b8",
+      "bytes": 3608
+    },
+    "construction-agent-skills/skills/inspection-and-test-plan/examples/suspended-slab-pour.md": {
+      "sha256": "0aaea3ca906487244c75b1ded784ad7c4c1b198b22998919d17d27b8ee79fa36",
+      "bytes": 3153
+    },
+    "construction-agent-skills/skills/jsha-from-task-description/SKILL.md": {
+      "sha256": "c6dbc7746bba7a1cb2cfee030d91baaa892b0b850806093770ed3872a22eab1f",
+      "bytes": 3764
+    },
+    "construction-agent-skills/skills/jsha-from-task-description/examples/rooftop-hvac-unit-replacement.md": {
+      "sha256": "2fd3fad62446f1191bd05437027c3987a06788a42019a37d2a1bc84c34cbf2ab",
+      "bytes": 3187
+    },
+    "construction-agent-skills/skills/drawing-revision-check/SKILL.md": {
+      "sha256": "75ec9f121cbbd650709b67b9bdbe4fcf4e18f693ac67011d03da8706ecbcafc9",
+      "bytes": 4018
+    },
+    "construction-agent-skills/skills/drawing-revision-check/examples/architectural-issue-12.md": {
+      "sha256": "3d062aff7e902b24e8c20285385dc9aaa08913b726f71e6aa3d5f1f6ff0a904b",
+      "bytes": 2087
     }
-  }
+  },
+  "authoring_formula": "water-engineering-skill + domain-experts + archsight-aios + construction-agent-skills + fsr-geotech + calculation-audit + pengge-temporary-power-safety + pengge-high-risk-demonstration + plan_authoring_14ju"
 }

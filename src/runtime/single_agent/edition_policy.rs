@@ -22,7 +22,7 @@ static BASE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 pub(super) fn from_turn(s: &Session<'_>, args: &Value) -> Result<Option<Value>> {
-    if args["action"] == "libraries" {
+    if args["action"] == "libraries" || s.task.starts_with("task_sub_") {
         return Ok(None);
     }
     let db = agent_service::open_db(s.state.workspace.root())?;

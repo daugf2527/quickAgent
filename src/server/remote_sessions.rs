@@ -409,7 +409,7 @@ pub async fn upload_binary(
         Err(error) => {
             let msg = format!("{error:#}");
             tracing::warn!(plugin, method="upload", task_id, error=%msg, "plugin binary upload failed");
-            let status = if msg.contains("100 MiB") {
+            let status = if msg.contains("512 MiB") || msg.contains("100 MiB") {
                 StatusCode::PAYLOAD_TOO_LARGE
             } else {
                 StatusCode::BAD_REQUEST

@@ -318,19 +318,35 @@ pub(super) async fn business_tool_inner(
         let target = if name == "copy_path" { "to" } else { "path" };
         for field in ["path", "from", "to", "workspace_root", "workdir", "file_path"] {
             let Some(raw) = args[field].as_str() else { continue };
-            let selected = crate::context::session_browser::session_file_root(
+            let (selected, rewritten) = crate::context::session_browser::resolve_session_file_target(
                 s.state.workspace.root(), s.task, tool_workspace.root(), raw)?;
-            if field == target && selected != tool_workspace.root() {
-                if name == "copy_path" && let Some(from) = args["from"].as_str() {
-                    args["from"] = json!(tool_workspace.root().join(from));
+            if field == target {
+                if let Some(rel) = &rewritten {
+                    args[field] = json!(rel);
                 }
-                tool_workspace = std::sync::Arc::new(crate::tools::Workspace::new(selected)?);
+                if selected != tool_workspace.root() {
+                    if name == "copy_path" && let Some(from) = args["from"].as_str() {
+                        let from_path = std::path::Path::new(from);
+                        if !from_path.is_absolute() {
+                            args["from"] = json!(tool_workspace.root().join(from_path));
+                        }
+                    }
+                    tool_workspace = std::sync::Arc::new(crate::tools::Workspace::new(selected)?);
+                }
+            } else if selected != tool_workspace.root() && selected == s.state.workspace.root() {
+                let rel = rewritten.unwrap_or_else(|| raw.to_owned());
+                args[field] = json!(selected.join(rel));
             }
         }
     }
     let mut outside = outside_read_paths(tool_workspace.root(), &extra_roots, name, &args);
     if let Some(dir) = &session_dir {
         outside.retain(|path| !resolve_existing_prefix(std::path::PathBuf::from(path)).starts_with(dir));
+        let own_cad = s.state.workspace.root().join("cad_out").join(s.task);
+        if own_cad.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            let own_cad_resolved = resolve_existing_prefix(own_cad);
+            outside.retain(|path| !resolve_existing_prefix(std::path::PathBuf::from(path)).starts_with(&own_cad_resolved));
+        }
     }
     if matches!(name, "db__query" | "db__inspect_schema" | "db__explain") {
         let host_state_db = resolve_existing_prefix(

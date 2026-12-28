@@ -515,6 +515,118 @@
     }
 
     #[tokio::test]
+    async fn workspace_file_allows_only_own_cad_out_with_or_without_workspace_prefix() {
+        use axum::{routing::get, Router};
+        let parent = std::env::temp_dir().join(format!("cad-out-scope-{}", uuid_like()));
+        let root = parent.join("workspace");
+        std::fs::create_dir_all(root.join("cad_out/chat_own")).unwrap();
+        std::fs::create_dir_all(root.join("cad_out/chat_other")).unwrap();
+        std::fs::create_dir_all(root.join("cad_out/chat_own_evil")).unwrap();
+        std::fs::create_dir_all(root.join("cad_out/code_own")).unwrap();
+        std::fs::create_dir_all(root.join("uploads")).unwrap();
+        std::fs::write(root.join("cad_out/chat_own/plan.dxf"), "own-dxf").unwrap();
+        std::fs::write(root.join("cad_out/chat_other/secret.dxf"), "other-dxf").unwrap();
+        std::fs::write(root.join("cad_out/chat_own_evil/secret.dxf"), "prefix-spoof").unwrap();
+        std::fs::write(root.join("cad_out/shared.dxf"), "shared").unwrap();
+        std::fs::write(root.join("cad_out/code_own/code.dxf"), "code-dxf").unwrap();
+        std::fs::write(root.join("uploads/secret.docx"), "secret-upload").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(
+            root.join("cad_out/chat_other/secret.dxf"),
+            root.join("cad_out/chat_own/escape.dxf"),
+        )
+        .unwrap();
+
+        let db = open_db(&root).unwrap();
+        for (id, kind) in [("chat_own", "chat"), ("chat_other", "chat"), ("code_own", "code")] {
+            db.execute(
+                "INSERT INTO agent_tasks(id,prompt,model,status,created_at,updated_at) VALUES(?1,'','test','completed',0,0)",
+                [id],
+            )
+            .unwrap();
+            let ws = if kind == "chat" {
+                crate::context::session_browser::private_files(&root, id).unwrap()
+            } else {
+                root.clone()
+            };
+            db.execute(
+                "INSERT INTO agent_session_meta(task_id,workspace,kind) VALUES(?1,?2,?3)",
+                rusqlite::params![id, ws.to_str().unwrap(), kind],
+            )
+            .unwrap();
+        }
+        drop(db);
+
+        let state = test_state(&root, "127.0.0.1:1".parse().unwrap());
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let base = format!("http://{}/agent/tasks", listener.local_addr().unwrap());
+        let app = Router::new().route("/agent/tasks/{task_id}/workspace-file", get(super::workspace_file)).with_state(state);
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        // Positive: own cad_out with or without redundant workspace/ prefix, plus file:// URI.
+        let file_uri = format!("file://{}/cad_out/chat_own/plan.dxf", root.display());
+        let parent_abs = parent.join("workspace/cad_out/chat_own/plan.dxf");
+        for p in [
+            "cad_out/chat_own/plan.dxf",
+            "./cad_out/chat_own/plan.dxf",
+            "workspace/cad_out/chat_own/plan.dxf",
+            parent_abs.to_str().unwrap(),
+            file_uri.as_str(),
+        ] {
+            let r = client.get(format!("{base}/chat_own/workspace-file")).query(&[("path", p)]).send().await.unwrap();
+            assert_eq!(r.status(), 200, "chat_own should read {p}");
+            assert_eq!(r.text().await.unwrap(), "own-dxf");
+        }
+        let code_r = client
+            .get(format!("{base}/code_own/workspace-file"))
+            .query(&[("path", "workspace/cad_out/code_own/code.dxf")])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(code_r.status(), 200);
+        assert_eq!(code_r.text().await.unwrap(), "code-dxf");
+
+        // Negative: cross-session, prefix spoof, traversal, shared flat file, host uploads, symlink escape.
+        let other_uri = format!("file://{}/cad_out/chat_other/secret.dxf", root.display());
+        let mut denied = vec![
+            "cad_out/chat_other/secret.dxf",
+            "workspace/cad_out/chat_other/secret.dxf",
+            "cad_out/chat_own_evil/secret.dxf",
+            "workspace/cad_out/chat_own_evil/secret.dxf",
+            "cad_out/chat_own/../chat_other/secret.dxf",
+            "workspace/cad_out/chat_own/../chat_other/secret.dxf",
+            "cad_out/shared.dxf",
+            "workspace/cad_out/shared.dxf",
+            "workspace/uploads/secret.docx",
+            other_uri.as_str(),
+        ];
+        #[cfg(unix)]
+        denied.push("cad_out/chat_own/escape.dxf");
+        for p in denied {
+            let r = client.get(format!("{base}/chat_own/workspace-file")).query(&[("path", p)]).send().await.unwrap();
+            assert_eq!(r.status(), 404, "chat_own must reject {p}");
+        }
+
+        // Private precedence: private/cad_out/chat_own/plan.dxf shadows host copy.
+        let priv_dir = crate::context::session_browser::private_files(&root, "chat_own").unwrap();
+        std::fs::create_dir_all(priv_dir.join("cad_out/chat_own")).unwrap();
+        std::fs::write(priv_dir.join("cad_out/chat_own/plan.dxf"), "private-shadow").unwrap();
+        let r = client
+            .get(format!("{base}/chat_own/workspace-file"))
+            .query(&[("path", "workspace/cad_out/chat_own/plan.dxf")])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        assert_eq!(r.text().await.unwrap(), "private-shadow");
+
+        server.abort();
+        let _ = server.await;
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[tokio::test]
     async fn workspace_file_attachment_range_head_and_scoping() {
         use axum::{routing::get, Router};
         use reqwest::header;

@@ -556,9 +556,9 @@ pub async fn read_workspace_doc(
     let store = state.workspace.root().to_path_buf();
     let result = tokio::task::spawn_blocking(move || {
         let (primary, fallback, writable) = resolve_task_roots(&store, &task_id, false)?;
-        let primary = crate::context::session_browser::session_file_root(&store, &task_id, &primary, &query.path)
+        let (primary, effective_path) = crate::context::session_browser::resolve_session_file_target(&store, &task_id, &primary, &query.path)
             .map_err(|e| DocError::new(StatusCode::NOT_FOUND, e.to_string()))?;
-        read_workspace_doc_under(&primary, fallback.as_deref(), &query.path, writable)
+        read_workspace_doc_under(&primary, fallback.as_deref(), effective_path.as_deref().unwrap_or(&query.path), writable)
     })
     .await;
 
@@ -577,8 +577,12 @@ pub async fn patch_workspace_doc(
     let store = state.workspace.root().to_path_buf();
     let result = tokio::task::spawn_blocking(move || {
         let (primary, fallback, _) = resolve_task_roots(&store, &task_id, true)?;
-        let primary = crate::context::session_browser::session_file_root(&store, &task_id, &primary, &req.path)
+        let (primary, effective_path) = crate::context::session_browser::resolve_session_file_target(&store, &task_id, &primary, &req.path)
             .map_err(|e| DocError::new(StatusCode::NOT_FOUND, e.to_string()))?;
+        let mut req = req;
+        if let Some(rel) = effective_path {
+            req.path = rel;
+        }
         patch_workspace_doc_under(&primary, fallback.as_deref(), &req)
     })
     .await;

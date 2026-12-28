@@ -764,6 +764,25 @@ async function skillPackages() {
   return data
 }
 
+export interface SyncManifestTarget {
+  readonly path?: string | undefined
+  readonly task_id?: string | undefined
+  readonly folder_name?: string | undefined
+}
+export interface SyncManifestResponse {
+  readonly mounted_dir: string
+  readonly total_files: number
+  readonly cas_hits: number
+  readonly already_present: number
+  readonly saved_bytes: number
+  readonly missing: readonly {
+    readonly relative: string
+    readonly size: number
+    readonly sha256: string
+    readonly received_chunks: readonly number[]
+  }[]
+}
+
 export const api = {
   models: () => request<ModelCatalog>('/agent/models'),
   upload: (id:string,file:File,signal:AbortSignal,onProgress:(percent:number)=>void) => new Promise<{receiptId:string;file:AttachmentRef}>((resolve,reject)=>{
@@ -819,6 +838,50 @@ export const api = {
   listTasks: async (limit = 50) => (await request<{ tasks: Task[] }>(`/agent/tasks?limit=${limit}`)).tasks,
   projects: async () => (await request<{projects: Project[]}>('/agent/workspaces')).projects,
   addProject: (path: string, title?: string) => post<Project>('/agent/workspaces', {path, title}),
+  syncWorkspaceManifest: (
+    payload: SyncManifestTarget & { readonly files: readonly { readonly relative: string; readonly size: number; readonly sha256: string }[] },
+    signal?: AbortSignal,
+  ) => post<SyncManifestResponse>('/agent/workspaces/sync-manifest', payload, signal),
+  uploadWorkspaceChunk: (
+    query: SyncManifestTarget & {
+      readonly relative: string
+      readonly sha256: string
+      readonly chunk_index: number
+      readonly total_chunks: number
+      readonly total_size: number
+      readonly gzip: boolean
+    },
+    body: Blob,
+    signal: AbortSignal,
+    onProgress?: (loaded: number) => void,
+  ) => new Promise<{ readonly ok: boolean; readonly completed: boolean; readonly bytes: number }>((resolve, reject) => {
+    const params = new URLSearchParams()
+    if (query.path) params.set('path', query.path)
+    if (query.task_id) params.set('task_id', query.task_id)
+    if (query.folder_name) params.set('folder_name', query.folder_name)
+    params.set('relative', query.relative)
+    params.set('sha256', query.sha256)
+    params.set('chunk_index', String(query.chunk_index))
+    params.set('total_chunks', String(query.total_chunks))
+    params.set('total_size', String(query.total_size))
+    params.set('gzip', query.gzip ? 'true' : 'false')
+    const xhr = new XMLHttpRequest()
+    xhr.open('POST', '/agent/workspaces/upload-chunk?' + params.toString())
+    xhr.responseType = 'json'
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream')
+    const cancel = () => xhr.abort()
+    if (signal.aborted) { reject(Error('同步已取消')); return }
+    signal.addEventListener('abort', cancel, { once: true })
+    xhr.onloadend = () => signal.removeEventListener('abort', cancel)
+    xhr.upload.onprogress = event => { if (event.lengthComputable) onProgress?.(event.loaded) }
+    xhr.onload = () => {
+      if (xhr.status === 200 && xhr.response?.ok) resolve(xhr.response)
+      else reject(Error(xhr.response?.error || (xhr.status === 413 ? '分片超过服务器限制' : `分片上传失败 (HTTP ${xhr.status})`)))
+    }
+    xhr.onabort = () => reject(Error('同步已取消'))
+    xhr.onerror = () => reject(Error('VPN 连接中断'))
+    xhr.send(body)
+  }),
   importProjectFile: (path: string, file: File, progress: (bytes: number) => void, signal: AbortSignal) =>
     new Promise<void>((resolve,reject) => {
       const relative = file.webkitRelativePath.split('/').slice(1).join('/')

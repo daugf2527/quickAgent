@@ -97,34 +97,102 @@
       "upstream": "internal:eng_14ju/14ju_panel_supplement"
     },
     {
-      "id": "plan_drafter_org",
-      "name": "方案编制·部署与概况席",
-      "description": "编制模式（workspace_write）：负责工程概况、编制依据、施工组织部署、工期与资源计划草稿，仅写入指定章节文件。",
-      "permission_mode": "workspace_write",
+      "id": "plan_drafter_process",
+      "name": "工艺工法与附图总工席",
+      "description": "Wave 1 专席（full_access，自动受父会话权限上限钳制）：按 Stage 0 目录树（materials_nav_index.md + materials_catalog.json）翻读图纸/技术要求/计算书/参数表/工艺试验一手原件，主动调检索知识库查现行规范与企业工法库，调用 render_14ju_figures.py 生成真实工序流程图与原图裁切附图，按十四局目录树写定 04-process.md 并产出 ch4_craft_decision.json。",
+      "permission_mode": "full_access",
       "model": null,
       "provider": null,
       "reasoning_effort": null,
       "skill_sources": [
-        "construction-organization/SKILL.md"
+        "plan_authoring_14ju/references/14ju-10chapter-authoring-guide.md",
+        "plan_authoring_14ju/references/hydro-geotech-craft-principles.md"
       ],
       "auto_match_dir": null,
       "max_matched": 0,
-      "upstream": "internal:eng_14ju/construction-organization"
+      "upstream": "internal:eng_14ju/plan_authoring_14ju"
     },
     {
-      "id": "plan_drafter_process",
-      "name": "方案编制·工艺与措施席",
-      "description": "编制模式（workspace_write）：负责核心施工工艺、质量验收、安全环保、应急预案与附图清单草稿，仅写入指定章节文件。",
-      "permission_mode": "workspace_write",
+      "id": "plan_drafter_resources",
+      "name": "进度与人机料资源席",
+      "description": "Wave 2 专席（full_access，自动受父会话权限上限钳制）：承接 04-process.md 与 ch4_craft_decision.json 推演 03-construction-plan.md（3.1全周期+小时级循环表、3.2零孤儿设备、3.3材料表、3.4人员组织并指向第6章详表且人数一致、单洞面≤9人）并输出 ch3_resource_plan.json。",
+      "permission_mode": "full_access",
       "model": null,
       "provider": null,
       "reasoning_effort": null,
       "skill_sources": [
-        "construction-plan-review/SKILL.md"
+        "plan_authoring_14ju/references/14ju-10chapter-authoring-guide.md",
+        "vendor_skills/water-engineering-skill/skill.md"
       ],
       "auto_match_dir": null,
       "max_matched": 0,
-      "upstream": "internal:eng_14ju/construction-plan-review"
+      "upstream": "internal:eng_14ju/plan_authoring_14ju + water-engineering-skill"
+    },
+    {
+      "id": "plan_author_compliance",
+      "name": "安全文明质量环水保席",
+      "description": "Wave 2 专席（full_access，自动受父会话权限上限钳制）：依据 04-process.md、ch4_craft_decision.json、frozen_standards.json、ingest/ch5_8_tech_specs_digest.md（及按需精读 ingest/extracted/ 原件与检索知识库），按十四局十章制 5.1.1～5.6 无字数上限详实编写 05-guarantee.md。",
+      "permission_mode": "full_access",
+      "model": null,
+      "provider": null,
+      "reasoning_effort": null,
+      "skill_sources": [
+        "plan_authoring_14ju/references/14ju-10chapter-authoring-guide.md",
+        "vendor_skills/water-engineering-skill/skill.md"
+      ],
+      "auto_match_dir": null,
+      "max_matched": 0,
+      "upstream": "internal:eng_14ju/plan_authoring_14ju + water-engineering-skill"
+    },
+    {
+      "id": "plan_author_itp_emergency",
+      "name": "管理机构验收与应急席",
+      "description": "Wave 2 专席（full_access，自动受父会话权限上限钳制）：依据 04-process.md、ch4_craft_decision.json、frozen_standards.json、ingest/ch5_8_tech_specs_digest.md（及按需精读 ingest/extracted/ 原件与检索知识库），按十四局十章制写出 06-management.md、07-acceptance.md（按分项工程设量化表，总包组织危大验收）与 08-emergency.md（8.1～8.8，8.3实名+电话，8.7就近救援），净化4大旧雷区。",
+      "permission_mode": "full_access",
+      "model": null,
+      "provider": null,
+      "reasoning_effort": null,
+      "skill_sources": [
+        "plan_authoring_14ju/references/14ju-10chapter-authoring-guide.md",
+        "vendor_skills/construction-agent-skills/skills/inspection-and-test-plan/SKILL.md"
+      ],
+      "auto_match_dir": null,
+      "max_matched": 0,
+      "upstream": "internal:eng_14ju/plan_authoring_14ju + inspection-and-test-plan"
+    },
+    {
+      "id": "plan_drafter_org",
+      "name": "概况风水电与编制依据席",
+      "description": "Wave 3 专席（full_access，自动受父会话权限上限钳制）：依据 ch4_craft_decision.json、ch3_resource_plan.json、calcs_receipt.json、frozen_standards.json 与 chapters/03～08（及按需精读原件与检索知识库），按十四局十章制回头精写 01-overview.md（1.1～1.8，含1.8风险辨识与LEC分级表，D<160）与 02-basis.md（2.1～2.4四节正式公文，2.2四类依据）。",
+      "permission_mode": "full_access",
+      "model": null,
+      "provider": null,
+      "reasoning_effort": null,
+      "skill_sources": [
+        "plan_authoring_14ju/references/14ju-10chapter-authoring-guide.md",
+        "vendor_skills/water-engineering-skill/skill.md",
+        "vendor_skills/construction-agent-skills/skills/drawing-revision-check/SKILL.md"
+      ],
+      "auto_match_dir": null,
+      "max_matched": 0,
+      "upstream": "internal:eng_14ju/plan_authoring_14ju + water-engineering-skill + drawing-revision-check"
+    },
+    {
+      "id": "plan_drafter_mandatory",
+      "name": "强条核验计算书与附件合龙席",
+      "description": "Wave 3 专席（full_access，自动受父会话权限上限钳制）：依据 ch4_craft_decision.json、ch3_resource_plan.json、calcs_receipt.json 与 frozen_standards.json（及按需检索知识库核实精确强条原文），按十四局十章制精写两个文件：09-mandatory.md（第九章 强制性条文识别及执行 9.1～9.3，表9.3-2报审阶段禁预填合格）与 10-drawings-calcs.md（第十章 计算书及相关施工图纸 10.1～10.3）。",
+      "permission_mode": "full_access",
+      "model": null,
+      "provider": null,
+      "reasoning_effort": null,
+      "skill_sources": [
+        "plan_authoring_14ju/references/14ju-10chapter-authoring-guide.md",
+        "vendor_skills/water-engineering-skill/skill.md",
+        "vendor_skills/construction-agent-skills/skills/inspection-and-test-plan/SKILL.md"
+      ],
+      "auto_match_dir": null,
+      "max_matched": 0,
+      "upstream": "internal:eng_14ju/plan_authoring_14ju + water-engineering-skill + inspection-and-test-plan"
     },
     {
       "id": "plan_drafter_briefing",

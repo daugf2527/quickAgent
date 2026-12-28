@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import concurrent.futures
 import json
 import mimetypes
 import os
@@ -68,7 +69,7 @@ USER_PROMPT_TEMPLATE = """请对这页工程蓝图（共 {num_images} 张图像�
   "scale": "图签中的比例及图面主要比例（如 如注 / 1:500, 1:100, 1:50）",
   "cavern_dimensions": {{
     "section_shape": "断面型式（如 城门洞型 / 圆形 / 马蹄形，无则空串）",
-    "width_m": "开挖宽度数值（米，无则空串）",
+    "width_m": "开挖宽度数值（米；仅当当前页包含横断面/横剖面/平面图能够直接度量横向开挖跨度时填写；若仅为沿轴线纵剖面/纵断面，水平向为洞长或柱距/孔跨间距，严禁填入 width_m，须留空串 \"\"）",
     "height_m": "开挖高度数值（米，无则空串）",
     "diameter_m": "圆形洞/竖井直径数值（米，无则空串）",
     "area_m2": "开挖断面积（m²，无则空串）",
@@ -622,10 +623,11 @@ def extract_blueprint_via_glm_ocr(
     prompt_tokens_sum = 0
     completion_tokens_sum = 0
     total_tokens_sum = 0
-    for c in crops:
+    def _ocr_one(idx_crop: tuple[int, CropArtifact]):
+        idx, c = idx_crop
         crop_path = Path(c.path)
         img_bytes = crop_path.read_bytes()
-        total_img_bytes += len(img_bytes)
+        img_len = len(img_bytes)
         mime = mimetypes.guess_type(crop_path.name)[0] or "image/jpeg"
         b64 = base64.b64encode(img_bytes).decode("ascii")
         payload = {
@@ -658,13 +660,32 @@ def extract_blueprint_via_glm_ocr(
             msg = (choices[0].get("message") or {}) if choices else {}
             txt = str(msg.get("content") or "").strip()
             usage = parsed_resp.get("usage") or {}
-            prompt_tokens_sum += int(usage.get("prompt_tokens") or 0)
-            completion_tokens_sum += int(usage.get("completion_tokens") or 0)
-            total_tokens_sum += int(usage.get("total_tokens") or 0)
-            if txt:
-                collected_texts.append(f"[{c.role}]\n{txt}")
+            return (
+                idx,
+                c.role,
+                txt,
+                "",
+                img_len,
+                int(usage.get("prompt_tokens") or 0),
+                int(usage.get("completion_tokens") or 0),
+                int(usage.get("total_tokens") or 0),
+            )
         except Exception as exc:
-            crop_errors.append(f"{c.role}: {exc}")
+            return (idx, c.role, "", f"{c.role}: {exc}", img_len, 0, 0, 0)
+
+    max_workers = min(4, max(1, len(crops)))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+        results = sorted(pool.map(_ocr_one, enumerate(crops)), key=lambda item: item[0])
+
+    for _idx, role, txt, crop_err, img_len, p_tok, c_tok, t_tok in results:
+        total_img_bytes += img_len
+        prompt_tokens_sum += p_tok
+        completion_tokens_sum += c_tok
+        total_tokens_sum += t_tok
+        if txt:
+            collected_texts.append(f"[{role}]\n{txt}")
+        if crop_err:
+            crop_errors.append(crop_err)
 
     if not collected_texts and crop_errors:
         raise RuntimeError(f"GLM-OCR API ({endpoint}) failed on all crops: {'; '.join(crop_errors[:3])}")
@@ -888,7 +909,21 @@ def render_extracted_markdown(parsed: dict[str, Any], page_no: int) -> str:
     ]
     dims = parsed.get("cavern_dimensions") or {}
     if isinstance(dims, dict):
-        dim_parts = [f"{k}={v}" for k, v in dims.items() if str(v or "").strip()]
+        # Orthogonal projection axiom: longitudinal sections do NOT project transverse span/width_m
+        view_meta = f"{parsed.get('drawing_title') or ''}\n{parsed.get('raw_text') or ''}"
+        is_long_only = bool(
+            (re.search(r"沿[^;\n]{1,30}中心线纵剖面", view_meta) or re.search(r"(?:纵剖面图?|纵断面图?)(?:\s|$|[;；(（])", str(parsed.get("drawing_title") or "")))
+            and not re.search(r"横断面|横剖面|平面图", view_meta)
+        )
+        dim_parts: list[str] = []
+        for k, v in dims.items():
+            vs = str(v or "").strip()
+            if not vs:
+                continue
+            if k == "width_m" and is_long_only:
+                dim_parts.append(f"longitudinal_span_or_bay_m={vs}(纵剖面水平向尺寸，非横断面跨度)")
+            else:
+                dim_parts.append(f"{k}={vs}")
         if dim_parts:
             lines.append("- **洞室尺寸**: " + " | ".join(dim_parts))
     notes = parsed.get("technical_notes") or []

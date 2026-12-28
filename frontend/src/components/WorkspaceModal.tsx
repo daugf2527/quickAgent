@@ -14,8 +14,11 @@ function FolderPlusIcon() {
   </svg>
 }
 
-import { useAgentApi } from '../host/runtime.tsx'
 import { formatFileSize } from './RichFileIcon.tsx'
+import {
+  filesFromDirectoryInput, formatBytesCompact, PROJECT_MAX_FILE_BYTES,
+  syncLocalFolder, type FolderSyncProgress, type LocalFolderEntry,
+} from '../localFolderSync.ts'
 export function WorkspaceModal({ open, onClose, onAddWorkspace }: {
   open: boolean
   onClose: () => void
@@ -29,31 +32,36 @@ export function WorkspaceModal({ open, onClose, onAddWorkspace }: {
   const [error, setError] = useState<string | null>(null)
   const nameEdited = useRef(false)
   const web = systemFolderPicker() === undefined
-  const api = useAgentApi()
   const chooser = useRef<HTMLInputElement | null>(null)
-  const [files, setFiles] = useState<File[]>([])
+  const [entries, setEntries] = useState<LocalFolderEntry[]>([])
+  const [folder, setFolder] = useState('')
+  const [skippedCount, setSkippedCount] = useState(0)
   const [resume,setResume] = useState<string>()
-  const [done,setDone] = useState(0)
-  const [bytes,setBytes] = useState(0)
+  const [syncProgress, setSyncProgress] = useState<FolderSyncProgress | undefined>()
   const control = useRef<AbortController | null>(null)
-  const total = files.reduce((n,f) => n + f.size,0)
-  const folder = files[0]?.webkitRelativePath.split('/')[0] ?? ''
-  const completed = files.slice(0,done).reduce((n,f) => n + f.size,0)
+  const total = entries.reduce((n, e) => n + e.file.size, 0)
   const choose = (list: FileList | null) => {
     if (!list?.length) return
-    const next = Array.from(list).filter(f => !f.webkitRelativePath.split('/').some(part => part.startsWith('.')))
-    const invalid = next.find(f => f.size > 100*1024*1024 || /[:\\]/.test(f.webkitRelativePath))
-    if (!next.length || invalid) {
-      setError(invalid ? invalid.name + ' 路径无效或超过 100 MiB' : '未找到可上传的文件')
+    const picked = filesFromDirectoryInput(list)
+    const oversized = Array.from(list).find(f => f.size > PROJECT_MAX_FILE_BYTES)
+    if (oversized) {
+      setError(`${oversized.name} 超过 1 GiB 上限`)
       return
     }
-    setFiles(next)
+    if (!picked.files.length) {
+      setError('未找到可同步的有效工程文件')
+      return
+    }
+    setEntries(picked.files)
+    setFolder(picked.folderName)
+    setSkippedCount(picked.skippedCount)
+    setSyncProgress(undefined)
     setError(null)
-    suggestName(next[0]!.webkitRelativePath.split('/')[0]!)
+    suggestName(picked.folderName)
   }
 
   useEffect(() => {
-    if (open) { setFiles([]); setResume(undefined); setDone(0); setBytes(0); setName(''); setPath(''); setTyping(false); setPicking(false); setError(null); nameEdited.current = false }
+    if (open) { setEntries([]); setFolder(''); setSkippedCount(0); setSyncProgress(undefined); setResume(undefined); setName(''); setPath(''); setTyping(false); setPicking(false); setError(null); nameEdited.current = false }
   }, [open])
 
   // The folder's name stands in as the project name until the user types their own.
@@ -73,7 +81,7 @@ export function WorkspaceModal({ open, onClose, onAddWorkspace }: {
     } finally { setPicking(false) }
   }
 
-  const removeFolder = () => { setFiles([]); setPath(''); suggestName(''); setError(null) }
+  const removeFolder = () => { setEntries([]); setFolder(''); setSkippedCount(0); setSyncProgress(undefined); setPath(''); suggestName(''); setError(null) }
 
   const confirm = async () => {
     if (!name.trim()) { setError('请输入项目名称'); return }
@@ -83,15 +91,16 @@ export function WorkspaceModal({ open, onClose, onAddWorkspace }: {
     setBusy(true)
     setError(null)
     try {
-      await onAddWorkspace(path.trim(), name.trim(), async project => {
+      await onAddWorkspace(path.trim(), name.trim(), entries.length ? async project => {
         setResume(project)
-        for (let i = done; i < files.length; i++) {
-          const file = files[i]!
-          await api.importProjectFile(project,file,setBytes,controller.signal)
-          setBytes(0)
-          setDone(i + 1)
-        }
-      },resume)
+        await syncLocalFolder({
+          target: { path: project },
+          folderName: folder || name.trim(),
+          entries,
+          signal: controller.signal,
+          onProgress: setSyncProgress,
+        })
+      } : undefined, resume)
       onClose()
     }
     catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)) }
@@ -115,11 +124,11 @@ export function WorkspaceModal({ open, onClose, onAddWorkspace }: {
       {web && <input type="file" hidden multiple aria-label="选择项目文件夹" ref={el => { chooser.current = el; el?.setAttribute('webkitdirectory','') }}
         onChange={event => { choose(event.currentTarget.files); event.currentTarget.value = '' }}/>}
       <div className={css.sourceBox}>
-        {files.length ? <div className={css.picked}>
+        {entries.length ? <div className={css.picked}>
           <span className={css.pickedIcon}><IconFolderOpenRegular size={20} /></span>
           <span className={css.pickedText}>
             <strong>{folder}</strong>
-            <small>{files.length} 个文件 · {formatFileSize(total)} · 不含隐藏文件</small>
+            <small>{entries.length} 个有效文件 · {formatFileSize(total)}{skippedCount > 0 ? ` · 已忽略 ${skippedCount} 个临时/隐藏文件` : ''}</small>
           </span>
           {!locked && !resume && <button type="button" className={css.remove} aria-label="移除文件夹" onClick={removeFolder}><IconCloseOutlineRegular size={14}/></button>}
         </div> : path !== '' && !typing ? <div className={css.picked}>
@@ -135,19 +144,43 @@ export function WorkspaceModal({ open, onClose, onAddWorkspace }: {
           <input id="project-folder-path" autoFocus disabled={locked} placeholder="输入或粘贴文件夹的完整路径" value={path}
             onChange={event => { setPath(event.target.value); setError(null) }} onBlur={() => suggestName(path)} />
         </div> : <>
-          <div className={css.sourceHint}>{web ? '从电脑上传整个文件夹，保留目录结构' : '在此电脑上添加文件夹'}</div>
+          <div className={css.sourceHint}>{web ? '选择整个资料夹（支持单文件 1 GiB，已传公共大资料 SHA-256 零流量秒复用）' : '在此电脑上添加文件夹'}</div>
           <button className={css.addButton} type="button" disabled={locked} onClick={() => void pickFolder()}><FolderPlusIcon /> {web ? '选择文件夹' : '添加'}</button>
         </>}
       </div>
-      {(busy || resume) && files.length > 0 && <div className={css.progress}>
-        <span role="status">{done} / {files.length} 已保存 · {files[done] ? (busy ? bytes >= files[done]!.size ? '保存中 ' : '上传中 ' : '暂停于 ') + files[done]!.name : '导入完成'}</span>
-        <progress aria-label="项目资料上传进度" max={total || files.length} value={total ? completed + bytes : done}/>
-      </div>}
-      {error && <p className={css.error} role="alert">{error}{resume ? '，已保存的文件会保留。' : ''}</p>}
+      {(busy || resume) && entries.length > 0 && (() => {
+        const sp = syncProgress
+        const reused = (sp?.casHits ?? 0) + (sp?.alreadyPresent ?? 0)
+        const reuseStr = reused > 0 ? `秒传复用 ${reused} 份（省 ${formatBytesCompact(sp?.savedBytes ?? 0)}）` : ''
+        const pct = sp?.phase === 'ready'
+          ? 100
+          : sp?.phase === 'hashing'
+            ? Math.round((sp.hashedFiles / Math.max(1, sp.totalFiles)) * 100)
+            : sp?.phase === 'uploading'
+              ? Math.round((sp.uploadedBytes / Math.max(1, sp.missingBytes)) * 100)
+              : 0
+        const speedStr = sp && sp.speedBytesPerSec > 0 ? `${formatBytesCompact(sp.speedBytesPerSec)}/s` : ''
+        const msg = !sp
+          ? '准备计算文件指纹…'
+          : sp.phase === 'hashing'
+            ? `指纹扫描 ${sp.hashedFiles}/${sp.totalFiles} · ${sp.currentFile ?? ''}`
+            : sp.phase === 'negotiating'
+              ? '核对服务器秒传缓存…'
+              : sp.phase === 'ready'
+                ? [`同步完成（${sp.totalFiles} 份）`, reuseStr].filter(Boolean).join(' · ')
+                : [reuseStr, `正在同步 ${sp.uploadedFiles}/${sp.missingFiles} 份 (${pct}%)`, speedStr].filter(Boolean).join(' · ')
+        return (
+          <div className={css.progress}>
+            <span role="status">{msg}</span>
+            <progress aria-label="项目资料同步进度" max={100} value={pct}/>
+          </div>
+        )
+      })()}
+      {error && <p className={css.error} role="alert">{error}{resume ? '，已上传分片会保留，点击继续导入可断点续传。' : ''}</p>}
       <div className={css.footer}>
-        {busy && files.length > done ? <button type="button" className={css.cancel} onClick={() => control.current?.abort()}>暂停</button>
+        {busy && entries.length > 0 ? <button type="button" className={css.cancel} onClick={() => control.current?.abort()}>暂停</button>
           : <button type="button" className={css.cancel} disabled={locked} onClick={onClose}>{resume ? '关闭' : '取消'}</button>}
-        <button type="submit" className={css.create} disabled={locked}>{busy ? files.length ? '导入中…' : '正在创建…' : resume ? '继续导入' : '创建项目'}</button>
+        <button type="submit" className={css.create} disabled={locked}>{busy ? entries.length ? '同步中…' : '正在创建…' : resume ? '继续导入' : '创建项目'}</button>
       </div>
     </form>
   </Modal>

@@ -1,6 +1,10 @@
 import { randomId } from '../randomId.ts'
 import { useComposerPaste } from '../useComposerPaste.ts'
 import {AttachmentRail,useAttachmentDraft,type AttachmentSubmission} from './Attachments.tsx'
+import {
+  collectDroppedFolderOrFiles, filesFromDirectoryInput, formatBytesCompact,
+  useLocalFolderMount, type LocalFolderEntry,
+} from '../localFolderSync.ts'
 import { PREFILL_EVENT, recentPrefill } from './RewindControl.tsx'
 import { draftFor, draftOf, keepDraft, type HeldDraft } from '../composerDraft.ts'
 import { composerHistory, historyDirection, isCompositionKey, stepHistoryDown, stepHistoryUp, type HistoryStep } from '../composerHistory.ts'
@@ -127,6 +131,7 @@ export function Composer({
   onSelectModel,
   onSetGenerationOptions,
   onOpenSettings,
+  onMountFolder,
   onSubmit,
   onStop,
   onInterject,
@@ -159,6 +164,7 @@ export function Composer({
   permissionMode: DshPermissionMode
   /** Choosing a level saves it for this chat at once. */
   onSelectPermissionMode: (mode: DshPermissionMode) => void
+  onMountFolder?: ((draftKey: string, folderName: string, entries: readonly LocalFolderEntry[], currentDraftText: string) => Promise<string | undefined>) | undefined
   onSubmit: (text: string, permissionMode: DshPermissionMode, attachment?: AttachmentSubmission) => Promise<boolean>
   onStop: (() => void) | undefined
   /** Deliver text into the running turn; rejects with NOT_RUNNING once it has ended. */
@@ -185,13 +191,25 @@ export function Composer({
     setBrowsing(current => current?.key === from ? null : current)
   }, [])
   const attachments=useAttachmentDraft(draftKey)
+  const folderMount=useLocalFolderMount(draftKey)
   const fileInput=useRef<HTMLInputElement>(null)
+  const folderInput=useRef<HTMLInputElement | null>(null)
   const uploadAbort=useRef<AbortController|null>(null)
   const requestId=useRef(randomId())
   const [upload,setUpload]=useState<import('./Attachments.tsx').UploadState>()
   const [dragActive, setDragActive] = useState(false)
   const skills = useEngineeringSkills(draftKey)
   const cadTpl = useCadTemplate(draftKey)
+  const triggerFolderMount = useCallback((folderName: string, entries: readonly LocalFolderEntry[]) => {
+    if (!onMountFolder) return
+    const selectedSkills = skills.selected
+    void onMountFolder(draftKey, folderName, entries, draft).then(nextKey => {
+      if (nextKey && nextKey !== draftKey && selectedSkills.length > 0) {
+        skills.choose(selectedSkills, nextKey)
+      }
+      inputRef.current?.focus({ preventScroll: true })
+    })
+  }, [onMountFolder, draftKey, draft, skills])
   const skillKey = JSON.stringify([skills.selected, skills.disabled])
   useEffect(()=>{requestId.current=randomId()},[draft,attachments.items,skillKey,draftKey])
   useEffect(()=>()=>uploadAbort.current?.abort(),[])
@@ -233,7 +251,21 @@ export function Composer({
       if (!event.dataTransfer?.types.includes('Files')) return
       event.preventDefault()
       if (!enabled) return
-      const files = event.dataTransfer.files
+      const dt = event.dataTransfer
+      if (onMountFolder) {
+        void collectDroppedFolderOrFiles(dt).then(picked => {
+          if (picked.isFolder && picked.files.length > 0) {
+            triggerFolderMount(picked.folderName, picked.files)
+          } else if (picked.files.length > 20) {
+            triggerFolderMount('拖入工程资料', picked.files)
+          } else if (picked.files.length > 0) {
+            attachments.add(picked.files.map(x => x.file))
+            input?.focus({ preventScroll: true })
+          }
+        })
+        return
+      }
+      const files = dt.files
       if (files.length) {
         attachments.add(files)
         input?.focus({ preventScroll: true })
@@ -254,7 +286,7 @@ export function Composer({
       window.removeEventListener('blur', reset)
       reset()
     }
-  }, [disabled, running, submitting, attachments.add])
+  }, [disabled, running, submitting, attachments.add, onMountFolder, triggerFolderMount])
 
   useEffect(() => {
     if (variant === 'hero' && !disabled) inputRef.current?.focus()
@@ -283,7 +315,7 @@ export function Composer({
   const midTurn = running && onInterject !== undefined
   const canSend = !disabled && !submitting && (midTurn
     ? draft.trim() !== '' && attachments.items.length === 0
-    : !running && (draft.trim() !== '' || attachments.items.length>0))
+    : !running && (draft.trim() !== '' || attachments.items.length>0 || !!folderMount.progress))
   useEffect(() => {
     if (running || disabled || submitting || queued.length === 0 || queued[0]?.failed) return
     const next = queued[0]!
@@ -468,6 +500,7 @@ export function Composer({
         files: attachments.items.map(x => x.file), signal: controller.signal,
         requestId: requestId.current, onProgress: setUpload,
         engineering: { selected: skills.selected, disabled: skills.disabled },
+        folderKey: sentFrom,
       })) {
         skills.choose([], sentFrom)
         cadTpl.clear(sentFrom)
@@ -622,6 +655,20 @@ export function Composer({
             </div>
           )}
           <input ref={fileInput} type='file' multiple hidden aria-label='上传附件' onChange={paste.onPick}/>
+          {onMountFolder && (
+            <input
+              ref={el => { folderInput.current = el; el?.setAttribute('webkitdirectory', '') }}
+              type='file'
+              multiple
+              hidden
+              aria-label='选择本地工程资料夹'
+              onChange={event => {
+                const picked = filesFromDirectoryInput(event.currentTarget.files)
+                event.currentTarget.value = ''
+                if (picked.files.length > 0) triggerFolderMount(picked.folderName, picked.files)
+              }}
+            />
+          )}
           {queued.length > 0 && <div className={codexCss.queueList} aria-label="排队中的消息">
             {queued.map(item => <div key={item.id} className={codexCss.queueItem}>
               {item.failed
@@ -633,6 +680,53 @@ export function Composer({
           </div>}
           <SkillTags skills={skills} busy={submitting || running}/>
           <CadTemplateTag tpl={cadTpl} busy={submitting || running}/>
+          {folderMount.progress && (() => {
+            const fp = folderMount.progress
+            const reused = fp.casHits + fp.alreadyPresent
+            const reuseText = reused > 0 ? `秒传复用 ${reused} 份（省 ${formatBytesCompact(fp.savedBytes)}）` : ''
+            const pct = fp.phase === 'ready'
+              ? 100
+              : fp.phase === 'hashing'
+                ? Math.round((fp.hashedFiles / Math.max(1, fp.totalFiles)) * 100)
+                : fp.phase === 'uploading'
+                  ? Math.round((fp.uploadedBytes / Math.max(1, fp.missingBytes)) * 100)
+                  : 0
+            const speedText = fp.speedBytesPerSec > 0 ? `${formatBytesCompact(fp.speedBytesPerSec)}/s` : ''
+            const statusText = fp.phase === 'error'
+              ? `同步失败：${fp.error ?? '未知错误'}`
+              : fp.phase === 'ready'
+                ? [`已就绪（${fp.totalFiles} 份 · ${formatBytesCompact(fp.totalBytes)}）`, reuseText].filter(Boolean).join(' · ')
+                : fp.phase === 'hashing'
+                  ? `计算指纹 ${fp.hashedFiles}/${fp.totalFiles} 份（零流量对比缓存）`
+                  : fp.phase === 'negotiating'
+                    ? '正在核对服务器秒传缓存…'
+                    : fp.phase === 'uploading'
+                      ? [reuseText, `同步新文件 ${fp.uploadedFiles}/${fp.missingFiles}（${pct}%）`, speedText].filter(Boolean).join(' · ')
+                      : `准备挂载 ${fp.totalFiles} 份工程文件…`
+            return (
+              <div className={clsx(codexCss.folderMountBar, fp.phase === 'error' && codexCss.folderMountBarError)} role="status">
+                <div className={codexCss.folderMountRow}>
+                  <IconFolderOpenRegular size={14} />
+                  <span className={codexCss.folderMountTitle} title={fp.mountedDir ?? fp.folderName}>{fp.folderName}</span>
+                  <span className={codexCss.folderMountMeta} title={statusText}>{statusText}</span>
+                  <button
+                    type="button"
+                    className={codexCss.folderMountRemove}
+                    aria-label="移除已挂载资料夹"
+                    title={fp.phase === 'ready' || fp.phase === 'error' ? '移除' : '取消同步'}
+                    onClick={folderMount.remove}
+                  >
+                    ×
+                  </button>
+                </div>
+                {fp.phase !== 'ready' && fp.phase !== 'error' && (
+                  <div className={codexCss.folderMountTrack}>
+                    <div className={codexCss.folderMountFill} style={{ width: `${Math.max(4, pct)}%` }} />
+                  </div>
+                )}
+              </div>
+            )
+          })()}
           <AttachmentRail items={attachments.items} onRemove={id => { attachments.remove(id); paste.focusInput() }} disabled={submitting} progress={upload}/>
           {paste.notice && <div role="status">{paste.notice}</div>}
           {running && attachments.items.length > 0 && <div role="status">附件已暂存，本轮结束后可发送。</div>}
@@ -678,6 +772,21 @@ export function Composer({
                   </svg>
                 </button>
               </Tooltip>
+
+              {onMountFolder && (
+                <Tooltip label="选择本地工程资料夹（保留子目录，已传大文件 SHA-256 零流量秒复用，100% 服务器原装解析）" side="top" delayMs={350}>
+                  <button
+                    type="button"
+                    className={codexCss.folderMountBtn}
+                    aria-label="选择本地工程资料夹"
+                    disabled={disabled || submitting || running}
+                    onClick={() => folderInput.current?.click()}
+                  >
+                    <IconFolderOpenRegular size={14} />
+                    <span>资料夹</span>
+                  </button>
+                </Tooltip>
+              )}
 
               <SkillPicker key={draftKey} skills={skills} busy={submitting || running}/>
               <CadTemplatePicker key={'tpl-' + draftKey} tpl={cadTpl} busy={submitting || running} taskId={draftKey}/>
@@ -778,7 +887,7 @@ export function Composer({
                     {STOP_ICON}
                   </button>
                 </Tooltip>
-              ) : (draft.trim() !== '' || attachments.items.length>0) ? (
+              ) : (draft.trim() !== '' || attachments.items.length>0 || !!folderMount.progress) ? (
                 <Tooltip label={t('input.send')} side="top" delayMs={500} disabled={!canSend}>
                   <button
                     type="button"

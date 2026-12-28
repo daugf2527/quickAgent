@@ -169,54 +169,142 @@ pub(crate) fn private_files(root: &FsPath, task: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// Reserve uploads/ and tmp/ for this task. All other relative paths are project files.
-pub(crate) fn session_file_root(root: &FsPath, task: &str, project: &FsPath, raw: &str) -> Result<PathBuf> {
-    let path = FsPath::new(raw.strip_prefix("file://").unwrap_or(raw));
+/// Normalize a path strictly inside this task's own host `cad_out/<task>/`
+/// directory (accepting an optional redundant `workspace/` prefix emitted by
+/// `cad_eval` when MCP is bound to the parent of `root`, plus `file://` URIs
+/// or absolute paths under `root`). Returns `None` for any traversal, host
+/// state path, flat shared `cad_out/<file>`, or other session's subfolder.
+pub(crate) fn own_cad_out_relative(root: &FsPath, task: &str, raw: &str) -> Option<PathBuf> {
+    if task.is_empty() || !task.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+        return None;
+    }
+    let parsed = crate::server::file_stream::parse_local_path(raw)?;
+    if parsed.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        return None;
+    }
+    let root_is_workspace = root.file_name() == Some(std::ffi::OsStr::new("workspace"));
+    let rel = if parsed.is_absolute() {
+        parsed
+            .strip_prefix(root)
+            .ok()
+            .or_else(|| {
+                if root_is_workspace {
+                    root.parent().and_then(|parent| parsed.strip_prefix(parent).ok())
+                } else {
+                    None
+                }
+            })?
+    } else {
+        parsed.as_path()
+    };
+    let mut comps: Vec<&std::ffi::OsStr> = Vec::new();
+    for c in rel.components() {
+        match c {
+            std::path::Component::CurDir => {}
+            std::path::Component::Normal(name) => {
+                if name.eq_ignore_ascii_case(".codex-workspace-mcp") {
+                    return None;
+                }
+                comps.push(name);
+            }
+            _ => return None,
+        }
+    }
+    if root_is_workspace && comps.first() == Some(&std::ffi::OsStr::new("workspace")) {
+        comps.remove(0);
+    }
+    if comps.len() < 2
+        || comps[0] != std::ffi::OsStr::new("cad_out")
+        || comps[1] != std::ffi::OsStr::new(task)
+    {
+        return None;
+    }
+    let mut out = PathBuf::new();
+    for c in comps {
+        out.push(c);
+    }
+    Some(out)
+}
+
+/// Reserve uploads/ and tmp/ for this task. All other relative paths are project
+/// files, except a task's own host `cad_out/<task>/` output directory (with or
+/// without a redundant `workspace/` prefix when `root` is named `workspace`).
+/// Returns `(effective_root, optional_normalized_relative_path)`.
+pub(crate) fn resolve_session_file_target(
+    root: &FsPath,
+    task: &str,
+    project: &FsPath,
+    raw: &str,
+) -> Result<(PathBuf, Option<String>)> {
+    let parsed = crate::server::file_stream::parse_local_path(raw);
+    let path = parsed
+        .as_deref()
+        .unwrap_or_else(|| FsPath::new(raw.strip_prefix("file://").unwrap_or(raw)));
     let private = private_files(root, task)?;
 
-    let path = path.strip_prefix(project).unwrap_or(path);
-    let full = if path.is_absolute() { path.to_owned() } else { project.join(path) };
-    if full.starts_with(&private) { return Ok(private); }
-    if let Some(base) = private.parent() {
+    let stripped = path.strip_prefix(project).unwrap_or(path);
+    let full = if stripped.is_absolute() { stripped.to_owned() } else { project.join(stripped) };
+    let explicitly_private = path.is_absolute() && full.starts_with(&private);
+    if explicitly_private { return Ok((private, None)); }
+    if !full.starts_with(&private) && let Some(base) = private.parent() {
         ensure!(!full.starts_with(base), "不能访问其他对话的资料");
     }
-    if project == private {
-        return Ok(private);
+    if let Some(cad_rel) = own_cad_out_relative(root, task, raw) {
+        let cad_str = cad_rel.to_string_lossy().into_owned();
+        let rewritten = (raw != cad_str).then_some(cad_str);
+        if private.join(&cad_rel).symlink_metadata().is_ok() {
+            return Ok((private, rewritten));
+        }
+        let project_has_raw = !stripped.is_absolute()
+            && project != private
+            && project.join(stripped).symlink_metadata().is_ok();
+        if !project_has_raw && root.join(&cad_rel).symlink_metadata().is_ok() {
+            return Ok((root.to_owned(), rewritten));
+        }
     }
-    let has_parent = path.components().any(|c| matches!(c, std::path::Component::ParentDir));
-    if path.starts_with("tmp") || path.starts_with("uploads") {
+    if full.starts_with(&private) { return Ok((private, None)); }
+    if project == private {
+        return Ok((private, None));
+    }
+    let has_parent = stripped.components().any(|c| matches!(c, std::path::Component::ParentDir));
+    if stripped.starts_with("tmp") || stripped.starts_with("uploads") {
         // In code sessions (`project != private`), keep task-private uploads isolated,
         // while allowing host file tools to see existing project `uploads/` / `tmp/`
         // trees (and sibling writes inside an existing nested project subdirectory)
         // so they stay consistent with built-in plugins bound to `project`.
-        if !path.is_absolute()
+        if !stripped.is_absolute()
             && !has_parent
-            && private.join(path).symlink_metadata().is_err()
+            && private.join(stripped).symlink_metadata().is_err()
         {
-            if project.join(path).symlink_metadata().is_ok() {
-                return Ok(project.to_owned());
+            if project.join(stripped).symlink_metadata().is_ok() {
+                return Ok((project.to_owned(), None));
             }
-            if let Some(parent) = path.parent()
+            if let Some(parent) = stripped.parent()
                 && parent != FsPath::new("")
                 && parent != FsPath::new("uploads")
                 && parent != FsPath::new("tmp")
                 && private.join(parent).symlink_metadata().is_err()
                 && project.join(parent).symlink_metadata().is_ok()
             {
-                return Ok(project.to_owned());
+                return Ok((project.to_owned(), None));
             }
         }
-        return Ok(private);
+        return Ok((private, None));
     }
-    if !path.is_absolute()
-        && !path.as_os_str().is_empty()
+    if !stripped.is_absolute()
+        && !stripped.as_os_str().is_empty()
         && !has_parent
-        && project.join(path).symlink_metadata().is_err()
-        && private.join(path).symlink_metadata().is_ok()
+        && project.join(stripped).symlink_metadata().is_err()
+        && private.join(stripped).symlink_metadata().is_ok()
     {
-        return Ok(private);
+        return Ok((private, None));
     }
-    Ok(project.to_owned())
+    Ok((project.to_owned(), None))
+}
+
+#[cfg(test)]
+pub(crate) fn session_file_root(root: &FsPath, task: &str, project: &FsPath, raw: &str) -> Result<PathBuf> {
+    resolve_session_file_target(root, task, project, raw).map(|(dir, _)| dir)
 }
 
 pub fn task_workspace(root: &FsPath, task: &str) -> Result<PathBuf> {
@@ -687,26 +775,595 @@ pub async fn import_project_file(
         let tmp = tempfile::NamedTempFile::new_in(target.parent().context("目录无效")?)?;
         let mut file = tokio::fs::File::from_std(tmp.reopen()?);
         let mut stream = body.into_data_stream();
-        let mut size = 0;
+        let mut size = 0u64;
         let mut digest = Sha256::new();
         while let Some(chunk) = stream.next().await {
             let chunk = chunk?;
-            size += chunk.len();
-            ensure!(size <= crate::media::attachments::MAX_BYTES, "单个文件不能超过 100 MiB");
+            size += chunk.len() as u64;
+            ensure!(size <= crate::media::attachments::PROJECT_MAX_FILE_BYTES, "单个文件不能超过 1 GiB");
             digest.update(&chunk);
             file.write_all(&chunk).await?;
         }
         file.flush().await?;
         file.sync_all().await?;
         drop(file);
+        let hex_sha = format!("{:x}", digest.finalize());
         if let Err(e) = tmp.persist_noclobber(&target) {
             if e.error.kind() != std::io::ErrorKind::AlreadyExists { return Err(e.into()); }
-            ensure!(target.symlink_metadata()?.is_file() && target.metadata()?.len() == size as u64, "已有同名文件，未覆盖");
-            let mut existing = Sha256::new();
-            std::io::copy(&mut std::fs::File::open(target)?, &mut existing)?;
-            ensure!(existing.finalize() == digest.finalize(), "已有同名文件，未覆盖");
+            ensure!(target.symlink_metadata()?.is_file() && target.metadata()?.len() == size, "已有同名文件，未覆盖");
+            let existing_sha = hash_file_sha256(&target)?;
+            ensure!(existing_sha == hex_sha, "已有同名文件，未覆盖");
         }
-        Ok(json!({"bytes":size}))
+        let _ = register_file_in_cas(state.workspace.root(), &target, &hex_sha);
+        Ok(json!({"bytes":size,"sha256":hex_sha}))
+    }.await)
+}
+
+const MAX_DECOMPRESSED_CHUNK_BYTES: usize = 16 * 1024 * 1024;
+const MAX_UPLOAD_CHUNKS: u32 = 256;
+
+fn is_valid_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn cas_blob_path(root: &FsPath, sha256: &str) -> Result<PathBuf> {
+    let hex = sha256.trim().to_ascii_lowercase();
+    ensure!(is_valid_sha256_hex(&hex), "invalid sha256");
+    Ok(root.join(".codex-workspace-mcp/cas/v1").join(&hex[..2]).join(&hex))
+}
+
+fn legacy_attachment_blob_path(root: &FsPath, sha256: &str) -> Result<PathBuf> {
+    let hex = sha256.trim().to_ascii_lowercase();
+    ensure!(is_valid_sha256_hex(&hex), "invalid sha256");
+    Ok(root.join(".codex-workspace-mcp/attachments/v1").join(&hex))
+}
+
+fn cas_staging_dir(root: &FsPath, sha256: &str, size: u64) -> Result<PathBuf> {
+    let hex = sha256.trim().to_ascii_lowercase();
+    ensure!(is_valid_sha256_hex(&hex), "invalid sha256");
+    Ok(root.join(".codex-workspace-mcp/cas/staging").join(format!("{hex}_{size}")))
+}
+
+fn find_existing_cas_blob(root: &FsPath, sha256: &str, expected_size: u64) -> Option<PathBuf> {
+    for cand in [cas_blob_path(root, sha256).ok()?, legacy_attachment_blob_path(root, sha256).ok()?] {
+        if let Ok(meta) = std::fs::symlink_metadata(&cand)
+            && meta.is_file()
+            && meta.len() == expected_size
+        {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+fn hash_file_sha256(path: &FsPath) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut file, &mut hasher)?;
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+fn link_or_copy_cas(src: &FsPath, dest: &FsPath) -> Result<()> {
+    let parent = dest.parent().context("目标目录无效")?;
+    std::fs::create_dir_all(parent)?;
+    if let Ok(meta) = std::fs::symlink_metadata(dest)
+        && meta.is_file()
+        && let Ok(src_meta) = std::fs::metadata(src)
+        && meta.len() == src_meta.len()
+        && same_inode(&meta, &src_meta)
+    {
+        return Ok(());
+    }
+    let tmp_name = format!(".cas_tmp_{}", agent_service::uuid_like());
+    let tmp_path = parent.join(tmp_name);
+    let _ = std::fs::remove_file(&tmp_path);
+    if std::fs::hard_link(src, &tmp_path).is_err() {
+        std::fs::copy(src, &tmp_path)?;
+    }
+    if let Err(err) = std::fs::rename(&tmp_path, dest) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err.into());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn same_inode(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    a.dev() == b.dev() && a.ino() == b.ino()
+}
+
+#[cfg(not(unix))]
+fn same_inode(_a: &std::fs::Metadata, _b: &std::fs::Metadata) -> bool {
+    false
+}
+
+fn register_file_in_cas(root: &FsPath, src: &FsPath, sha256: &str) -> Result<PathBuf> {
+    let dst = cas_blob_path(root, sha256)?;
+    if let Ok(meta) = std::fs::symlink_metadata(&dst)
+        && meta.is_file()
+    {
+        return Ok(dst);
+    }
+    link_or_copy_cas(src, &dst)?;
+    Ok(dst)
+}
+
+fn is_cas_prewarm_ext(path: &FsPath) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "pdf" | "dwg" | "dxf" | "docx" | "doc" | "docm" | "xlsx" | "xls"
+            | "csv" | "txt" | "md" | "png" | "jpg" | "jpeg" | "webp" | "bmp"
+            | "tif" | "tiff" | "zip" | "tar" | "tgz" | "gz"
+    )
+}
+
+fn prewarm_cas_dir(root: &FsPath, dir: &FsPath, indexed: &mut usize) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&p) else {
+            continue;
+        };
+        let fname = entry.file_name().to_string_lossy().into_owned();
+        if fname.starts_with('.') || fname.starts_with("~$") {
+            continue;
+        }
+        if meta.is_dir() {
+            if matches!(
+                fname.as_str(),
+                "extracted" | "ocr_work" | "cad_frames" | "figures"
+                    | "unpacked_archives" | "node_modules" | "__pycache__"
+                    | "tmp" | "logs"
+            ) {
+                continue;
+            }
+            prewarm_cas_dir(root, &p, indexed);
+            continue;
+        }
+        if !meta.is_file() || meta.len() == 0 || meta.len() > crate::media::attachments::PROJECT_MAX_FILE_BYTES {
+            continue;
+        }
+        if !is_cas_prewarm_ext(&p) {
+            continue;
+        }
+        if let Ok(sha) = hash_file_sha256(&p)
+            && register_file_in_cas(root, &p, &sha).is_ok()
+        {
+            *indexed += 1;
+        }
+    }
+}
+
+pub fn spawn_cas_prewarm(root: PathBuf) {
+    use std::collections::HashSet;
+    use std::sync::{Mutex, OnceLock};
+    static STARTED: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+    let key = root.canonicalize().unwrap_or_else(|_| root.clone());
+    let guard = STARTED.get_or_init(|| Mutex::new(HashSet::new()));
+    if let Ok(mut set) = guard.lock() {
+        if !set.insert(key.clone()) {
+            return;
+        }
+    } else {
+        return;
+    }
+    std::thread::Builder::new()
+        .name("cas-prewarm".into())
+        .spawn(move || {
+            let mut indexed = 0usize;
+            // `root` is already the workspace root itself (e.g. `.../isolated/workspace`),
+            // while hidden `.codex-workspace-mcp` is skipped automatically except `projects/`.
+            prewarm_cas_dir(&key, &key, &mut indexed);
+            let proj_dir = key.join(".codex-workspace-mcp/projects");
+            if proj_dir.is_dir() {
+                prewarm_cas_dir(&key, &proj_dir, &mut indexed);
+            }
+            tracing::info!(root=%key.display(), indexed, "CAS prewarm completed");
+        })
+        .ok();
+}
+
+enum FolderSyncTarget {
+    Project(PathBuf),
+    SessionUpload(PathBuf),
+}
+
+impl FolderSyncTarget {
+    fn dir(&self) -> &FsPath {
+        match self {
+            Self::Project(p) | Self::SessionUpload(p) => p.as_path(),
+        }
+    }
+}
+
+fn sanitize_single_segment(name: &str) -> Result<String> {
+    let trimmed = name.trim();
+    ensure!(
+        !trimmed.is_empty()
+            && trimmed.len() <= 200
+            && !trimmed.starts_with('.')
+            && !trimmed.contains(['/', '\\', ':'])
+            && !trimmed.chars().any(char::is_control),
+        "目录名称无效"
+    );
+    Ok(trimmed.to_owned())
+}
+
+fn resolve_folder_sync_root(
+    root: &FsPath,
+    project_path: Option<&str>,
+    task_id: Option<&str>,
+    folder_name: Option<&str>,
+) -> Result<FolderSyncTarget> {
+    if let Some(pp) = project_path.map(str::trim).filter(|s| !s.is_empty()) {
+        let project = FsPath::new(pp);
+        let base = managed_projects(root)?;
+        ensure!(
+            project.parent().and_then(FsPath::parent) == Some(&base)
+                && project.canonicalize()? == project,
+            "请选择网页创建的项目"
+        );
+        let conn = agent_service::open_db(root)?;
+        ensure!(
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM agent_projects WHERE path=?1)",
+                [pp],
+                |r| r.get::<_, bool>(0),
+            )?,
+            "项目未登记"
+        );
+        return Ok(FolderSyncTarget::Project(project.to_owned()));
+    }
+    let tid = task_id.map(str::trim).filter(|s| !s.is_empty()).context("缺少目标项目或会话 ID")?;
+    let fname = sanitize_single_segment(folder_name.unwrap_or("资料夹"))?;
+    let private = private_files(root, tid)?;
+    let target = private.join("uploads").join(&fname);
+    std::fs::create_dir_all(&target)?;
+    ensure!(
+        target.symlink_metadata()?.is_dir() && target.canonicalize()? == target,
+        "会话资料目录无效"
+    );
+    Ok(FolderSyncTarget::SessionUpload(target))
+}
+
+fn resolve_relative_in_target(target_root: &FsPath, relative: &str) -> Result<PathBuf> {
+    let mut target = target_root.to_owned();
+    let mut parts = relative.split('/').peekable();
+    let mut count = 0usize;
+    while let Some(part) = parts.next() {
+        ensure!(
+            !part.trim().is_empty()
+                && part != "."
+                && part != ".."
+                && !part.starts_with('.')
+                && !part.contains(['\\', ':'])
+                && !part.chars().any(char::is_control),
+            "文件路径无效"
+        );
+        target.push(part);
+        count += 1;
+        if parts.peek().is_some() {
+            match std::fs::create_dir(&target) {
+                Ok(()) => (),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+                Err(e) => return Err(e.into()),
+            }
+            ensure!(
+                target.symlink_metadata()?.is_dir() && target.canonicalize()? == target,
+                "子目录无效"
+            );
+        }
+    }
+    ensure!(count > 0, "文件路径无效");
+    Ok(target)
+}
+
+fn list_received_chunks(staging_dir: &FsPath) -> Vec<u32> {
+    let Ok(entries) = std::fs::read_dir(staging_dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if let Some(idx_s) = name.strip_prefix("part.")
+            && let Ok(idx) = idx_s.parse::<u32>()
+        {
+            out.push(idx);
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+#[derive(Deserialize)]
+pub struct SyncManifestItem {
+    relative: String,
+    size: u64,
+    sha256: String,
+}
+
+#[derive(Deserialize)]
+pub struct SyncManifestRequest {
+    path: Option<String>,
+    task_id: Option<String>,
+    folder_name: Option<String>,
+    files: Vec<SyncManifestItem>,
+}
+
+fn sync_manifest_inner(root: &FsPath, req: SyncManifestRequest) -> Result<Value> {
+    ensure!(req.files.len() <= 5000, "单次资料夹文件数超过上限（5000）");
+    let target_root = resolve_folder_sync_root(
+        root,
+        req.path.as_deref(),
+        req.task_id.as_deref(),
+        req.folder_name.as_deref(),
+    )?;
+    let mut cas_hits = 0usize;
+    let mut already_present = 0usize;
+    let mut saved_bytes = 0u64;
+    let mut missing = Vec::new();
+
+    for item in req.files {
+        let hex = item.sha256.trim().to_ascii_lowercase();
+        ensure!(is_valid_sha256_hex(&hex), "文件哈希格式无效: {}", item.relative);
+        ensure!(
+            item.size > 0 && item.size <= crate::media::attachments::PROJECT_MAX_FILE_BYTES,
+            "文件必须非空且不超过 1 GiB: {}",
+            item.relative
+        );
+        let dest = resolve_relative_in_target(target_root.dir(), &item.relative)?;
+        let existing_cas = find_existing_cas_blob(root, &hex, item.size);
+
+        if let Ok(dest_meta) = std::fs::symlink_metadata(&dest)
+            && dest_meta.is_file()
+            && dest_meta.len() == item.size
+        {
+            if let Some(cas_p) = &existing_cas
+                && let Ok(cas_meta) = std::fs::metadata(cas_p)
+                && same_inode(&dest_meta, &cas_meta)
+            {
+                already_present += 1;
+                saved_bytes = saved_bytes.saturating_add(item.size);
+                continue;
+            }
+            if let Ok(dest_sha) = hash_file_sha256(&dest)
+                && dest_sha == hex
+            {
+                if existing_cas.is_none() {
+                    let _ = register_file_in_cas(root, &dest, &hex);
+                }
+                already_present += 1;
+                saved_bytes = saved_bytes.saturating_add(item.size);
+                continue;
+            }
+        }
+
+        if let Some(cas_p) = existing_cas {
+            link_or_copy_cas(&cas_p, &dest)?;
+            cas_hits += 1;
+            saved_bytes = saved_bytes.saturating_add(item.size);
+            continue;
+        }
+
+        let staging = cas_staging_dir(root, &hex, item.size)?;
+        let received_chunks = list_received_chunks(&staging);
+        missing.push(json!({
+            "relative": item.relative,
+            "size": item.size,
+            "sha256": hex,
+            "received_chunks": received_chunks,
+        }));
+    }
+
+    let total_files = cas_hits + already_present + missing.len();
+    Ok(json!({
+        "mounted_dir": crate::tools::file_edit::strip_verbatim_prefix(target_root.dir()),
+        "total_files": total_files,
+        "cas_hits": cas_hits,
+        "already_present": already_present,
+        "saved_bytes": saved_bytes,
+        "missing": missing,
+    }))
+}
+
+pub async fn sync_manifest_handler(
+    State(state): State<AgentServiceState>,
+    Json(req): Json<SyncManifestRequest>,
+) -> Response {
+    let root = state.workspace.root().to_path_buf();
+    spawn_cas_prewarm(root.clone());
+    let res = tokio::task::spawn_blocking(move || sync_manifest_inner(&root, req)).await;
+    match res {
+        Ok(inner) => response(inner),
+        Err(e) => response(Err(anyhow::anyhow!("同步清单处理失败: {e}"))),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct UploadChunkQuery {
+    path: Option<String>,
+    task_id: Option<String>,
+    folder_name: Option<String>,
+    relative: String,
+    sha256: String,
+    chunk_index: u32,
+    total_chunks: u32,
+    total_size: u64,
+    #[serde(default)]
+    gzip: bool,
+}
+
+fn assemble_staged_file(
+    root: &FsPath,
+    staging: &FsPath,
+    target_dest: &FsPath,
+    sha256_hex: &str,
+    total_chunks: u32,
+    total_size: u64,
+) -> Result<bool> {
+    use sha2::{Digest, Sha256};
+    use std::collections::HashSet;
+    use std::sync::{Mutex, OnceLock};
+
+    static ASSEMBLING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    let lock_key = format!("{sha256_hex}_{total_size}");
+    let mutex = ASSEMBLING.get_or_init(|| Mutex::new(HashSet::new()));
+    {
+        let mut set = mutex.lock().map_err(|_| anyhow::anyhow!("assembly lock poisoned"))?;
+        if let Some(cas_p) = find_existing_cas_blob(root, sha256_hex, total_size) {
+            link_or_copy_cas(&cas_p, target_dest)?;
+            return Ok(true);
+        }
+        let received = list_received_chunks(staging);
+        if received.len() < total_chunks as usize {
+            return Ok(false);
+        }
+        for i in 0..total_chunks {
+            if !received.contains(&i) {
+                return Ok(false);
+            }
+        }
+        if !set.insert(lock_key.clone()) {
+            return Ok(false);
+        }
+    }
+
+    struct Guard<'a> {
+        mutex: &'a Mutex<HashSet<String>>,
+        key: String,
+    }
+    impl Drop for Guard<'_> {
+        fn drop(&mut self) {
+            if let Ok(mut set) = self.mutex.lock() {
+                set.remove(&self.key);
+            }
+        }
+    }
+    let _guard = Guard { mutex, key: lock_key };
+
+    let cas_dst = cas_blob_path(root, sha256_hex)?;
+    let cas_parent = cas_dst.parent().context("CAS 目录无效")?;
+    std::fs::create_dir_all(cas_parent)?;
+    let tmp = tempfile::NamedTempFile::new_in(cas_parent)?;
+    let mut out_file = tmp.reopen()?;
+    let mut hasher = Sha256::new();
+    let mut written = 0u64;
+    let mut buf = vec![0u8; 256 * 1024];
+
+    for i in 0..total_chunks {
+        let part_p = staging.join(format!("part.{i}"));
+        let mut part_f = std::fs::File::open(&part_p)?;
+        loop {
+            let n = std::io::Read::read(&mut part_f, &mut buf)?;
+            if n == 0 {
+                break;
+            }
+            written += n as u64;
+            ensure!(written <= total_size, "重组文件长度超出声明大小");
+            hasher.update(&buf[..n]);
+            std::io::Write::write_all(&mut out_file, &buf[..n])?;
+        }
+    }
+    std::io::Write::flush(&mut out_file)?;
+    out_file.sync_all()?;
+    drop(out_file);
+
+    let actual_sha = format!("{:x}", hasher.finalize());
+    if written != total_size || actual_sha != sha256_hex {
+        let _ = std::fs::remove_dir_all(staging);
+        anyhow::bail!("文件校验失败（期望 {sha256_hex}/{total_size}，实际 {actual_sha}/{written}）");
+    }
+
+    if let Err(e) = tmp.persist_noclobber(&cas_dst)
+        && e.error.kind() != std::io::ErrorKind::AlreadyExists
+    {
+        return Err(e.into());
+    }
+    link_or_copy_cas(&cas_dst, target_dest)?;
+    let _ = std::fs::remove_dir_all(staging);
+    Ok(true)
+}
+
+pub async fn upload_chunk_handler(
+    State(state): State<AgentServiceState>,
+    axum::extract::Query(q): axum::extract::Query<UploadChunkQuery>,
+    body: axum::body::Body,
+) -> Response {
+    use futures::StreamExt;
+    let root = state.workspace.root().to_path_buf();
+    response(async {
+        let hex = q.sha256.trim().to_ascii_lowercase();
+        ensure!(is_valid_sha256_hex(&hex), "invalid sha256");
+        ensure!(
+            q.total_size > 0 && q.total_size <= crate::media::attachments::PROJECT_MAX_FILE_BYTES,
+            "单个文件不能超过 1 GiB"
+        );
+        ensure!(q.total_chunks > 0 && q.total_chunks <= MAX_UPLOAD_CHUNKS, "分片数量无效");
+        ensure!(q.chunk_index < q.total_chunks, "分片序号越界");
+
+        let mut raw_bytes = Vec::new();
+        let mut stream = body.into_data_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk?;
+            ensure!(
+                raw_bytes.len() + chunk.len() <= MAX_DECOMPRESSED_CHUNK_BYTES * 2,
+                "分片载荷过大"
+            );
+            raw_bytes.extend_from_slice(&chunk);
+        }
+
+        let res = tokio::task::spawn_blocking(move || -> Result<Value> {
+            let target_root = resolve_folder_sync_root(
+                &root,
+                q.path.as_deref(),
+                q.task_id.as_deref(),
+                q.folder_name.as_deref(),
+            )?;
+            let target_dest = resolve_relative_in_target(target_root.dir(), &q.relative)?;
+
+            if let Some(cas_p) = find_existing_cas_blob(&root, &hex, q.total_size) {
+                link_or_copy_cas(&cas_p, &target_dest)?;
+                return Ok(json!({"ok": true, "completed": true, "bytes": q.total_size, "cas_hit": true}));
+            }
+
+            let decoded: Vec<u8> = if q.gzip {
+                use std::io::Read;
+                let gz = flate2::read::GzDecoder::new(std::io::Cursor::new(&raw_bytes));
+                let mut out = Vec::new();
+                gz.take((MAX_DECOMPRESSED_CHUNK_BYTES + 1) as u64).read_to_end(&mut out)?;
+                ensure!(out.len() <= MAX_DECOMPRESSED_CHUNK_BYTES, "解压后分片超过 16 MiB 上限");
+                out
+            } else {
+                ensure!(raw_bytes.len() <= MAX_DECOMPRESSED_CHUNK_BYTES, "分片超过 16 MiB 上限");
+                raw_bytes
+            };
+
+            let staging = cas_staging_dir(&root, &hex, q.total_size)?;
+            std::fs::create_dir_all(&staging)?;
+            let part_path = staging.join(format!("part.{}", q.chunk_index));
+            let tmp = tempfile::NamedTempFile::new_in(&staging)?;
+            std::fs::write(tmp.path(), &decoded)?;
+            tmp.persist(&part_path)?;
+
+            let completed = assemble_staged_file(
+                &root,
+                &staging,
+                &target_dest,
+                &hex,
+                q.total_chunks,
+                q.total_size,
+            )?;
+            Ok(json!({"ok": true, "completed": completed, "bytes": q.total_size}))
+        })
+        .await??;
+        Ok(res)
     }.await)
 }
 
@@ -2214,5 +2871,120 @@ mod tests {
         assert_eq!(session_file_root(&root, "task_a", &project, "uploads/priv.docx").unwrap(), private);
         assert_eq!(session_file_root(&root, "task_a", &project, "uploads/brand_new.md").unwrap(), private);
         assert_eq!(session_file_root(&root, "task_a", &private, "uploads/brand_new.md").unwrap(), private);
+    }
+
+    #[test]
+    fn cas_sync_manifest_and_chunk_upload_support_dedup_gzip_resume_and_chat_isolation() {
+        use sha2::{Digest, Sha256};
+        use std::io::Write;
+
+        let root = history_root("cas-sync");
+        let conn = agent_service::open_db(&root).unwrap();
+        schema(&conn, &root).unwrap();
+        let base = managed_projects(&root).unwrap();
+        let p1_parent = base.join("id1");
+        let p1 = p1_parent.join("proj_a");
+        let p2_parent = base.join("id2");
+        let p2 = p2_parent.join("proj_b");
+        std::fs::create_dir_all(&p1).unwrap();
+        std::fs::create_dir_all(&p2).unwrap();
+        conn.execute(
+            "INSERT INTO agent_projects(path,title) VALUES(?1,'A'),(?2,'B')",
+            params![p1.to_string_lossy(), p2.to_string_lossy()],
+        )
+        .unwrap();
+
+        // 1. Seed a shared file in proj_a and register via CAS prewarm
+        let shared_bytes = b"shared-geology-report-content".repeat(1200);
+        let shared_sha = format!("{:x}", Sha256::digest(&shared_bytes));
+        let shared_p1 = p1.join("05_地质");
+        std::fs::create_dir_all(&shared_p1).unwrap();
+        std::fs::write(shared_p1.join("地质.pdf"), &shared_bytes).unwrap();
+        let mut indexed = 0;
+        prewarm_cas_dir(&root, &base, &mut indexed);
+        assert_eq!(indexed, 1);
+
+        // 2. sync-manifest into proj_b hits CAS with 0 bytes re-uploaded
+        let res_b = sync_manifest_inner(
+            &root,
+            SyncManifestRequest {
+                path: Some(p2.to_string_lossy().into_owned()),
+                task_id: None,
+                folder_name: None,
+                files: vec![SyncManifestItem {
+                    relative: "05_地质/地质.pdf".into(),
+                    size: shared_bytes.len() as u64,
+                    sha256: shared_sha.clone(),
+                }],
+            },
+        )
+        .unwrap();
+        assert_eq!(res_b["cas_hits"], 1);
+        assert_eq!(res_b["saved_bytes"], shared_bytes.len() as u64);
+        assert_eq!(res_b["missing"].as_array().unwrap().len(), 0);
+        assert_eq!(std::fs::read(p2.join("05_地质/地质.pdf")).unwrap(), shared_bytes);
+
+        // 3. Multi-chunk gzip upload with mid-flight resume into chat session uploads/<folder_name>
+        let full_data = b"CAD-VECTOR-TEST-LINE-1234567890\n".repeat(4000);
+        let full_sha = format!("{:x}", Sha256::digest(&full_data));
+        let split_at = full_data.len() / 2;
+        let part0 = &full_data[..split_at];
+        let part1 = &full_data[split_at..];
+
+        let mut enc0 = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        enc0.write_all(part0).unwrap();
+        let gz0 = enc0.finish().unwrap();
+        assert!(gz0.len() < part0.len());
+
+        let staging = cas_staging_dir(&root, &full_sha, full_data.len() as u64).unwrap();
+        std::fs::create_dir_all(&staging).unwrap();
+        // Decode chunk 0 manually just as upload_chunk_handler does
+        {
+            use std::io::Read;
+            let mut dec = Vec::new();
+            flate2::read::GzDecoder::new(std::io::Cursor::new(&gz0))
+                .read_to_end(&mut dec)
+                .unwrap();
+            std::fs::write(staging.join("part.0"), &dec).unwrap();
+        }
+
+        // Manifest reports received_chunks: [0]
+        let mid = sync_manifest_inner(
+            &root,
+            SyncManifestRequest {
+                path: None,
+                task_id: Some("chat_task_1".into()),
+                folder_name: Some("尾闸洞资料".into()),
+                files: vec![SyncManifestItem {
+                    relative: "01_蓝图/新图.dwg".into(),
+                    size: full_data.len() as u64,
+                    sha256: full_sha.clone(),
+                }],
+            },
+        )
+        .unwrap();
+        assert_eq!(mid["missing"][0]["received_chunks"], json!([0]));
+
+        // Upload chunk 1 and assemble
+        std::fs::write(staging.join("part.1"), part1).unwrap();
+        let target_dir = PathBuf::from(mid["mounted_dir"].as_str().unwrap());
+        let dest = resolve_relative_in_target(&target_dir, "01_蓝图/新图.dwg").unwrap();
+        let completed = assemble_staged_file(
+            &root,
+            &staging,
+            &dest,
+            &full_sha,
+            2,
+            full_data.len() as u64,
+        )
+        .unwrap();
+        assert!(completed);
+        assert_eq!(std::fs::read(&dest).unwrap(), full_data);
+        assert!(find_existing_cas_blob(&root, &full_sha, full_data.len() as u64).is_some());
+
+        // 4. Path traversal is strictly rejected
+        assert!(resolve_relative_in_target(&target_dir, "../escape.txt").is_err());
+        assert!(resolve_relative_in_target(&target_dir, ".hidden/secret.txt").is_err());
+        assert!(sanitize_single_segment("../bad").is_err());
     }
 }

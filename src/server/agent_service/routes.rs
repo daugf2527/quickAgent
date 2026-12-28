@@ -1080,11 +1080,11 @@ pub async fn save_workspace_file(
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(|| store.clone())
         };
-        let primary_root = crate::context::session_browser::session_file_root(&store, &task_id, &primary_root, &request.path)
+        let (primary_root, effective_path) = crate::context::session_browser::resolve_session_file_target(&store, &task_id, &primary_root, &request.path)
             .map_err(|err| (StatusCode::NOT_FOUND, err.to_string()))?;
         let fallback_root = None;
         let doc_req = super::workspace_editor::PatchWorkspaceDocRequest {
-            path: request.path,
+            path: effective_path.unwrap_or(request.path),
             base_version: request.base_version,
             edits: Vec::new(),
             content: Some(request.content),
@@ -1139,8 +1139,8 @@ pub async fn workspace_file(
         } else {
             workspace.map(std::path::PathBuf::from).unwrap_or_else(|| store.clone())
         };
-        let open_under = |root: &std::path::Path| -> anyhow::Result<_> {
-            let path = file_stream::workspace_relative(root, &query.path)
+        let open_under = |root: &std::path::Path, raw_path: &str| -> anyhow::Result<_> {
+            let path = file_stream::workspace_relative(root, raw_path)
                 .ok_or_else(|| anyhow::anyhow!("invalid workspace path"))?;
             let full = root.join(&path);
             let want_convert = matches!(
@@ -1163,8 +1163,8 @@ pub async fn workspace_file(
             let media = mime_guess::from_path(&path).first_or_octet_stream().to_string();
             Ok((file_stream::open_regular(root, &path)?, media))
         };
-        let primary_root = crate::context::session_browser::session_file_root(&store, &task_id, &primary_root, &query.path)?;
-        open_under(&primary_root)
+        let (primary_root, effective_path) = crate::context::session_browser::resolve_session_file_target(&store, &task_id, &primary_root, &query.path)?;
+        open_under(&primary_root, effective_path.as_deref().unwrap_or(&query.path))
     }).await;
     if let Ok(Ok((file, media))) = found {
         let inline = media.starts_with("image/");

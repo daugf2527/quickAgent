@@ -39,18 +39,21 @@
     },
     {
       "id": "plan_authoring_team",
-      "name": "施工方案协同编制组",
+      "name": "施工方案总工因果协同编制组（4→3→1 三波六专席并行版）",
       "mode": "author",
-      "description": "支持后续施工方案并行编制：部署概况席与工艺措施席各自写入独立草稿章节（workspace_write），同步由中方红线合规席做前置强标与禁用工艺提醒，并自动过 rag-go 核验全部引用标准号。",
+      "description": "严格遵循总工真实思维顺序并按十四局官方十章制（第一章～第十章 计算书及相关施工图纸）并行精写：Wave 1 先定第 4 章工艺工法与附图 → Wave 2 三席并行定第 3 章、第 5 章、第 6～8 章 → Wave 3 跑计算器后两席并行回头写第 1/2 章与第 9/10 章。",
       "roles": [
-        "plan_drafter_org",
         "plan_drafter_process",
-        "cn_redline"
+        "plan_drafter_resources",
+        "plan_author_compliance",
+        "plan_author_itp_emergency",
+        "plan_drafter_org",
+        "plan_drafter_mandatory"
       ],
       "max_concurrency": 3,
-      "timeout_secs": 480,
+      "timeout_secs": 900,
       "post_check": "standards_ledger",
-      "synthesis_guidance": "整合各编制席独立草稿路径、冲突参数清单、红线席前置预警及 rag-go 核验出的失效/过渡期标准号，交总工确认后再进入正式 Word 排版交付。"
+      "synthesis_guidance": "按 tool-and-schema-playbook.md 三波六专席并行顺序调用原生 role_id + post_check: standards_ledger 执行：Stage 0 先建档（含 Excel 孤岛切表、正交投影蓝图消歧、图号版本覆盖 version_conflicts.json 与 unprovided_referenced_docs）并跑 verify_plan_calcs.py 产出 geometry_receipt.json 锁死横断面跨度 B 与分层高程闭合；Wave 1 role_id=plan_drafter_process 精读第零节全部附件并核对版本差异与缺图边界、主动调检索知识库（无真值禁成规范表）、按出现顺序递增生成附图、遵循表格单一宿主写 04-process.md + ch4_craft_decision.json，并在退出前通过 run_redline_audit.py --wave 1 --strict（0 HARD_FAIL）；再 Wave 2 三席并行（max_concurrency=3）role_id=plan_drafter_resources（03-construction-plan.md + ch3_resource_plan.json）、role_id=plan_author_compliance（05-guarantee.md 双源无字数上限）、role_id=plan_author_itp_emergency（06/07/08）；最后主控按手册 schema 跑 verify_plan_calcs.py 后 Wave 3 两席并行（max_concurrency=2）role_id=plan_drafter_org（01-overview.md 含1.8风险辨识与LEC表 + 02-basis.md 四节正式公文无表2.4-1）与 role_id=plan_drafter_mandatory（09-mandatory.md 第九章强条识别及执行 + 10-drawings-calcs.md 第十章计算书及相关施工图纸）。严禁主控席翻读 scripts/*.py 或 rules/*.json 源码，严禁从兄弟目录拷旧 ingest/；收尾直接读 redline_audit.json 的 findings 数组修稿至 0 HARD_FAIL，再跑 export_annotated_docx.py 导出带图双版 Word 与 draft.md。"
     }
   ]
 }

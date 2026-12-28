@@ -1,0 +1,138 @@
+{
+  "project_name": "云南富民抽水蓄能电站尾闸洞开挖支护专项施工方案",
+  "as_of_date": "2026-12-26",
+  "run_dir": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v11_ab_20261228/S1_tailgate",
+  "tables_md": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v11_ab_20261228/S1_tailgate/tables_rendered.md",
+  "table_facts": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v11_ab_20261228/S1_tailgate/table_facts.json",
+  "forbidden_terms_file": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v11_ab_20261228/S1_tailgate/forbidden_terms.json",
+  "must_cover_file": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v11_ab_20261228/S1_tailgate/must_cover.json",
+  "forbidden_terms": ["扣件式钢管脚手架", "反井钻机", "主变洞开挖支护参数表", "露天边坡"],
+  "sections": [
+    {
+      "id": "01-4_1-program",
+      "heading": "## 4.1 总体施工程序",
+      "instruction": "按分层自上而下写清尾闸洞几何（起止桩号、长、宽、高、分层高程与层高闭合表）、各层开挖方式与与岩壁吊车梁砼穿插节点，附紧凑施工顺序与冲突批注。绝不写具体爆破装药详表（归 4.4）；层数口径按“五层、七个开挖分层（含Ⅳ-1、Ⅳ-2、Ⅴ-1、Ⅴ-2）”统一表述，早于报审基准日的横道图工期须注明历史/已实施或待更新。",
+      "exemplar": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v11_ab_20261228/exemplars/01-overall-procedure.md",
+      "table_ids": [],
+      "sources": [
+        {
+          "path": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v10_proto_20261227/S1_tailgate/ingest/extracted/5_施工方案_3_超危大工程_6_尾闸洞开挖支护专项施工方案_2_尾闸洞开挖支护_7648b1ee_附件1_尾闸洞开挖支护施工图2-18-新_pdf.txt",
+          "keywords": ["FM2024/C-1-C1-WZDKWZH-04", "1774.80", "1767.20", "1745.10", "29.7", "112"],
+          "max_chars": 4500
+        },
+        {
+          "path": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v10_proto_20261227/S1_tailgate/ingest/extracted/5_施工方案_3_超危大工程_6_尾闸洞开挖支护专项施工方案_2_尾闸洞_25b63921_附件2_尾闸洞及周围硐室施工进度计划横道图_pdf.txt",
+          "keywords": ["尾闸", "吊车梁", "岩台", "2026"],
+          "max_chars": 2500
+        }
+      ],
+      "rag_queries": ["DL/T 5099-2011 废止 替代 DL/T 5099-2026", "地下洞室分层开挖 支护 原则"],
+      "must_cover": [
+        "分层高程闭合：EL1774.80 → EL1745.10（总高29.7m）",
+        "横道图分层厚度与终版施工图差异批注（〔待项目部核定〕）",
+        "Ⅲ～Ⅳ-1 层梯段排炮预期进尺统一按源表 4m 表述（若提 8m 须写明两层合计）",
+        "Ⅱ层岩台完成 → 岩壁吊车梁砼浇筑 → Ⅲ层开挖穿插关系",
+        "Ⅰ层断面 59.28m² 与爆破表 76.75m² 差异提示"
+      ]
+    },
+    {
+      "id": "02-4_3_3-corbel",
+      "heading": "### 4.3.3 启闭机岩壁吊车梁斜岩台开挖",
+      "instruction": "写出岩壁吊车梁岩台单向光面/预裂爆破、手风钻造孔样架控制、保护层开挖、质量控制与已支护体保护措施；严禁重复输出同名标题或粘贴行号。分层高程必须以终版施工图 2-18-新 为唯一口径（与 4.1 一致），严禁把相邻/借路通道的底高程混入主洞室分层高程括号内。",
+      "exemplar": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v11_ab_20261228/exemplars/02-excavation-drill-blast.md",
+      "table_ids": [],
+      "sources": [
+        {
+          "path": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v10_proto_20261227/S1_tailgate/ingest/extracted/2_施工图纸_技术要求_2_设计技术要求_KM-A4891E-S44-4-1厂房系统地下洞室开挖支护施工技术要求_pdf.txt",
+          "keywords": ["岩壁吊车梁", "岩台", "允许质点振动速度", "超挖"],
+          "max_chars": 4500
+        },
+        {
+          "path": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v10_proto_20261227/S1_tailgate/ingest/extracted/5_施工方案_3_超危大工程_6_尾闸洞开挖支护专项施工方案_2_尾闸洞开挖支护_7648b1ee_附件1_尾闸洞开挖支护施工图2-18-新_pdf.txt",
+          "keywords": ["岩台", "1767.2", "1762.2", "1757.7", "吊车梁"],
+          "max_chars": 3000
+        }
+      ],
+      "rag_queries": ["岩壁吊车梁 岩台 光面爆破 保护层", "GB 6722-2014 爆破安全 振动"],
+      "must_cover": [
+        "岩台所处分层位置（按原件实标高程，未核定项标〔待原图核定〕）",
+        "斜面光爆孔钻孔样架、验孔、先起主爆后起斜面孔",
+        "质点振速控制归因于设计技术要求 KM-A4891E-S44-4-1（禁错归标准表号）",
+        "已支护体与保留岩体保护措施"
+      ]
+    },
+    {
+      "id": "03-4_4-blast",
+      "heading": "## 4.4 钻爆设计",
+      "instruction": "分为 4.4.1 钻爆设计原则、4.4.2 爆破参数（逐表插入锚点 {{TABLE:tbl_01}}～{{TABLE:tbl_10}} 与 {{TABLE:tbl_12}}，**严禁手抄表格数字、严禁插入已被排除的主变洞表 tbl_11 与 tbl_16**）、4.4.3 爆破器材选用、4.4.4 爆破监测。每张表后如实标注源表核对回执揭示的异常（堵塞 0.9cm、330+70≠450、q/孔深口径、留空线密度——严禁编造 0.10kg/m！），并明确梯段排炮预期进尺 4m（断面 136.5m²、方量 546m³）。",
+      "exemplar": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v11_ab_20261228/exemplars/02-excavation-drill-blast.md",
+      "table_ids": ["tbl_01", "tbl_02", "tbl_03", "tbl_04", "tbl_05", "tbl_06", "tbl_07", "tbl_08", "tbl_09", "tbl_10", "tbl_12"],
+      "sources": [
+        {
+          "path": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v10_proto_20261227/S1_tailgate/ingest/extracted/2_施工图纸_技术要求_2_设计技术要求_KM-A4891E-S44-4-1厂房系统地下洞室开挖支护施工技术要求_pdf.txt",
+          "keywords": ["表2.4-1", "质点振动速度", "爆破孔径", "周边孔"],
+          "max_chars": 4000
+        }
+      ],
+      "rag_queries": ["GB 6722-2014 6.9.4 盲炮 等待时间", "DL/T 5333-2021 爆破 监测 质点振动"],
+      "must_cover": [
+        "原样独占一行插入 {{TABLE:tbl_01}} 至 {{TABLE:tbl_10}} 及 {{TABLE:tbl_12}}（不得漏任何一张，也不得插 tbl_11/tbl_16）",
+        "揭示 tbl_01 周边孔/底孔堵塞长度 0.9cm 疑似单位笔误及 线装药密度 留空参考值 1.000kg/m（禁写 0.10kg/m）",
+        "揭示 tbl_09 装药+堵塞=4.00m≠孔深4.50m 及 0.4875≠0.565kg/m",
+        "明确梯段爆破预期进尺 4m（断面 136.5m²、方量 546m³）",
+        "明确排除主变洞保护层表(tbl_11)及主变洞支护参数表(tbl_16)",
+        "质点振动速度表正确归因 KM-A4891E-S44-4-1 表2.4-1，未在 rag-go 核到原文的条号标〔待核实〕"
+      ]
+    },
+    {
+      "id": "04-4_5-anchor-shotcrete",
+      "heading": "## 4.5 初期支护工艺（砂浆锚杆、锚索与喷砼挂网）",
+      "instruction": "紧凑写清支护参数与程序（严格遵循技联003号）、砂浆锚杆（严格区分模拟试验报告 M30 与本部位本体 M25 试配验收！）、预应力锚索/张拉要点及喷射混凝土挂网工艺。脚手架内容单列于 4.6，本节不展开。",
+      "exemplar": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v11_ab_20261228/exemplars/03-support-craft.md",
+      "table_ids": [],
+      "sources": [
+        {
+          "path": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v10_proto_20261227/S1_tailgate/ingest/extracted/2_施工图纸_技术要求_2_设计技术要求_FMEPC_BCC_-SJ-技联-_2025_-001号砂浆锚杆水泥砂浆抗压强度等级工程技术联系单_pdf.txt",
+          "keywords": ["M25", "砂浆锚杆", "抗压强度"],
+          "max_chars": 2200
+        },
+        {
+          "path": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v10_proto_20261227/S1_tailgate/ingest/extracted/2_施工图纸_技术要求_2_设计技术要求_FMEPC_BCC_-SJ-技联-_2025_-003号平洞_竖井_斜井工程围岩锚喷支护要求工程技术联系单_pdf.txt",
+          "keywords": ["厂房三大洞室", "开挖掌子面距离不大于15m", "一循环一支护", "锚索", "最低要求"],
+          "max_chars": 4500
+        },
+        {
+          "path": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v10_proto_20261227/S1_tailgate/ingest/extracted/5_施工方案_1_一般方案_12_模拟砂浆锚杆注浆试验总结报告_模拟砂浆锚杆注浆试验总结报告_正文_pdf.txt",
+          "keywords": ["37.2", "M30", "0.4", "注浆", "稠度"],
+          "max_chars": 1800
+        }
+      ],
+      "rag_queries": ["DL/T 5083-2019 5.7.6 预应力锚杆 张拉", "GB 50086-2015 喷射混凝土 锚杆"],
+      "must_cover": [
+        "技联003号支护跟进距离要求（原文缺项标〔待核实〕）",
+        "明确区分模拟试验报告 M30 试验值与本体设计 M25（另行试配按 M25 验收，不得写满足设计 M30 要求）",
+        "规范引用严格贴合 rag-go 实时检索与台账，未见原文标〔待核实〕"
+      ]
+    },
+    {
+      "id": "05-4_6-scaffold",
+      "heading": "## 4.6 支护作业脚手架衔接",
+      "instruction": "紧凑写清承插型盘扣式脚手架与开挖支护工序衔接要求、搭设/验收要点，重点揭示附件5 边墙支护脚手架计算书与施工图排架参数冲突及异常取值，一律标〔待复核〕，严禁引用“验算满足/满足要求”。",
+      "exemplar": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v11_ab_20261228/exemplars/03-support-craft.md",
+      "table_ids": [],
+      "sources": [
+        {
+          "path": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v10_proto_20261227/S1_tailgate/ingest/extracted/5_施工方案_3_超危大工程_6_尾闸洞开挖支护专项施工方案_2_尾闸洞开挖支护专项施_782ca428_附件5_边墙支护脚手架计算书_docx.txt",
+          "keywords": ["0.071", "300", "1.8", "2", "B-LG-50"],
+          "max_chars": 2600
+        }
+      ],
+      "rag_queries": ["GB 55023-2022 作业脚手架 施工荷载标准值 表4.2.4-1", "JGJ/T 231-2021 3.0.2 3.0.3 插销"],
+      "must_cover": [
+        "明确采用承插型盘扣式脚手架",
+        "揭示附件5 计算书与施工图参数冲突及荷载异常（标〔待复核〕，严禁断言验算满足/满足要求）",
+        "规范引用严格贴合 rag-go 实时检索与台账，未见原文标〔待核实〕"
+      ]
+    }
+  ]
+}

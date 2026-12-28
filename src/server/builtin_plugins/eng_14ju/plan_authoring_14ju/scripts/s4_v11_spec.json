@@ -1,0 +1,37 @@
+{
+  "project_name": "云南富民抽水蓄能电站拌和站料棚钢结构封装专项施工方案",
+  "as_of_date": "2026-12-26",
+  "run_dir": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v11_ab_20261228/S4_steel",
+  "tables_md": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v11_ab_20261228/S4_steel/tables_rendered.md",
+  "table_facts": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v11_ab_20261228/S4_steel/table_facts.json",
+  "forbidden_terms_file": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v11_ab_20261228/S4_steel/forbidden_terms.json",
+  "must_cover_file": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v11_ab_20261228/S4_steel/must_cover.json",
+  "forbidden_terms": ["掌子面", "掏槽孔", "预裂爆破", "砂浆锚杆", "岩壁吊车梁", "岩台", "反井钻机", "炮烟", "主变洞"],
+  "sections": [
+    {
+      "id": "01-4_1-steel-materials",
+      "heading": "## 4.1 总体安装程序与主要构件统计",
+      "instruction": "写出拌和站料棚钢结构封装安装总体顺序与主材统计，原样插入 {{TABLE:tbl_01}}，绝不得带入任何地下洞室、钻爆或锚喷内容。",
+      "exemplar": "",
+      "table_ids": ["tbl_01"],
+      "sources": [
+        {
+          "path": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v10_proto_20261227/S4_steel/ingest/extracted/01_设计蓝图_现行_拌合站料棚施工图_1_pdf.txt",
+          "keywords": ["钢柱", "抗风柱", "屋面", "彩钢瓦", "Q235"],
+          "max_chars": 3500
+        },
+        {
+          "path": "/home/user10/v2-deploy/quickagent-web/isolated/workspace/wave1_ch4_v10_proto_20261227/S4_steel/ingest/extracted/03_施工附图与配套计算证件_附件4_汽车起重机起重性能表_主臂_docx.txt",
+          "keywords": ["25", "主臂", "8.5", "7.2"],
+          "max_chars": 2500
+        }
+      ],
+      "rag_queries": ["GB 50205-2020 钢结构 安装 主控项目", "JGJ 276-2012 起重吊装 试吊 风速"],
+      "must_cover": [
+        "原样独占一行插入 {{TABLE:tbl_01}}",
+        "标明钢材材质 Q235-B 与构件规格（不改原表数值）",
+        "依据 JGJ 276-2012 或 GB 55034-2022 标明吊装风速与试吊要求（未见原文标〔待核实〕）"
+      ]
+    }
+  ]
+}
