@@ -1221,6 +1221,7 @@ pub(crate) fn check_word_server_guardrail(tool_name: &str, args: &Value) -> Resu
 
 struct PersistentCadMcp {
     bin: PathBuf,
+    workspace_root: PathBuf,
     child: Option<Child>,
     stdin: Option<ChildStdin>,
     reader: Option<BufReader<ChildStdout>>,
@@ -1228,9 +1229,10 @@ struct PersistentCadMcp {
 }
 
 impl PersistentCadMcp {
-    fn new(bin: PathBuf) -> Self {
+    fn new(bin: PathBuf, workspace_root: PathBuf) -> Self {
         Self {
             bin,
+            workspace_root,
             child: None,
             stdin: None,
             reader: None,
@@ -1280,6 +1282,9 @@ impl PersistentCadMcp {
         }
         let mut cmd = tokio::process::Command::new(&self.bin);
         cmd.arg("mcp")
+            .arg("--workspace")
+            .arg(&self.workspace_root)
+            .current_dir(&self.workspace_root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -1335,20 +1340,22 @@ impl PersistentCadMcp {
                 continue;
             }
             self.next_id += 1;
-            let mut call_args = json!({
-                "file": file_path.to_string_lossy(),
-                "full": full,
-            });
-            if full {
-                call_args["max_texts"] = json!(8000);
-            }
+            let file_json = serde_json::to_string(&file_path.to_string_lossy())?;
+            let opts_json = if full {
+                json!({ "full": true, "max_texts": 8000 })
+            } else {
+                json!({ "full": false })
+            };
+            let js_code = format!(
+                "const doc = cad.open({file_json}); return doc.inspect({opts_json});"
+            );
             let req = json!({
                 "jsonrpc": "2.0",
                 "id": self.next_id,
                 "method": "tools/call",
                 "params": {
-                    "name": "cad_inspect",
-                    "arguments": call_args
+                    "name": "cad_eval",
+                    "arguments": { "code": js_code }
                 }
             });
             if let Err(e) = self.write_line(&req).await {
@@ -1374,7 +1381,7 @@ impl PersistentCadMcp {
                         .trim();
                     if result["isError"].as_bool() == Some(true) {
                         bail!(
-                            "maiyulao-cad mcp cad_inspect error: {}",
+                            "maiyulao-cad mcp cad_eval error: {}",
                             if text_out.is_empty() {
                                 "unknown error"
                             } else {
@@ -1384,9 +1391,9 @@ impl PersistentCadMcp {
                     }
                     ensure!(!text_out.is_empty(), "maiyulao-cad mcp returned empty content");
                     let payload: Value = serde_json::from_str(text_out).with_context(|| {
-                        format!("invalid JSON from maiyulao-cad mcp cad_inspect: {text_out}")
+                        format!("invalid JSON from maiyulao-cad mcp cad_eval: {text_out}")
                     })?;
-                    return Ok(payload);
+                    return unwrap_cad_eval_inspect_payload(payload);
                 }
                 Err(e) => {
                     self.reset().await;
@@ -1401,22 +1408,41 @@ impl PersistentCadMcp {
     }
 }
 
-fn cad_mcp_pool() -> &'static AsyncMutex<BTreeMap<PathBuf, Arc<AsyncMutex<PersistentCadMcp>>>> {
-    static POOL: OnceLock<AsyncMutex<BTreeMap<PathBuf, Arc<AsyncMutex<PersistentCadMcp>>>>> =
+fn unwrap_cad_eval_inspect_payload(payload: Value) -> Result<Value> {
+    if payload.get("ok").and_then(Value::as_bool) == Some(false) {
+        let msg = payload
+            .get("error")
+            .and_then(Value::as_str)
+            .or_else(|| payload.get("message").and_then(Value::as_str))
+            .unwrap_or("cad_eval returned ok=false");
+        bail!("maiyulao-cad mcp cad_eval failed: {msg}");
+    }
+    if let Some(inner) = payload.get("result").filter(|v| v.is_object()) {
+        return Ok(inner.clone());
+    }
+    Ok(payload)
+}
+
+fn cad_mcp_pool() -> &'static AsyncMutex<BTreeMap<(PathBuf, PathBuf), Arc<AsyncMutex<PersistentCadMcp>>>> {
+    static POOL: OnceLock<AsyncMutex<BTreeMap<(PathBuf, PathBuf), Arc<AsyncMutex<PersistentCadMcp>>>>> =
         OnceLock::new();
     POOL.get_or_init(|| AsyncMutex::new(BTreeMap::new()))
 }
 
 async fn call_native_cad_mcp_inspect(
     bin: &Path,
+    workspace_root: &Path,
     file_path: &Path,
     full: bool,
     timeout: Duration,
 ) -> Result<Value> {
+    let key = (bin.to_path_buf(), workspace_root.to_path_buf());
     let session = {
         let mut pool = cad_mcp_pool().lock().await;
-        pool.entry(bin.to_path_buf())
-            .or_insert_with(|| Arc::new(AsyncMutex::new(PersistentCadMcp::new(bin.to_path_buf()))))
+        pool.entry(key.clone())
+            .or_insert_with(|| {
+                Arc::new(AsyncMutex::new(PersistentCadMcp::new(key.0, key.1)))
+            })
             .clone()
     };
     let mut guard = session.lock().await;
@@ -1627,7 +1653,7 @@ pub(crate) async fn execute_cadpeek_extract(workspace: Arc<Workspace>, args: Val
 
     let result = if target.is_file() {
         let t0 = Instant::now();
-        let raw = call_native_cad_mcp_inspect(&cad_bin, &target, full_mode, per_call_timeout).await?;
+        let raw = call_native_cad_mcp_inspect(&cad_bin, workspace.root(), &target, full_mode, per_call_timeout).await?;
         let single = normalize_mcp_drawing(&target, raw, t0.elapsed().as_secs_f64());
         // Single-file mode keeps unified `drawings: [single]` (1x payload, no 3x duplication)
         // plus lightweight top-level metadata for convenience.
@@ -1651,7 +1677,7 @@ pub(crate) async fn execute_cadpeek_extract(workspace: Arc<Workspace>, args: Val
         let mut drawings = Vec::with_capacity(files.len());
         for f in &files {
             let t0 = Instant::now();
-            match call_native_cad_mcp_inspect(&cad_bin, f, full_mode, per_call_timeout).await {
+            match call_native_cad_mcp_inspect(&cad_bin, workspace.root(), f, full_mode, per_call_timeout).await {
                 Ok(raw) => drawings.push(normalize_mcp_drawing(f, raw, t0.elapsed().as_secs_f64())),
                 Err(e) => drawings.push(json!({
                     "file": f.to_string_lossy(),
@@ -4833,5 +4859,29 @@ print(json.dumps({
         assert_eq!(cs["data"]["subjects_echo"], "锚杆,注浆");
 
         server.abort();
+    }
+
+    #[test]
+    fn unwrap_cad_eval_inspect_handles_v13_envelope_and_errors() {
+        let wrapped = json!({
+            "ok": true,
+            "result": {"active_layout": "Model", "visible_entities": 42},
+            "logs": [],
+            "stats": {}
+        });
+        assert_eq!(
+            unwrap_cad_eval_inspect_payload(wrapped).unwrap(),
+            json!({"active_layout": "Model", "visible_entities": 42})
+        );
+
+        let flat = json!({"active_layout": "Model", "visible_entities": 7});
+        assert_eq!(
+            unwrap_cad_eval_inspect_payload(flat.clone()).unwrap(),
+            flat
+        );
+
+        let failed = json!({"ok": false, "error": "open failed"});
+        let err = unwrap_cad_eval_inspect_payload(failed).unwrap_err().to_string();
+        assert!(err.contains("open failed"), "unexpected error: {err}");
     }
 }

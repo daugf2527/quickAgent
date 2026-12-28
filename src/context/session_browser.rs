@@ -1632,6 +1632,26 @@ pub fn delete(conn: &mut Connection, id: &str) -> Result<Vec<String>> {
     tx.commit()?;
     Ok(ids)
 }
+fn remove_session_cad_out(root: &FsPath, id: &str) {
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+        return;
+    }
+    let cad_root = root.join("cad_out");
+    let target = cad_root.join(id);
+    let Ok(meta) = std::fs::symlink_metadata(&target) else {
+        return;
+    };
+    if !meta.is_dir() || meta.file_type().is_symlink() {
+        return;
+    }
+    let (Ok(canon_root), Ok(canon_target)) = (cad_root.canonicalize(), target.canonicalize()) else {
+        return;
+    };
+    if canon_target.parent() == Some(canon_root.as_path()) {
+        let _ = std::fs::remove_dir_all(&canon_target);
+    }
+}
+
 pub async fn delete_session(
     State(state): State<AgentServiceState>,
     Path(id): Path<String>,
@@ -1642,9 +1662,10 @@ pub async fn delete_session(
     let root = state.workspace.root().to_path_buf();
     match tokio::task::spawn_blocking(move || {
         let ids = delete(&mut agent_service::open_db(&root)?, &id)?;
-        // A deleted chat's module folder goes with it.
+        // A deleted chat's module folder and scoped CAD outputs go with it.
         for id in &ids {
             crate::runtime::single_agent::modules::remove(&root, id);
+            remove_session_cad_out(&root, id);
         }
         Ok(json!({"deleted":ids}))
     })
@@ -2976,5 +2997,23 @@ mod tests {
         record_auto_app_tag(root, "s1", "design", "tool:design__paint_stroke").unwrap();
         let single = decorate(&conn, root, json!({"task_id": "s1"})).unwrap();
         assert_eq!(single["apps"], json!(["database"]));
+    }
+
+    #[test]
+    fn remove_session_cad_out_deletes_only_safe_matching_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let target = root.join("cad_out").join("task_del_me");
+        let sibling = root.join("cad_out").join("task_keep_me");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::create_dir_all(&sibling).unwrap();
+        std::fs::write(target.join("a.dxf"), b"dxf").unwrap();
+        std::fs::write(sibling.join("b.dxf"), b"dxf").unwrap();
+
+        remove_session_cad_out(root, "../escape");
+        remove_session_cad_out(root, "task_del_me");
+
+        assert!(!target.exists(), "deleted session cad_out dir should be gone");
+        assert!(sibling.exists(), "sibling session cad_out dir must remain");
     }
 }

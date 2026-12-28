@@ -298,16 +298,19 @@
 /* 3. Bottom Action Toolbar */
 .toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   padding-top: 4px;
-  gap: 8px;
+  gap: 6px 8px;
 }
 
 .leftControls {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 6px 10px;
+  min-width: 0;
 }
 
 /* Single clean '+' upload button */
@@ -583,6 +586,7 @@
   align-items: center;
   gap: 8px;
   margin-left: auto;
+  min-width: 0;
 }
 
 /* Model Selector Pill */
