@@ -1,0 +1,65 @@
+{
+  "reference_cases": 6,
+  "max_abs": 5.5730342864990234e-06,
+  "unknown_chars": [],
+  "hce1": "ee01bfeff07f286f1526faefc6ccb7d6237499ba0d3d110e9025bf64de787443",
+  "hcom1": "5d1137a0a3e4ed6a6ad1d6ec2fbd7e904b585e364ece326a7e5100c22baca293",
+  "counts": {
+    "train/A": {
+      "equivalent": 20000,
+      "swap": 20000,
+      "polarity": 20000,
+      "drop_condition": 20000,
+      "missing_target": 20000
+    },
+    "train/C": {
+      "equivalent": 50000,
+      "swap": 16667,
+      "polarity": 16667,
+      "verb": 16666
+    },
+    "entity/A": {
+      "equivalent": 480,
+      "swap": 480,
+      "polarity": 480,
+      "drop_condition": 480,
+      "missing_target": 480
+    },
+    "entity/C": {
+      "equivalent": 1200,
+      "swap": 400,
+      "polarity": 400,
+      "verb": 400
+    },
+    "wording/A": {
+      "equivalent": 480,
+      "swap": 480,
+      "polarity": 480,
+      "drop_condition": 480,
+      "missing_target": 480
+    },
+    "wording/C": {
+      "equivalent": 1200,
+      "swap": 400,
+      "polarity": 400,
+      "verb": 400
+    },
+    "cross/A": {
+      "equivalent": 480,
+      "swap": 480,
+      "polarity": 480,
+      "drop_condition": 480,
+      "missing_target": 480
+    },
+    "cross/C": {
+      "equivalent": 1200,
+      "swap": 400,
+      "polarity": 400,
+      "verb": 400
+    }
+  },
+  "sentences": 77930,
+  "features": "b736d3ade960a75e10e4014f63b285ebb548910a3032095e67bf015995037620",
+  "corpus": "82ccc8b9b031c088f91072f6b091b5b5ff038ab71248c45320f61ff87ea9ee50",
+  "source": "be26fe3b72b4b7d38048eda10e3458ad55c80bced80032156a82cc52279fb19c"
+}
