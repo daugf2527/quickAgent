@@ -1,0 +1,67 @@
+{
+  "counts": {
+    "macros": 5760,
+    "traces": 6000,
+    "lessons": 192000
+  },
+  "used_later": {
+    "stable": {
+      "random": 0,
+      "immediate": 0,
+      "foundation": 0,
+      "explore": 0,
+      "history": 0,
+      "mix": 0,
+      "static": 0,
+      "no_explore": 0,
+      "adaptive": 0
+    },
+    "switch": {
+      "random": 6.125,
+      "immediate": 4.25,
+      "foundation": 0,
+      "explore": 9.7625,
+      "history": 0,
+      "mix": 4.3125,
+      "static": 0,
+      "no_explore": 0,
+      "adaptive": 0.008333333333333333
+    },
+    "shared": {
+      "random": 5.5375,
+      "immediate": 3.9625,
+      "foundation": 0.125,
+      "explore": 8.225,
+      "history": 0,
+      "mix": 2.5625,
+      "static": 0.04583333333333333,
+      "no_explore": 0,
+      "adaptive": 0.13333333333333333
+    },
+    "rapid": {
+      "random": 12.8625,
+      "immediate": 8.3,
+      "foundation": 0,
+      "explore": 21.2875,
+      "history": 0,
+      "mix": 7.35,
+      "static": 0,
+      "no_explore": 0,
+      "adaptive": 0
+    },
+    "return": {
+      "random": 6.075,
+      "immediate": 4.2875,
+      "foundation": 1.4375,
+      "explore": 9.9875,
+      "history": 0.3875,
+      "mix": 4.425,
+      "static": 0.03333333333333333,
+      "no_explore": 0.025,
+      "adaptive": 1.0125
+    }
+  },
+  "weights": 6,
+  "source": "7a07b6cfe0af9568eecb9c7c69d07dc153b14ac6d9777a335dbc95254dc04215",
+  "report": "7a8dca671874a92324528eea917d10ecc4ff71fb8de0a247fc278f46f60fa25f"
+}
