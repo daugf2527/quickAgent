@@ -981,11 +981,7 @@ def parse_and_append_markdown(doc: Document, md_text: str, collector: CommentCol
                 fc_e.set(qn('w:fldCharType'), 'end')
                 r_e._r.append(fc_e)
 
-            sty_lvl = '2' if '.' in sec_prefix else '1'
-            _add_styled_run('表')
-            _add_ooxml_field(f'STYLEREF {sty_lvl} \\s', sec_prefix)
-            _add_styled_run('-')
-            _add_ooxml_field(f'SEQ 表 \\s {sty_lvl} \\* ARABIC', tbl_seq_val)
+            _add_styled_run(f'表{sec_prefix}-{tbl_seq_val}')
             bm_end = OxmlElement('w:bookmarkEnd')
             bm_end.set(qn('w:id'), bm_id)
             p._element.append(bm_end)

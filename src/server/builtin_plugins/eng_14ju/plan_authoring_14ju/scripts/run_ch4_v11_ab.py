@@ -198,12 +198,22 @@ def format_rag_snippets(queries: List[str], rag_url: str, as_of_date: str, libra
             continue
         lines.append(f"### 检索：{q}")
         for m in matches[:3]:
-            src = m.get("source") or m.get("file_name") or m.get("doc_title") or m.get("standard_code") or ""
+            src = m.get("standard_code") or m.get("source") or m.get("file_name") or m.get("filename") or m.get("doc_title") or ""
+            fname = m.get("filename") or ""
+            pg = m.get("page_start")
             lib = m.get("library_name") or ""
-            txt = (m.get("content") or m.get("text") or m.get("chunk_text") or "").strip().replace("\n", " ")
-            lines.append(f"- [{lib} | {src}] {txt[:420]}")
+            sector = m.get("sector_label") or ""
+            force = m.get("binding_force_label") or ""
+            prec = (m.get("precedence_note") or "").strip()
+            txt = (m.get("snippet") or m.get("content") or m.get("text") or m.get("chunk_text") or "").strip().replace("\n", " ")
+            title_label = fname.rsplit(".", 1)[0] if fname else src
+            loc_bits = [x for x in (lib, title_label, f"p.{pg}" if pg else "", sector, force) if x]
+            meta = " | ".join(loc_bits)
+            note_suffix = f" [适用提示：{prec}]" if prec else ""
+            lines.append(f"- [{meta}]{note_suffix} {txt[:650]}")
             seen_codes.extend(cm.group(0) for cm in STD_CODE_RE.finditer(src))
-            seen_codes.extend(cm.group(0) for cm in STD_CODE_RE.finditer(txt[:420]))
+            seen_codes.extend(cm.group(0) for cm in STD_CODE_RE.finditer(fname))
+            seen_codes.extend(cm.group(0) for cm in STD_CODE_RE.finditer(txt[:650]))
         for al in d.get("abolished_alerts") or []:
             lines.append(f"  - ⚠️ 台账废止/替代预警：{al.get('alert')}")
         for un in d.get("upcoming_notices") or []:
