@@ -46,13 +46,18 @@ impl canvas::Program<Message> for Anchor {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<canvas::Action<Message>> {
-        if matches!(
-            event,
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right))
-        ) {
-            return Some(canvas::Action::publish(Message::ImageMenuAnchor(
-                cursor.position_in(bounds)?,
-            )));
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
+                return Some(canvas::Action::publish(Message::ImageMenuAnchor(
+                    cursor.position_in(bounds)?,
+                )));
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                return Some(canvas::Action::publish(Message::PointerPressAnchor(
+                    cursor.position_in(bounds)?,
+                )));
+            }
+            _ => {}
         }
         None
     }

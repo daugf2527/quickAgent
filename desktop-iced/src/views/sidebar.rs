@@ -9,8 +9,8 @@ use crate::theme::*;
 use crate::views::{bold_font, mono_font, semibold_font, status_color, ui_font};
 use crate::widgets::leaf_dot;
 use cosmic_text::Weight as CosmicWeight;
-use iced::widget::{button, column, container, mouse_area, row, space, text, text_input, tooltip};
-use iced::{Alignment, Color, Element, Length, Padding};
+use iced::widget::{button, column, container, mouse_area, pin, row, space, text, text_input, tooltip};
+use iced::{Alignment, Border, Color, Element, Length, Padding, Point, Shadow, Vector, mouse};
 
 fn truncate_display_width(s: &str, max_units: usize) -> String {
     let mut used = 0usize;
@@ -1295,80 +1295,6 @@ pub fn view_sidebar<'a>(
             .spacing(3)
             .width(Length::Fill);
 
-            if pmenu_open {
-                let ppath = group.path.clone();
-                let ptitle = group.title.clone();
-                let reveal_label = if cfg!(target_os = "macos") {
-                    "在访达中显示"
-                } else if cfg!(windows) {
-                    "在文件资源管理器中显示"
-                } else {
-                    "在文件管理器中打开"
-                };
-                proj_col = proj_col.push(
-                    container(
-                        column![
-                            button(
-                                row![
-                                    ui_icon(UiIcon::Folder, 14.0, ink2),
-                                    text(reveal_label).size(11.0)
-                                        .shaping(text::Shaping::Advanced).color(ink2),
-                                ].spacing(6).align_y(Alignment::Center)
-                            )
-                            .width(Length::Fill)
-                            .padding([5, 8])
-                            .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 6.0.into()))
-                            .on_press(Message::RevealProject(ppath.clone())),
-                            row![
-                            button(
-                                text("重命名")
-                                    .size(11.0)
-                                    .shaping(text::Shaping::Advanced)
-                                    .color(ink2),
-                            )
-                            .padding([3, 8])
-                            .style(flat_button(
-                                Color::TRANSPARENT,
-                                p.bg_tint_hover,
-                                ink1,
-                                6.0.into(),
-                            ))
-                            .on_press(Message::OpenRenameDialog(
-                                RenameTarget::Project(ppath.clone()),
-                                ptitle.clone(),
-                            )),
-                            space::horizontal(),
-                            button(
-                                text("移除项目")
-                                    .size(11.0)
-                                    .font(semibold_font())
-                                    .shaping(text::Shaping::Advanced)
-                                    .color(coral),
-                            )
-                            .padding([3, 8])
-                            .style(flat_button(
-                                Color::TRANSPARENT,
-                                p.coral_soft,
-                                coral,
-                                6.0.into(),
-                            ))
-                            .on_press(Message::RequestConfirm(ConfirmDialogState {
-                                title: "移除项目".into(),
-                                body: format!(
-                                    "从项目列表移除「{ptitle}」？目录文件和已有会话会保留。"
-                                ),
-                                confirm_label: "移除".into(),
-                                action: ConfirmAction::RemoveProject(ppath),
-                            })),
-                            ].spacing(4).align_y(Alignment::Center),
-                        ].spacing(2),
-                    )
-                    .width(Length::Fill)
-                    .padding([4, 8])
-                    .style(move |_| flat_surface(p.bg_tint_solid, 9.0.into())),
-                );
-            }
-
             if !collapsed {
                 let mut sub = column![].spacing(2).width(Length::Fill);
                 for t in &group.tasks {
@@ -1550,6 +1476,164 @@ pub fn view_sidebar<'a>(
         .width(Length::Fixed(sidebar_layout_width))
         .height(Length::Fill)
         .into()
+}
+
+/// Floating popover menu anchored to a Sidebar workspace `···` button.
+pub fn view_project_menu_overlay<'a>(
+    app: &'a AppRuntime,
+    p: Palette,
+) -> Option<Element<'a, Message>> {
+    let RowMenuTarget::Project(ppath) = app.open_row_menu.as_ref()? else {
+        return None;
+    };
+    let ppath = ppath.clone();
+    let ptitle = app
+        .projects
+        .iter()
+        .find(|pr| pr.path == ppath)
+        .map(|pr| pr.title.trim())
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| workspace_basename(&ppath));
+
+    let (ink1, ink2, coral) = (rgba(p.ink_1), rgba(p.ink_2), rgba(p.coral));
+    let div_c = rgba(p.ink_4).scale_alpha(0.18);
+    let reveal_label = if cfg!(target_os = "macos") {
+        "在访达中显示"
+    } else if cfg!(windows) {
+        "在文件资源管理器中显示"
+    } else {
+        "在文件管理器中打开"
+    };
+
+    const MENU_WIDTH: f32 = 196.0;
+    const ROW_H: f32 = 30.0;
+    const DIV_H: f32 = 9.0;
+    const PAD: f32 = 5.0;
+
+    let item = |icon: UiIcon, label: &'static str, danger: bool, msg: Message| -> Element<'a, Message> {
+        let fg = if danger { coral } else { ink1 };
+        let icon_color = if danger { coral } else { ink2 };
+        let hover_bg = if danger { p.coral_soft } else { p.bg_tint_hover };
+        let label_text = if danger {
+            text(label)
+                .size(12.0)
+                .font(semibold_font())
+                .wrapping(text::Wrapping::None)
+                .shaping(text::Shaping::Advanced)
+                .color(fg)
+        } else {
+            text(label)
+                .size(12.0)
+                .font(ui_font())
+                .wrapping(text::Wrapping::None)
+                .shaping(text::Shaping::Advanced)
+                .color(fg)
+        };
+        button(
+            row![ui_icon(icon, 14.0, icon_color), label_text]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .width(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fixed(ROW_H))
+        .padding([4, 10])
+        .style(flat_button(Color::TRANSPARENT, hover_bg, fg, 6.0.into()))
+        .on_press(msg)
+        .into()
+    };
+
+    let divider: Element<'a, Message> = container(
+        container(space())
+            .width(Length::Fill)
+            .height(Length::Fixed(1.0))
+            .style(move |_| flat_surface(div_c, 0.0.into())),
+    )
+    .padding([4, 6])
+    .width(Length::Fill)
+    .into();
+
+    let rows: Vec<Element<'a, Message>> = vec![
+        item(
+            UiIcon::Folder,
+            reveal_label,
+            false,
+            Message::RevealProject(ppath.clone()),
+        ),
+        item(
+            UiIcon::Copy,
+            "复制地址",
+            false,
+            Message::CopyProjectPath(ppath.clone()),
+        ),
+        item(
+            UiIcon::Pencil,
+            "重命名",
+            false,
+            Message::OpenRenameDialog(RenameTarget::Project(ppath.clone()), ptitle.clone()),
+        ),
+        divider,
+        item(
+            UiIcon::Trash,
+            "移除项目",
+            true,
+            Message::RequestConfirm(ConfirmDialogState {
+                title: "移除项目".into(),
+                body: format!("从项目列表移除「{ptitle}」？目录文件和已有会话会保留。"),
+                confirm_label: "移除".into(),
+                action: ConfirmAction::RemoveProject(ppath),
+            }),
+        ),
+    ];
+
+    let est_h = 4.0 * ROW_H + DIV_H + PAD * 2.0 + 6.0;
+    let anchor = if app.row_menu_anchor != Point::ORIGIN {
+        app.row_menu_anchor
+    } else {
+        Point::new(220.0, 180.0)
+    };
+    let win_w = app.window_width.max(MENU_WIDTH + 24.0);
+    let win_h = app.window_height.max(est_h + 24.0);
+    let x = if anchor.x + MENU_WIDTH + 10.0 <= win_w {
+        anchor.x + 4.0
+    } else {
+        anchor.x - MENU_WIDTH - 4.0
+    }
+    .clamp(6.0, (win_w - MENU_WIDTH - 6.0).max(6.0));
+    let y = if anchor.y + est_h + 10.0 <= win_h {
+        anchor.y + 6.0
+    } else {
+        anchor.y - est_h - 6.0
+    }
+    .clamp(6.0, (win_h - est_h - 6.0).max(6.0));
+
+    let menu = container(column(rows).spacing(1))
+        .padding(PAD)
+        .width(Length::Fixed(MENU_WIDTH))
+        .style(move |_| container::Style {
+            background: Some(p.bg_paper.into()),
+            border: Border {
+                color: rgba(p.ink_4).scale_alpha(0.28),
+                width: 1.0,
+                radius: 10.0.into(),
+            },
+            shadow: Shadow {
+                color: Color::BLACK.scale_alpha(0.16),
+                offset: Vector::new(0.0, 6.0),
+                blur_radius: 18.0,
+            },
+            ..Default::default()
+        });
+
+    Some(
+        mouse_area(pin(menu).x(x).y(y))
+            .on_press(Message::ToggleRowMenu(None))
+            .on_right_press(Message::ToggleRowMenu(None))
+            .on_scroll(|_| Message::ToggleRowMenu(None))
+            .interaction(mouse::Interaction::Idle)
+            .into(),
+    )
 }
 
 /// Pure-Paper modal for inline renaming of sessions or projects from Sidebar `···` menu.
