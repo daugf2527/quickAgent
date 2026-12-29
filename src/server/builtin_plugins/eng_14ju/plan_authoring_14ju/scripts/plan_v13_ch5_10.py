@@ -263,51 +263,73 @@ def _build_ch9_scope_guard(project_profile: Dict[str, Any]) -> str:
     return "\n".join(f"- {g}" for g in guards)
 
 
+_CH9_SINGLE_CLAUSE_WRAP_RE = re.compile(r"^\s*第?\s*(\d+(?:\.\d+){1,4})\s*条?(?:\s*(第\s*\d+\s*款))?\s*$")
+
+
+def _normalize_ch9_clause_cell(raw: str) -> Tuple[str, str]:
+    """Normalize `第2.3.1条` -> (`2.3.1`, ''), `第3.3.4条第4款` -> (`3.3.4`, '第4款').
+
+    Leaves bundled/vague strings (e.g. `3.4.6、3.4.7`, `全文`) untouched so validators still catch them.
+    """
+    s = str(raw or "").strip()
+    if not s or _CH9_BAD_SEP_RE.search(s):
+        return s, ""
+    m = _CH9_SINGLE_CLAUSE_WRAP_RE.match(s)
+    if not m:
+        return s, ""
+    return m.group(1), (m.group(2) or "").replace(" ", "")
+
+
 def _extract_table_by_caption(text: str, caption_re: str) -> Tuple[Optional[Tuple[int, int]], List[str], List[List[str]]]:
-    """Locate a markdown table immediately following a matching caption line (tolerates trailing bubble comments)."""
-    m_cap = re.search(caption_re, text, re.MULTILINE)
-    if not m_cap:
-        return None, [], []
-    nl_pos = text.find("\n", m_cap.end())
-    pos = len(text) if nl_pos == -1 else nl_pos + 1
-    lines = text[pos:].splitlines(True)
-    off = pos
-    tbl_start: Optional[int] = None
-    tbl_end: Optional[int] = None
-    raw_rows: List[str] = []
-    for ln in lines:
-        st = ln.strip()
-        if tbl_start is None:
-            if not st:
-                off += len(ln)
-                continue
+    """Locate a markdown table immediately following a matching caption line.
+
+    Iterates through all matches so prose sentences starting with `表9.3-2与...` are skipped
+    and only a real caption directly followed by a Markdown `|` table is matched.
+    """
+    for m_cap in re.finditer(caption_re, text, re.MULTILINE):
+        nl_pos = text.find("\n", m_cap.end())
+        pos = len(text) if nl_pos == -1 else nl_pos + 1
+        lines = text[pos:].splitlines(True)
+        off = pos
+        tbl_start: Optional[int] = None
+        tbl_end: Optional[int] = None
+        raw_rows: List[str] = []
+        matched = True
+        for ln in lines:
+            st = ln.strip()
+            if tbl_start is None:
+                if not st:
+                    off += len(ln)
+                    continue
+                if st.startswith("|"):
+                    tbl_start = off
+                    raw_rows.append(st)
+                    off += len(ln)
+                    continue
+                matched = False
+                break
             if st.startswith("|"):
-                tbl_start = off
                 raw_rows.append(st)
                 off += len(ln)
-                continue
-            return None, [], []
-        if st.startswith("|"):
-            raw_rows.append(st)
-            off += len(ln)
-            tbl_end = off
-        else:
-            break
-    if tbl_start is None or not raw_rows:
-        return None, [], []
-    if tbl_end is None:
-        tbl_end = off
-    hdr: List[str] = []
-    data_rows: List[List[str]] = []
-    for r_i, st in enumerate(raw_rows):
-        cells = [c.strip() for c in st.strip("|").split("|")]
-        if any("-" in c for c in cells) and set("".join(cells)) <= set("-: "):
+                tbl_end = off
+            else:
+                break
+        if not matched or tbl_start is None or not raw_rows:
             continue
-        if r_i == 0 or not hdr:
-            hdr = cells
-        else:
-            data_rows.append(cells)
-    return (m_cap.start(), tbl_end), hdr, data_rows
+        if tbl_end is None:
+            tbl_end = off
+        hdr: List[str] = []
+        data_rows: List[List[str]] = []
+        for r_i, st in enumerate(raw_rows):
+            cells = [c.strip() for c in st.strip("|").split("|")]
+            if any("-" in c for c in cells) and set("".join(cells)) <= set("-: "):
+                continue
+            if r_i == 0 or not hdr:
+                hdr = cells
+            else:
+                data_rows.append(cells)
+        return (m_cap.start(), tbl_end), hdr, data_rows
+    return None, [], []
 
 
 def _norm_key_pair(std_cell: str, clause_cell: str) -> Tuple[str, str]:
@@ -326,18 +348,20 @@ def _sanitize_field_cell(val: str, fallback: str) -> str:
 
 
 def _build_ch9_deterministic_check_table(md_text: str) -> Tuple[str, int, int]:
-    """Deterministically build/sync 8-col `表9.3-2` 1:1 from `表9.2-1` (strictly inside `## 9.2`).
+    """Deterministically normalize `表9.2-1` clause IDs & sync 8-col `表9.3-2` 1:1.
 
-    Uses header-driven column resolution (never hardcodes `cells[1..4]`), anchors `表9.2-2` split
-    to line start, preserves LLM-supplied `执行要素` and `相关资料`, deduplicates `(norm_code, clause_no)`,
-    strips blank rows, and forces `执行情况/检查结论 = 施工过程逐项检查签认`.
+    - Normalizes `第2.3.1条` -> `2.3.1` (and `第3.3.4条第4款` -> `3.3.4` + `（第4款）` note in text)
+      inside BOTH `表9.2-1` and `表9.3-2`, while leaving bundled/vague clause strings untouched.
+    - Uses `_extract_table_by_caption()` (skips prose sentences like `表9.3-2与...`) so duplicate
+      `表9.3-2` tables cannot occur, and harvests LLM `执行要素` / `检查方法` / `相关资料` from
+      either split (`规范名称及编号` + `条文号`) or merged (`条文编号`) headers.
     """
     parts = re.split(r"^##\s+9\.2\b", md_text, maxsplit=1, flags=re.MULTILINE)
     if len(parts) < 2:
         return md_text, 0, 0
     seg92_full = re.split(r"^##\s+9\.3\b", parts[1], maxsplit=1, flags=re.MULTILINE)[0]
     seg92_stat = _CH9_TBL922_SPLIT_RE.split(seg92_full, maxsplit=1)[0]
-    _, h92, r92 = _extract_table_by_caption(seg92_stat, _CH9_TBL921_CAP_RE)
+    t92_span_rel, h92, r92 = _extract_table_by_caption(seg92_stat, _CH9_TBL921_CAP_RE)
     if not h92:
         for _cap, rows in std_verify.parse_markdown_tables_with_caption(seg92_stat):
             hdr_j = "".join(rows[0])
@@ -357,12 +381,18 @@ def _build_ch9_deterministic_check_table(md_text: str) -> Tuple[str, int, int]:
 
     parsed_rows: List[Tuple[str, str, str, str]] = []
     seen_keys: Set[Tuple[str, str]] = set()
+    clause_norm_changed = False
     for cells in r92:
         std_name = cells[i_std].strip() if i_std < len(cells) else ""
         std_code = cells[i_code].strip() if 0 <= i_code < len(cells) else ""
         std = f"{std_name} {std_code}".strip() if std_code and std_code not in std_name else (std_name or std_code)
-        clause = cells[i_cls].strip() if i_cls < len(cells) else ""
+        raw_clause = cells[i_cls].strip() if i_cls < len(cells) else ""
+        clause, sub_item = _normalize_ch9_clause_cell(raw_clause)
+        if clause != raw_clause:
+            clause_norm_changed = True
         content = cells[i_txt].strip() if 0 <= i_txt < len(cells) else ""
+        if sub_item and sub_item not in content:
+            content = f"（{sub_item}）{content}"
         loc = cells[i_loc].strip() if (0 <= i_loc < len(cells) and cells[i_loc].strip()) else "待核"
         if not (std or clause or content):
             continue
@@ -375,23 +405,57 @@ def _build_ch9_deterministic_check_table(md_text: str) -> Tuple[str, int, int]:
     if not parsed_rows:
         return md_text, 0, 0
 
-    existing_span, ex_hdr, ex_rows = _extract_table_by_caption(md_text, _CH9_TBL932_CAP_RE)
+    # Rebuild 表9.2-1 in place if any clause IDs were normalized from 第X.Y.Z条 -> X.Y.Z
+    working_md = md_text
+    if clause_norm_changed and t92_span_rel is not None:
+        m_92 = re.search(r"^##\s+9\.2\b", md_text, re.MULTILINE)
+        if m_92:
+            abs_s = m_92.end() + t92_span_rel[0]
+            abs_e = m_92.end() + t92_span_rel[1]
+            cap_line = md_text[abs_s:abs_e].splitlines()[0].strip()
+            t92_lines = [
+                cap_line,
+                "",
+                "| 序号 | 规范名称及编号 | 条文号 | 强制性条文内容 | 落实章节 |",
+                "|---:|---|---|---|---|",
+            ]
+            for idx, (std, clause, content, loc) in enumerate(parsed_rows, 1):
+                t92_lines.append(f"| {idx} | {std} | {clause} | {content} | {loc} |")
+            working_md = md_text[:abs_s] + "\n".join(t92_lines) + "\n" + md_text[abs_e:]
+
+    existing_span, ex_hdr, ex_rows = _extract_table_by_caption(working_md, _CH9_TBL932_CAP_RE)
     extra_map: Dict[Tuple[str, str], Tuple[str, str]] = {}
     if ex_hdr and ex_rows:
         j_std = next((i for i, h in enumerate(ex_hdr) if "规范" in h or "标准" in h), -1)
         j_code = next((i for i, h in enumerate(ex_hdr) if ("编号" in h or "标准号" in h) and i != j_std), -1)
         j_cls = next((i for i, h in enumerate(ex_hdr) if "条文号" in h), -1)
+        j_merged = next((i for i, h in enumerate(ex_hdr) if "条文编号" in h), -1)
         j_elem = next((i for i, h in enumerate(ex_hdr) if "执行要素" in h or "核查要点" in h), -1)
+        j_meth = next((i for i, h in enumerate(ex_hdr) if "检查方法" in h or "核查方法" in h), -1)
         j_evid = next((i for i, h in enumerate(ex_hdr) if "相关资料" in h or "留痕" in h or "凭证" in h), -1)
-        if j_std >= 0 and j_cls >= 0:
-            for r in ex_rows:
-                if max(j_std, j_cls) >= len(r):
-                    continue
+        j_dept = next((i for i, h in enumerate(ex_hdr) if "签认部门" in h or "责任部门" in h), -1)
+        for r in ex_rows:
+            if j_std >= 0 and j_cls >= 0 and max(j_std, j_cls) < len(r):
                 sc_raw = r[j_std] + (" " + r[j_code] if 0 <= j_code < len(r) else "")
-                k = _norm_key_pair(sc_raw, r[j_cls])
-                elem = _sanitize_field_cell(r[j_elem], _CH9_DEFAULT_ELEMENT) if 0 <= j_elem < len(r) else _CH9_DEFAULT_ELEMENT
-                evid = _sanitize_field_cell(r[j_evid], _CH9_DEFAULT_EVIDENCE) if 0 <= j_evid < len(r) else _CH9_DEFAULT_EVIDENCE
-                extra_map[k] = (elem, evid)
+                c_norm, _ = _normalize_ch9_clause_cell(r[j_cls])
+                k = _norm_key_pair(sc_raw, c_norm)
+            elif j_merged >= 0 and j_merged < len(r):
+                merged = r[j_merged].strip()
+                m_c = re.search(r"(\d+(?:\.\d+){1,4})", re.sub(r"(?:GB|DL|NB|JGJ|CJJ|SL|JTG)(?:/T)?\s*[\d./]+-\d{4}", "", merged))
+                k = _norm_key_pair(merged, m_c.group(1) if m_c else "")
+            else:
+                continue
+            elem = _sanitize_field_cell(r[j_elem], _CH9_DEFAULT_ELEMENT) if 0 <= j_elem < len(r) else _CH9_DEFAULT_ELEMENT
+            if 0 <= j_meth < len(r):
+                meth = _sanitize_field_cell(r[j_meth], "")
+                if meth and meth not in elem and elem != _CH9_DEFAULT_ELEMENT:
+                    elem = f"{elem}（{meth}）"
+            evid = _sanitize_field_cell(r[j_evid], _CH9_DEFAULT_EVIDENCE) if 0 <= j_evid < len(r) else _CH9_DEFAULT_EVIDENCE
+            if 0 <= j_dept < len(r):
+                dept = _sanitize_field_cell(r[j_dept], "")
+                if dept and dept not in evid and evid != _CH9_DEFAULT_EVIDENCE:
+                    evid = f"{evid}（{dept}）"
+            extra_map[k] = (elem, evid)
 
     new_tbl_lines = [
         "**表9.3-2 强制性条文执行检查表**",
@@ -409,20 +473,20 @@ def _build_ch9_deterministic_check_table(md_text: str) -> Tuple[str, int, int]:
 
     if existing_span is not None:
         s_idx, e_idx = existing_span
-        updated = md_text[:s_idx] + new_tbl_block + "\n" + md_text[e_idx:].lstrip("\n")
+        updated = working_md[:s_idx] + new_tbl_block + "\n" + working_md[e_idx:].lstrip("\n")
         return updated, len(parsed_rows), len(parsed_rows)
     pat = re.compile(
         r"(?:\*\*表\s*9\.3-2[^*\n]*\*\*[^\n]*\n+)?\|[^\n]*强制性条文[^\n]*(?:执行|检查结论)[^\n]*\|\s*\n(?:\|[^\n]*\|\s*\n?)+",
         re.MULTILINE,
     )
-    if pat.search(md_text):
-        updated = pat.sub(new_tbl_block + "\n", md_text, count=1)
+    if pat.search(working_md):
+        updated = pat.sub(new_tbl_block + "\n", working_md, count=1)
         return updated, len(parsed_rows), len(parsed_rows)
-    m_932 = re.search(r"^###\s+9\.3\.2\b", md_text, re.MULTILINE)
+    m_932 = re.search(r"^###\s+9\.3\.2\b", working_md, re.MULTILINE)
     if m_932:
-        updated = md_text[: m_932.start()].rstrip() + "\n\n" + new_tbl_block + "\n" + md_text[m_932.start() :]
+        updated = working_md[: m_932.start()].rstrip() + "\n\n" + new_tbl_block + "\n" + working_md[m_932.start() :]
     else:
-        updated = md_text.rstrip() + "\n\n" + new_tbl_block
+        updated = working_md.rstrip() + "\n\n" + new_tbl_block
     return updated, len(parsed_rows), len(parsed_rows)
 
 
@@ -747,7 +811,12 @@ def _fetch_mandatory_rag_clauses(
                 },
             )
             bucket = mand_by_std.setdefault(nc, [])
-            if len(bucket) >= 4:
+            is_core_active = (
+                bforce == "mandatory_full"
+                or str(m.get("authority_tier") or "").strip().upper() == "L0_REDLINE"
+                or nc in cited_in_core
+            )
+            if len(bucket) >= (6 if is_core_active else 4):
                 return
             if r_set and not warn_pfx:
                 warn_pfx = " [注：本标部分原强条已废止，须确认选用条文仍属现行强条或改选上位GB 55xxx]"
@@ -788,13 +857,19 @@ def _fetch_mandatory_rag_clauses(
     for nc in ranked_ncs[:24]:
         st_m = mandatory_stds[nc]
         tier = _std_priority_tier(nc, st_m, cited_in_core, partially_repealed_ncs, industry)[0]
-        if len(mand_by_std.get(nc) or []) >= 3:
+        target_min = 5 if tier <= 1 else 3
+        if len(mand_by_std.get(nc) or []) >= target_min:
             continue
         code = st_m["code"]
         if st_m.get("binding_force") == "mandatory_full":
             phase2_tasks.append((nc, f"{code} 严禁 必须 不得 应"))
             phase2_tasks.append((nc, f"{code} 施工 验收 防护 监测 承载力"))
-        elif tier <= 2:
+            if prof.get("needs_scaffolding"):
+                phase2_tasks.append((nc, f"{code} 搭设 拆除 地基 荷载 护栏"))
+        elif tier == 1:
+            phase2_tasks.append((nc, f"{code} 严禁 必须 不得"))
+            phase2_tasks.append((nc, f"{code} 保护导体 照明 潮湿 防护 检修"))
+        elif tier == 2:
             phase2_tasks.append((nc, f"{code} 严禁 必须 不得"))
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
@@ -823,13 +898,13 @@ def _fetch_mandatory_rag_clauses(
     )
     packed_by_std: Dict[str, List[str]] = {}
     used = 0
-    budget = 24000
+    budget = 34000
     for nc in ranked_with_hits:
         st = mandatory_stds.get(nc) or {}
         tier = _std_priority_tier(nc, st, cited_in_core, partially_repealed_ncs, industry)[0]
         if tier >= 3 and len(packed_by_std) >= 12:
             continue
-        quota = 2 if tier <= 1 else 1
+        quota = 3 if tier <= 1 else 1
         pick = mand_by_std[nc][:quota]
         hdr_len = len(f"### {st.get('code', nc)}（{st.get('binding_force', 'mandatory')}）\n")
         add_len = hdr_len + sum(len(x) + 1 for x in pick)
@@ -1143,7 +1218,7 @@ def run_chapters_5_to_10(
         f"### 强条原文中若出现下列旧标准内引，必须保留原文逐字内容，并在同一单元格句末加正式括号注记 `（注：条内引用的原 XXX 已被现行 YYY 替代，现场按 YYY 执行）`（禁止只写气泡批注！）\n{mand_pkt['abolished_subrefs']}\n\n"
         "### 第 4～8 章真实小节号清单（表9.2-1 落实章节必须从此选取，严禁编造节号或只写“第四章”）\n"
         + "\n".join(f"- {h}" for h in real_secs_list[:80])
-        + f"\n\n### 实时 rag-go 核验法定强制性条文正文（已过滤条文说明/目次/公告/废止清单页；严禁编造条号、改写含义或收入推荐性/废止条文）\n{mand_pkt['mandatory_packet'][:24000]}"
+        + f"\n\n### 实时 rag-go 核验法定强制性条文正文（已过滤条文说明/目次/公告/废止清单页；严禁编造条号、改写含义或收入推荐性/废止条文）\n{mand_pkt['mandatory_packet'][:34000]}"
         + ind_ctrl_note
     )
     ch9_bp = [
@@ -1201,7 +1276,7 @@ def run_chapters_5_to_10(
                 (f"### 表9.1-1 已确立职能部门名称（表9.3-1 部门列须保持一致，勿填个人岗位名）\n{duties_dept_hint}\n\n" if duties_dept_hint else "")
                 + ch9_ctx
             )
-            sec_budget = 34000
+            sec_budget = 44000
         try:
             res9 = run_dual_section_fn(
                 sec, "第九章 强制性条文识别及执行", title, as_of_date,
