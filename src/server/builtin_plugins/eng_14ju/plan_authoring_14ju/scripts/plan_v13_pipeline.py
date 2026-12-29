@@ -1075,6 +1075,8 @@ def main() -> int:
             sys.executable, str(SCRIPT_DIR / "run_redline_audit.py"),
             "--chapters-dir", str(ch_dir),
             "--out", str(rl_out),
+            "--rag-url", args.rag_url,
+            "--as-of-date", args.as_of_date,
             "--strict",
         ]
         rl_res = subprocess.run(rl_cmd, capture_output=True, text=True, check=False)

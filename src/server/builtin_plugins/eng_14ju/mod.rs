@@ -3560,7 +3560,15 @@ for line in sys.stdin:
         resp = {"jsonrpc": "2.0", "id": req["id"], "result": {"protocolVersion": "2025-03-26", "capabilities": {"tools": {}}, "serverInfo": {"name": "mock-maiyulao", "version": "9.0.0"}}}
         print(json.dumps(resp), flush=True)
     elif m == "tools/call":
-        f = Path(req["params"]["arguments"]["file"])
+        args = req["params"]["arguments"]
+        if "file" in args:
+            f = Path(args["file"])
+        else:
+            import re
+            assert req["params"]["name"] == "cad_eval", f"unexpected tool: {req['params']['name']}"
+            m_open = re.search(r'cad\.open\(("(?:[^"\\]|\\.)*")\)', args["code"])
+            assert m_open, f"missing cad.open(...) in code: {args['code']}"
+            f = Path(json.loads(m_open.group(1)))
         payload = {
             "ok": True,
             "active_layout": "Model",
