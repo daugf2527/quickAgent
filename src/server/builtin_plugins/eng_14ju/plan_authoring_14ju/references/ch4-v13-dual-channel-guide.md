@@ -20,14 +20,21 @@
 6. **单句手术拆改 + 数字/标准号守恒**
    - 仅把 `G10` 命中的长句逐句拆短（压平意外换行），并执行 `check_numeric_conservation(before, after)`；任何数字、小数点或标准号变化立即回退原句。
 
-## 2. 常用命令（线上资源目录）
-- `python3 scripts/render_source_tables.py --help`
-- `python3 scripts/extract_style_exemplar.py --help`
-- `python3 scripts/ch4_assemble_and_gate.py --help`
-- `python3 scripts/prose_lint.py --input <formal.md> --max-len 75`
-- `python3 scripts/run_ch4_v13_proto.py --spec <task_spec.json> --concurrency 3`
-- `python3 scripts/run_ch4_v11_ab.py --spec <task_spec.json> --gate-script scripts/ch4_assemble_and_gate.py --concurrency 4 --resume`
+## 2. 全自动编排命令（线上资源目录，已接入 `plan_authoring_team` Wave 1 主开关）
+- 自动生成 `spec.json` 并切块 Excel 源表：
+  `python3 scripts/build_ch4_spec.py --title "<方案正式全称>" --as-of-date "<YYYY-MM-DD>" --ingest-dir "<RUN_DIR>/ingest" --materials-dir "<MATERIALS_DIR>" --run-dir "<RUN_DIR>/ch4_v13"`
+- 并发双通道生成 + `G1～G10` 门禁 + 单句数字守恒拆改 + 双版 Word 导出：
+  `python3 scripts/run_ch4_v13_proto.py --spec "<RUN_DIR>/ch4_v13/ch4_v13_spec.json" --concurrency 3 --assemble --export-docx --title "<方案正式全称>"`
+  *(说明：外层使用含 `pyyaml` 的系统 `python3`；脚本内部自动选取含 `openpyxl`/`python-docx` 的 `.venv-ooxml/bin/python` 调用 `render_source_tables.py` 与 `export_annotated_docx.py`。)*
+- **第 1～4 章全自动双通道编排（`4 → 3 → 1 → 2` 总工因果序，含 `1.8` LEC 算术校核与 `2.2.2` 标准零孤儿闭合）**：
+  `python3 scripts/plan_v13_pipeline.py --title "<方案正式全称>" --as-of-date "<YYYY-MM-DD>" --ingest-dir "<RUN_DIR>/ingest" --materials-dir "<MATERIALS_DIR>" --run-dir "<RUN_DIR>/v13_ch1_4" --concurrency 4 --export-docx`
+- 单项工具命令：
+  - `python3 scripts/render_source_tables.py --help`
+  - `python3 scripts/extract_style_exemplar.py --help`
+  - `python3 scripts/ch4_assemble_and_gate.py --help`
+  - `python3 scripts/prose_lint.py --input <formal.md> --max-len 75`
 
 ## 3. 边界说明
-- `agent_teams.json` / `agent_roles.json` 由 `codex-workspace-mcp` 编译期 `include_str!` 嵌入；本次同步更新的是运行时从磁盘直读的 `plan_authoring_14ju/{scripts,references}/`。
+- `agent_teams.json` / `agent_roles.json` / `multi-agent-authoring/SKILL.md` / `construction-plan-review/SKILL.md` 由 `codex-workspace-mcp` 编译期 `include_str!` 嵌入；改完须重编发布二进制上线。
+- 第 1～3、5～10 章暂保持原有 Wave 2/3 流程，待第四章 V13 全自动在真实项目验证通过后再推广至全书十章。
 - 项目专用测试 spec（`s1_*.json`、`s4_*.json`、`v13_proto_spec.json`）不进入生产资源目录。

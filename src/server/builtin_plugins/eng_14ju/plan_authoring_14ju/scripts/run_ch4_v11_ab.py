@@ -57,8 +57,9 @@ def call_llm(
     max_tokens: int = 16384,
     temperature: float = 0.2,
     timeout: int = 240,
+    json_mode: bool = False,
 ) -> Tuple[str, Dict[str, Any]]:
-    payload = {
+    payload: Dict[str, Any] = {
         "model": model,
         "messages": [
             {"role": "system", "content": system_prompt},
@@ -67,6 +68,8 @@ def call_llm(
         "temperature": temperature,
         "max_tokens": max_tokens,
     }
+    if json_mode:
+        payload["response_format"] = {"type": "json_object"}
     req = urllib.request.Request(
         f"{base_url}/chat/completions",
         data=json.dumps(payload).encode("utf-8"),

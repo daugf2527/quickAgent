@@ -482,7 +482,6 @@ def _resolve_glm_ocr_endpoint() -> tuple[str, str, str]:
     base = (
         os.environ.get('GLM_OCR_BASE_URL')
         or os.environ.get('ANYDOC_GLM_BASE_URL')
-        or os.environ.get('OCR_API_URL')
         or DEFAULT_GLM_OCR_BASE_URL
     ).strip().rstrip('/')
     endpoint = base if base.endswith('/chat/completions') else f'{base}/chat/completions'
@@ -583,7 +582,7 @@ def _ocr_image_bytes_with_fallback(
                 img_bytes,
                 mime,
                 b_ep,
-                'qwen3.6-flash',
+                (os.environ.get('STAGE0_VLM_FALLBACK_MODEL') or 'qwen3.6-flash').strip(),
                 '请逐字精确识别并输出图片中全部可见文字、表格和编号，保持原始结构，严禁臆造。',
                 api_key=b_key,
                 max_tokens=4096,
@@ -3011,6 +3010,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description='Stage 0 全页无损资料建档与 PageIndex 两级目录树导航引擎（网页版自适应）')
     ap.add_argument('--source', required=True, help='上游资料根目录（支持直接传网页会话 uploads/ 目录）')
     ap.add_argument('--out', required=True, help='输出索引与提取文本目录')
+    ap.add_argument('--title', default='', help='可选：方案正式全称（用于自动匹配 schedule_nodes.json 进度节点）')
     ap.add_argument('--auto-ocr', action='store_true', default=True, help='开启无配对/残缺CAD扫描PDF、独立图片与图像密集型Word全页自动OCR（默认开启）')
     ap.add_argument('--no-auto-ocr', dest='auto_ocr', action='store_false', help='关闭自动OCR')
     ap.add_argument('--ocr-backend', choices=['auto', 'vlm', 'ocr'], default='auto', help='大幅面工程蓝图识读后端（默认 auto：百炼 VLM 优先，自动回退内网 GLM-OCR）')
@@ -3277,10 +3277,27 @@ def main() -> None:
     }, ensure_ascii=False, indent=2), encoding='utf-8')
 
     cat_path, nav_path, mc_path, fig_path = build_navigation_artifacts(out, src, records, cad_drawings, unpacked_archives, rag_url)
+    # Generic schedule ingestion (Primavera P6 .xer / Gantt PDF / schedule .xlsx — zero project hardcoding)
+    sched_info = ''
+    try:
+        sp_script = pathlib.Path(__file__).resolve().parent / 'schedule_parser.py'
+        if sp_script.is_file():
+            sched_out = out / 'schedule_nodes.json'
+            cmd_sp = [sys.executable, str(sp_script), '--source', str(src), '--out', str(sched_out)]
+            if args.title:
+                cmd_sp += ['--title', args.title]
+            if unpack_root.is_dir():
+                cmd_sp += ['--source', str(unpack_root)]
+            r_sp = subprocess.run(cmd_sp, capture_output=True, text=True, timeout=120, check=False)
+            if r_sp.returncode == 0 and sched_out.is_file():
+                sched_obj = json.loads(sched_out.read_text(encoding='utf-8'))
+                sched_info = f", schedule_sources={sched_obj.get('sources_count', 0)}, schedule_matched={sched_obj.get('matched_count', 0)}"
+    except Exception as exc:
+        sched_info = f', schedule_err={str(exc)[:60]}'
     print(
         f'INGEST DONE: processed={len(records)}, extracted_or_paired={extracted_ok_cnt}/{len(records)}, '
         f'cad_drawings={len(cad_drawings)}, archives={len(unpacked_archives)}, images={standalone_images_count}, '
-        f'pending_vlm={len(vlm_fallback_files)}, isolated_skipped={len(skipped)}, '
+        f'pending_vlm={len(vlm_fallback_files)}, isolated_skipped={len(skipped)}{sched_info}, '
         f'nav={nav_path} ({nav_path.stat().st_size}B), catalog={cat_path}, figures={fig_path}, checklist={mc_path}, manifest={manifest_path}'
     )
 

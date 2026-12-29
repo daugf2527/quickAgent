@@ -1,0 +1,286 @@
+{
+  "schema_version": 1,
+  "description": "中国水电十四局专项施工方案十章制单一真源契约表（SSOT）。仅定义抽象领域职责、客观工程特征开关、跨章边界与工序生命周期阶段，不含任何具体项目名称、具体专业设备词或写死标准号。",
+  "project_features": {
+    "is_underground": "方案本体是否处于地下洞室、隧洞、竖井或地下厂房内（注：建在洞口地面、仅服务地下排水的地面构筑物为 false）",
+    "has_excavation": "方案本体是否包含土石方开挖工序（含明挖、基坑开挖、洞挖或边坡开挖）",
+    "has_blasting": "方案本体是否包含钻孔爆破开挖工序",
+    "needs_geo_hydro_meteo": "方案本体是否以工程地质、断层、高水压或气象条件为核心控制因素（如地下洞室/竖井/地下结构/独立大型高边坡开挖支护）；常规地面构筑物浅基坑、场地平整或附带局部洞口修坡为 false",
+    "needs_air_supply": "方案本体是否需要风动凿岩、喷混或清基用压缩空气供风系统",
+    "needs_ventilation": "方案本体是否处于封闭地下作业空间并需专项机械施工通风",
+    "needs_safety_monitoring": "方案本体是否涉及基坑、边坡、洞室、高大支模、重型吊装或构筑物沉降变形等安全监测",
+    "needs_scaffolding": "方案本体是否需要搭设承重支撑架、满堂脚手架、排架或高处作业平台",
+    "needs_equipment_install": "方案本体是否包含成套工艺设备、机电设备、泵阀管道或钢结构主体的安装作业",
+    "needs_lifting": "方案本体是否包含使用起重机械（塔吊、汽车吊、履带吊、桥机等）实施关键吊装",
+    "needs_dismantling": "方案本体是否为临建系统并包含期满逆向拆除与迹地恢复",
+    "has_grounding": "本方案设计图纸或技术要求是否包含施工/永久防雷接地工程"
+  },
+  "domains": {
+    "project_overview": "工程总体与本方案对象概况、核心技术参数/主要设备与工程量",
+    "natural_conditions": "工程地质、水文与气象条件",
+    "parties": "参建各方责任主体",
+    "surrounding_env": "周边环境与相邻同期施工交叉防护",
+    "site_layout": "施工总平面布置及临建设施（便道、供水、供电、渣场、供风、通风等）",
+    "site_layout_utility_systems": "施工供风/供水/供电/通风/排水等临时公用系统能力计算与总平面布置",
+    "requirements_and_goals": "质量、安全、工期目标及纯技术保证条件",
+    "key_difficulties": "施工重难点与针对性技术对策",
+    "risk_register": "危险源辨识、LEC风险评价与分级管控",
+    "standards_basis": "编制说明、法律法规、现行标准规范、合同批复与设计依据清单",
+    "schedule_and_resources": "施工进度计划、机械设备、材料与人员配置计划",
+    "execution_program": "总体施工程序、施工流向、流水段划分与总体方案",
+    "execution_method": "主体分部分项施工工艺与操作方法",
+    "equipment_install": "成套工艺/机电设备安装、接驳与联动调试",
+    "lifting_ops": "关键起重吊装方案、试吊与动态监测",
+    "dismantling_restore": "临建设施逆向拆除与迹地恢复",
+    "safety_monitoring": "施工期临时及永久安全监测（测点、频率、报警阈值、巡视与反馈）",
+    "grounding": "防雷接地施工",
+    "scaffolding": "脚手架/承重支撑架搭设、验收与拆除",
+    "safety_guarantee": "安全生产管理机构、责任制、制度与现场通用/专项安全保障措施",
+    "schedule_guarantee": "工期保证措施",
+    "civilized_site": "文明施工保证措施",
+    "quality_guarantee": "质量保证体系与控制措施",
+    "env_water_conservation": "环境保护与水土保持控制措施",
+    "seasonal_measures": "季节性施工措施",
+    "staffing_and_certs": "施工管理人员、作业人员与特种作业持证配置及职责",
+    "acceptance_unit_division": "验收标准、检验频次、单元划分与联合验收程序",
+    "emergency_response": "应急救援组织、处置流程、联络医院与应急物资",
+    "mandatory_clauses": "现行国家强制性条文识别、执行检查与闭环处置",
+    "calcs_and_drawings": "计算书（风水电及临时结构受力/吊装）与施工附图附件清单"
+  },
+  "lifecycle_stages": [
+    "program",
+    "prep_and_layout",
+    "foundation_or_excavation",
+    "temporary_support_or_scaffold",
+    "primary_structure",
+    "structural_test_or_cure",
+    "backfill_structure",
+    "secondary_or_equipment",
+    "commissioning_or_dismantle",
+    "site_restore",
+    "monitoring"
+  ],
+  "chapters": {
+    "1": {
+      "file": "01-overview.md",
+      "h1": "# 第一章 工程概况",
+      "owns_domains": [
+        "project_overview",
+        "natural_conditions",
+        "parties",
+        "surrounding_env",
+        "site_layout",
+        "site_layout_utility_systems",
+        "requirements_and_goals",
+        "key_difficulties",
+        "risk_register"
+      ],
+      "forbids_domains": [
+        "execution_method",
+        "standards_basis",
+        "env_water_conservation",
+        "acceptance_unit_division",
+        "emergency_response"
+      ],
+      "sections": [
+        {
+          "slot": "overview",
+          "domain": "project_overview",
+          "title": "概况",
+          "required": true,
+          "instruction": "包含 `总体工程概况`（严格按 7 个固定槽位生成 2 段简洁总述：地点、工程等级、装机规模、机组型式、枢纽总体组成、主要挡水建筑物坝型/最大坝高/总库容、控制性主体建筑物尺寸；**严禁塞入未在槽位内的调节库容、距高比或次要支洞细碎数字**）与 `<本方案对象>概况`（1段直白总述：属性位置、规模与服务对象、核心工艺/结构与边界分工，业主与本标范围拆清且不与正文表格重复）。下方配 2 张核心表：首表按本项目核心输入属性择一（含成套工艺/机电设备时用《主要设备配置表》保留转速/功率/流量/扬程等关键参数；否则用《主要设计及结构/支护参数表》），次表为《主要工程量表》（原件缺数填“待核”）。"
+        },
+        {
+          "slot": "natural_conditions",
+          "domain": "natural_conditions",
+          "title": "水文、气象、地质条件",
+          "required": false,
+          "requires_features": ["needs_geo_hydro_meteo"],
+          "instruction": "按 `工程地质条件` → `工程水文条件` → `工程气象条件` 顺序撰写；配《气象要素统计表》且全年值与正文一致。"
+        },
+        {
+          "slot": "parties",
+          "domain": "parties",
+          "title": "参建单位",
+          "required": true,
+          "instruction": "用纯行分条列出建设、设计、监理、总承包、施工单位；不画表格、不把劳务分包混作参建主体，未知写待核。"
+        },
+        {
+          "slot": "surrounding_env",
+          "domain": "surrounding_env",
+          "title": "周边环境",
+          "required": true,
+          "instruction": "交代空间位置、敏感目标及相邻同期施工交叉干扰，配相邻部位空间关系及交叉防护表。"
+        },
+        {
+          "slot": "site_layout",
+          "domain": "site_layout",
+          "title": "施工总布置",
+          "required": true,
+          "instruction": "简洁概述临建分期布置，仅按当前工程客观特征表挂载真实需要的临建子项；设备数量与第三章一致。",
+          "subsection_rules": [
+            {"title": "弃渣场布置", "requires_features": ["has_excavation"]},
+            {"title": "施工便道", "required": true},
+            {"title": "施工供风", "requires_features": ["needs_air_supply"]},
+            {"title": "施工供水", "required": true},
+            {"title": "施工供电", "required": true, "note": "区分照明安全电压≤36V/24V与动力380V/220V TN-S"},
+            {"title": "施工通风", "requires_features": ["needs_ventilation"]},
+            {"title": "施工排水", "required": true},
+            {"title": "炸药库", "requires_features": ["has_blasting"]},
+            {"title": "洞内三管两线布置", "requires_features": ["is_underground"]},
+            {"title": "应急逃生", "requires_features": ["is_underground"]}
+          ]
+        },
+        {
+          "slot": "requirements_and_goals",
+          "domain": "requirements_and_goals",
+          "title": "施工要求及技术保证条件",
+          "required": true,
+          "instruction": "固定含 `质量目标要求`、`安全目标要求`、`技术保证条件`、`整体工期要求`（起止日期与总日历天数必须与第三章进度表完全一致）。"
+        },
+        {
+          "slot": "key_difficulties",
+          "domain": "key_difficulties",
+          "title": "施工重难点分析",
+          "required": true,
+          "instruction": "提炼 3～5 条编号：带实数的客观痛点事实 + 针对性关键技术应对措施。"
+        },
+        {
+          "slot": "risk_register",
+          "domain": "risk_register",
+          "title": "风险辨识与分级",
+          "required": true,
+          "instruction": "简述 LEC 评价法 D=L×E×C 及风险分级区间（显著/明显危险 70≤D<160，一般/需要注意 20≤D<70，稍有危险 D<20），配《施工危险源辨识、LEC风险评价及分级管控表》（按措施后剩余风险取值，保证 L×E×C=D 精确闭合、每行 D<160、等级与区间严格对应）。"
+        }
+      ]
+    },
+    "2": {
+      "file": "02-basis.md",
+      "h1": "# 第二章 编制依据及原则",
+      "owns_domains": ["standards_basis"],
+      "forbids_domains": ["execution_method", "site_layout", "risk_register", "acceptance_unit_division"],
+      "sections": [
+        {"slot": "basis_intro", "domain": "standards_basis", "title": "编制说明", "required": true},
+        {"slot": "basis_list", "domain": "standards_basis", "title": "编制依据", "required": true},
+        {"slot": "basis_principles", "domain": "standards_basis", "title": "编制原则", "required": true},
+        {"slot": "basis_scope", "domain": "standards_basis", "title": "编制范围", "required": true}
+      ]
+    },
+    "3": {
+      "file": "03-construction-plan.md",
+      "h1": "# 第三章 施工进度计划及主要资源配置计划",
+      "owns_domains": ["schedule_and_resources"],
+      "forbids_domains": ["execution_method", "standards_basis", "env_water_conservation", "risk_register"],
+      "sections": [
+        {
+          "slot": "schedule",
+          "domain": "schedule_and_resources",
+          "title": "施工进度计划",
+          "required": true,
+          "instruction": "依据第四章工序顺序及锁定进度真源（schedule_nodes.json）编写：**严禁无依据编造具体起止日期、流水段间隔天数、模板周转节拍或关键线路控制节点！**若真源仅给出总控节点（如 A7455 2026-10-01～2026-11-30，61d），《表3.1-1 施工进度计划表》必须锚定该真实节点与工期，细部子工序起止日若原件未拆细则诚实填写“待总进度分解确认”（严禁编造假甘特图日期）；若真源完全缺失则整表标“待总进度确认”。禁止在进度综述段重复测量规范引用或自相矛盾写“开工前放样”又列为第1道工序；涉及满水试验与防水防腐顺序须与第四章完全一致；若无实据不得把次要构筑物写成卡死全部设备安装的关键线路。"
+        },
+        {
+          "slot": "equipment",
+          "domain": "schedule_and_resources",
+          "title": "施工机械设备配置计划",
+          "required": true,
+          "instruction": "1句导语 + 《表3.2-1 施工机械设备配置表》（序号|设备名称|规格型号|单位|数量|主要用途|备注）。**仅列施工机械与工装机具，严禁把待安装的永久工艺/机电设备或周转脚手架混入本表（永久设备统一归入表1.1-1/表3.3-1）**；设备选型与吨位须与第四章最重吊装件及实际工序 1:1 对应，无原件型号依据时标注“待核”，严禁自行压低起重机吨位或挂无关大型专用机械。"
+        },
+        {
+          "slot": "materials",
+          "domain": "schedule_and_resources",
+          "title": "施工材料计划",
+          "required": true,
+          "instruction": "1句导语 + 《表3.3-1 施工材料计划表》（序号|材料名称|规格型号|单位|数量|备注），表下注明按图纸及设计文件统计、以实际台账签证为准。**严禁把永久设备/成品件（如预埋套管、预埋钢板、填料、排泥装置等）或土石方开挖量混入本表**；数量原件未提供时填“待设计工程量表确认”，不得编造。"
+        },
+        {
+          "slot": "personnel",
+          "domain": "schedule_and_resources",
+          "title": "人员配置计划",
+          "required": true,
+          "flat_no_subheadings": true,
+          "instruction": "直接写精炼段落 + 1 张主要施工班组人数配置表（不拆碎三级节），交代入场安全教育、三级交底、体检与特种持证备案要求，并指向第六章详表。仅当 is_underground=true 时写明地下单作业面人员限额管控；地面工程严禁套用地下作业面限员规则。"
+        }
+      ]
+    },
+    "4": {
+      "file": "04-process.md",
+      "h1": "# 第四章 施工工艺方法",
+      "owns_domains": [
+        "execution_program",
+        "execution_method",
+        "equipment_install",
+        "lifting_ops",
+        "dismantling_restore",
+        "safety_monitoring",
+        "grounding",
+        "scaffolding"
+      ],
+      "forbids_domains": [
+        "site_layout",
+        "site_layout_utility_systems",
+        "natural_conditions",
+        "standards_basis",
+        "risk_register",
+        "schedule_and_resources",
+        "env_water_conservation",
+        "safety_guarantee",
+        "quality_guarantee",
+        "acceptance_unit_division",
+        "emergency_response",
+        "mandatory_clauses"
+      ],
+      "required_domain_when_feature": [
+        {"feature": "needs_safety_monitoring", "domain": "safety_monitoring"},
+        {"feature": "needs_equipment_install", "domain": "equipment_install"},
+        {"feature": "needs_lifting", "domain": "lifting_ops"},
+        {"feature": "needs_dismantling", "domain": "dismantling_restore"},
+        {"feature": "has_grounding", "domain": "grounding"}
+      ],
+      "max_h2_soft": 8
+    },
+    "5": {
+      "file": "05-guarantee.md",
+      "h1": "# 第五章 施工安全保证措施",
+      "owns_domains": [
+        "safety_guarantee",
+        "schedule_guarantee",
+        "civilized_site",
+        "quality_guarantee",
+        "env_water_conservation",
+        "seasonal_measures"
+      ],
+      "forbids_domains": ["execution_method", "acceptance_unit_division", "emergency_response"]
+    },
+    "6": {
+      "file": "06-management.md",
+      "h1": "# 第六章 施工管理及作业人员配备和分工",
+      "owns_domains": ["staffing_and_certs"],
+      "forbids_domains": ["execution_method", "standards_basis"]
+    },
+    "7": {
+      "file": "07-acceptance.md",
+      "h1": "# 第七章 验收要求",
+      "owns_domains": ["acceptance_unit_division"],
+      "forbids_domains": ["execution_method", "env_water_conservation"]
+    },
+    "8": {
+      "file": "08-emergency.md",
+      "h1": "# 第八章 应急处置措施",
+      "owns_domains": ["emergency_response"],
+      "forbids_domains": ["execution_method", "standards_basis"]
+    },
+    "9": {
+      "file": "09-mandatory.md",
+      "h1": "# 第九章 强制性条文识别及执行",
+      "owns_domains": ["mandatory_clauses"],
+      "forbids_domains": ["execution_method", "calcs_and_drawings"]
+    },
+    "10": {
+      "file": "10-drawings-calcs.md",
+      "h1": "# 第十章 计算书及相关施工图纸",
+      "owns_domains": ["calcs_and_drawings"],
+      "forbids_domains": ["execution_method", "mandatory_clauses"]
+    }
+  }
+}

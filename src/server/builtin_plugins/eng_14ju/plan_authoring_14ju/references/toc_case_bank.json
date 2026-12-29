@@ -1,0 +1,373 @@
+{
+  "schema_version": 1,
+  "description": "真实已批复施工方案结构目录参照库（纯数据 JSON，脱敏去项目专名）。编排器按客观工程特征相似度与题名二元词相似度检索 top-k 最接近的真实案例作为结构参考；新增专业只需向 cases 数组追加记录，无需修改任何 Python 代码。",
+  "cases": [
+    {
+      "id": "case_underground_cavern_01",
+      "source_doc": "尾闸洞开挖支护专项施工方案（已批复真稿）",
+      "discipline_label": "地下洞室开挖支护",
+      "features": {
+        "is_underground": true,
+        "has_excavation": true,
+        "has_blasting": true,
+        "needs_geo_hydro_meteo": true,
+        "needs_air_supply": true,
+        "needs_ventilation": true,
+        "needs_safety_monitoring": true,
+        "needs_scaffolding": true,
+        "needs_equipment_install": false,
+        "needs_lifting": false,
+        "needs_dismantling": false,
+        "has_grounding": true
+      },
+      "ch1_sections": ["概况", "水文、气象、地质条件", "参建单位", "周边环境", "施工总布置", "施工要求及技术保证条件", "施工重难点分析", "风险辨识与分级"],
+      "ch4_tree": [
+        {"h2": "总体施工程序", "domain": "execution_program", "stage": "program", "h3": []},
+        {"h2": "总体施工方案", "domain": "execution_program", "stage": "program", "h3": []},
+        {"h2": "开挖施工工艺及方法", "domain": "execution_method", "stage": "foundation_or_excavation", "h3": ["开挖工艺流程", "开挖施工方法", "关键及特殊部位开挖", "不良地质洞段开挖", "塌方处理措施", "地下水防治及排水孔施工措施", "顶拱掉块处理措施", "相邻既有结构安全保护措施"]},
+        {"h2": "钻爆设计", "domain": "execution_method", "stage": "foundation_or_excavation", "h3": ["钻爆设计原则", "爆破参数选择", "爆破器材选用"]},
+        {"h2": "洞室支护", "domain": "execution_method", "stage": "primary_structure", "h3": ["支护参数", "支护程序", "支护方法"]},
+        {"h2": "安全监测", "domain": "safety_monitoring", "stage": "monitoring", "h3": ["施工期临时监测", "永久监测"]},
+        {"h2": "防雷接地施工", "domain": "grounding", "stage": "secondary_or_equipment", "h3": []},
+        {"h2": "脚手架安装、拆除", "domain": "scaffolding", "stage": "temporary_support_or_scaffold", "h3": ["脚手架安装施工", "脚手架拆除施工", "注意事项", "脚手架验收"]}
+      ]
+    },
+    {
+      "id": "case_diversion_tunnel_02",
+      "source_doc": "导流洞洞身开挖支护专项施工方案（已批复真稿）",
+      "discipline_label": "水工隧洞开挖支护",
+      "features": {
+        "is_underground": true,
+        "has_excavation": true,
+        "has_blasting": true,
+        "needs_geo_hydro_meteo": true,
+        "needs_air_supply": true,
+        "needs_ventilation": true,
+        "needs_safety_monitoring": true,
+        "needs_scaffolding": false,
+        "needs_equipment_install": false,
+        "needs_lifting": false,
+        "needs_dismantling": false,
+        "has_grounding": false
+      },
+      "ch1_sections": ["概况", "水文、气象、地质条件", "参建单位", "周边环境", "施工总布置", "施工要求及技术保证条件", "施工重难点分析", "风险辨识与分级"],
+      "ch4_tree": [
+        {"h2": "主体隧洞总体开挖支护程序和方法", "domain": "execution_program", "stage": "program", "h3": ["开挖总体程序", "开挖分层、分区", "主要施工方法及措施"]},
+        {"h2": "洞身开挖工艺及措施", "domain": "execution_method", "stage": "foundation_or_excavation", "h3": []},
+        {"h2": "洞身支护工艺及措施", "domain": "execution_method", "stage": "primary_structure", "h3": ["超前小导管施工工艺", "超前大管棚施工工艺", "挂钢筋网施工工艺", "喷混凝土施工工艺", "钢支撑施工工艺"]},
+        {"h2": "洞身爆破设计", "domain": "execution_method", "stage": "foundation_or_excavation", "h3": []}
+      ]
+    },
+    {
+      "id": "case_vent_shaft_03",
+      "source_doc": "厂房通风竖井专项施工方案（已批复参考稿）",
+      "discipline_label": "地下竖井开挖支护",
+      "features": {
+        "is_underground": true,
+        "has_excavation": true,
+        "has_blasting": true,
+        "needs_geo_hydro_meteo": true,
+        "needs_air_supply": true,
+        "needs_ventilation": true,
+        "needs_safety_monitoring": true,
+        "needs_scaffolding": true,
+        "needs_equipment_install": false,
+        "needs_lifting": true,
+        "needs_dismantling": false,
+        "has_grounding": false
+      },
+      "ch1_sections": ["工程概况和特点", "周边环境条件", "施工平面布置", "施工要求", "技术保证条件", "风险辨识与分级", "参建各方责任主体单位"],
+      "ch4_tree": [
+        {"h2": "技术参数", "domain": "execution_program", "stage": "program", "h3": []},
+        {"h2": "工艺流程", "domain": "execution_program", "stage": "program", "h3": []},
+        {"h2": "施工方法及操作要求", "domain": "execution_method", "stage": "foundation_or_excavation", "h3": ["施工准备", "超前地质预报", "超前支护施工", "钻爆开挖施工", "支护施工", "不良地质段与特殊部位施工", "竖井专项施工", "常见质量通病及预防处理措施"]},
+        {"h2": "检查要求", "domain": "execution_method", "stage": "structural_test_or_cure", "h3": []}
+      ]
+    },
+    {
+      "id": "case_underground_concrete_beam_04",
+      "source_doc": "地下厂房岩壁吊车梁及吊顶牛腿混凝土专项施工方案（已批复真稿）",
+      "discipline_label": "地下钢筋混凝土结构",
+      "features": {
+        "is_underground": true,
+        "has_excavation": false,
+        "has_blasting": false,
+        "needs_geo_hydro_meteo": true,
+        "needs_air_supply": false,
+        "needs_ventilation": true,
+        "needs_safety_monitoring": true,
+        "needs_scaffolding": true,
+        "needs_equipment_install": false,
+        "needs_lifting": false,
+        "needs_dismantling": false,
+        "has_grounding": false
+      },
+      "ch1_sections": ["概况", "水文、气象、地质条件", "参建单位", "周边环境", "施工总布置", "施工要求及技术保证条件", "施工重难点分析", "风险辨识与分级"],
+      "ch4_tree": [
+        {"h2": "总体施工程序", "domain": "execution_program", "stage": "program", "h3": []},
+        {"h2": "主要结构构件混凝土施工", "domain": "execution_method", "stage": "primary_structure", "h3": ["垫层浇筑", "脚手架搭拆", "模板施工", "钢筋绑扎与安装", "预埋件安装", "一期混凝土浇筑", "温度控制", "后期防护"]},
+        {"h2": "次要/附属结构构件混凝土施工", "domain": "execution_method", "stage": "primary_structure", "h3": ["施工平台搭设", "模板安装", "钢筋绑扎与安装", "预埋件安装", "混凝土浇筑"]}
+      ]
+    },
+    {
+      "id": "case_steel_structure_enclosure_05",
+      "source_doc": "拌和站钢结构封装专项施工方案（已批复真稿）",
+      "discipline_label": "地面钢结构加工与吊装",
+      "features": {
+        "is_underground": false,
+        "has_excavation": false,
+        "has_blasting": false,
+        "needs_geo_hydro_meteo": false,
+        "needs_air_supply": false,
+        "needs_ventilation": false,
+        "needs_safety_monitoring": true,
+        "needs_scaffolding": true,
+        "needs_equipment_install": true,
+        "needs_lifting": true,
+        "needs_dismantling": true,
+        "has_grounding": true
+      },
+      "ch1_sections": ["概况", "结构封装设计", "场地规划", "参建单位", "周边环境", "施工总布置", "施工要求及技术保证条件", "施工重难点分析"],
+      "ch4_tree": [
+        {"h2": "施工准备", "domain": "execution_program", "stage": "prep_and_layout", "h3": []},
+        {"h2": "结构形式", "domain": "execution_program", "stage": "program", "h3": []},
+        {"h2": "构件加工制作及检验", "domain": "execution_method", "stage": "prep_and_layout", "h3": ["檩条及屋面板制作及检验", "屋面板加工", "围护板材加工"]},
+        {"h2": "钢结构安装施工", "domain": "equipment_install", "stage": "primary_structure", "h3": ["现场安装准备工作", "预埋件安装", "主体结构安装施工"]},
+        {"h2": "吊装作业施工", "domain": "lifting_ops", "stage": "secondary_or_equipment", "h3": ["吊装设备选用", "吊装过程中动态监测措施及作业停止临界条件", "吊装作业专项动态监测方案"]},
+        {"h2": "拆除", "domain": "dismantling_restore", "stage": "commissioning_or_dismantle", "h3": []}
+      ]
+    },
+    {
+      "id": "case_surface_water_treatment_06",
+      "source_doc": "施工废水处理系统专项施工方案（已批复真稿）",
+      "discipline_label": "地面水处理构筑物与设备安装",
+      "features": {
+        "is_underground": false,
+        "has_excavation": true,
+        "has_blasting": false,
+        "needs_geo_hydro_meteo": false,
+        "needs_air_supply": false,
+        "needs_ventilation": false,
+        "needs_safety_monitoring": true,
+        "needs_scaffolding": true,
+        "needs_equipment_install": true,
+        "needs_lifting": true,
+        "needs_dismantling": false,
+        "has_grounding": false
+      },
+      "ch1_sections": ["概况", "参建单位", "周边环境", "施工总布置", "施工要求及技术保证条件", "施工重难点分析", "风险辨识与分级"],
+      "ch4_tree": [
+        {"h2": "施工程序", "domain": "execution_program", "stage": "program", "h3": []},
+        {"h2": "土建施工方法", "domain": "execution_method", "stage": "primary_structure", "h3": ["测量放线与场地清理", "基坑开挖支护与垫层", "支撑脚手架搭设", "钢筋工程", "模板止水与预埋件", "混凝土浇筑与养护", "池体严密性试验", "回填收尾"]},
+        {"h2": "设备安装", "domain": "equipment_install", "stage": "secondary_or_equipment", "h3": ["设备基础验收", "主体处理设备安装", "泵组与工艺管路安装", "电气自控及仪表安装", "联动调试"]},
+        {"h2": "安全监测", "domain": "safety_monitoring", "stage": "monitoring", "h3": ["施工期临时监测", "测点设置要求", "监测频率", "监测要求", "巡视检查"]}
+      ]
+    },
+    {
+      "id": "case_batching_civil_erect_dismantle_07",
+      "source_doc": "混凝土生产系统土建施工及安拆专项施工方案（已批复真稿）",
+      "discipline_label": "临建场站土建与成套设备安拆",
+      "features": {
+        "is_underground": false,
+        "has_excavation": true,
+        "has_blasting": false,
+        "needs_geo_hydro_meteo": false,
+        "needs_air_supply": false,
+        "needs_ventilation": false,
+        "needs_safety_monitoring": true,
+        "needs_scaffolding": true,
+        "needs_equipment_install": true,
+        "needs_lifting": true,
+        "needs_dismantling": true,
+        "has_grounding": true
+      },
+      "ch1_sections": ["项目概况", "场站基本布置与设备"],
+      "ch4_tree": [
+        {"h2": "施工工艺", "domain": "execution_program", "stage": "program", "h3": []},
+        {"h2": "边坡开挖支护施工", "domain": "execution_method", "stage": "foundation_or_excavation", "h3": ["土石方明挖施工", "混凝土挡墙施工", "边坡支护工程施工"]},
+        {"h2": "场地平整、地基处理与回填", "domain": "execution_method", "stage": "foundation_or_excavation", "h3": []},
+        {"h2": "构筑物基础与主体施工", "domain": "execution_method", "stage": "primary_structure", "h3": ["施工放样", "基础开挖和处理", "钢筋施工及预埋件安装", "模板工程", "混凝土浇筑及养护"]},
+        {"h2": "场地硬化与排水沟施工", "domain": "execution_method", "stage": "site_restore", "h3": []},
+        {"h2": "脚手架施工", "domain": "scaffolding", "stage": "temporary_support_or_scaffold", "h3": []},
+        {"h2": "生产系统安装及拆除工程施工", "domain": "equipment_install", "stage": "commissioning_or_dismantle", "h3": []},
+        {"h2": "复垦工程", "domain": "dismantling_restore", "stage": "site_restore", "h3": []}
+      ]
+    },
+    {
+      "id": "case_open_air_road_slope_08",
+      "source_doc": "场内道路及高边坡开挖支护专项施工方案（已批复真稿）",
+      "discipline_label": "露天道路与高边坡开挖支护",
+      "features": {
+        "is_underground": false,
+        "has_excavation": true,
+        "has_blasting": true,
+        "needs_geo_hydro_meteo": true,
+        "needs_air_supply": true,
+        "needs_ventilation": false,
+        "needs_safety_monitoring": true,
+        "needs_scaffolding": true,
+        "needs_equipment_install": false,
+        "needs_lifting": false,
+        "needs_dismantling": false,
+        "has_grounding": false
+      },
+      "ch1_sections": ["工程概况", "项目危大工程判定情况", "边坡设计原则", "施工平面布置", "施工要求", "技术保证条件", "风险源辨识与分级", "参建各方责任主体单位"],
+      "ch4_tree": [
+        {"h2": "施工技术参数", "domain": "execution_program", "stage": "program", "h3": []},
+        {"h2": "施工程序安排", "domain": "execution_program", "stage": "program", "h3": []},
+        {"h2": "技术方案及措施", "domain": "execution_method", "stage": "foundation_or_excavation", "h3": ["路基及边坡开挖施工", "边坡支护施工", "排水涵管施工", "脚手架安装与拆除"]}
+      ]
+    },
+    {
+      "id": "case_power_distribution_line_09",
+      "source_doc": "农网电配电线路施工方案（已批复真稿，富民）",
+      "discipline_label": "地面架空配电线路与变压器安装",
+      "features": {
+        "is_underground": false,
+        "has_excavation": true,
+        "has_blasting": false,
+        "needs_geo_hydro_meteo": false,
+        "needs_air_supply": false,
+        "needs_ventilation": false,
+        "needs_safety_monitoring": false,
+        "needs_scaffolding": false,
+        "needs_equipment_install": true,
+        "needs_lifting": true,
+        "needs_dismantling": false,
+        "has_grounding": true
+      },
+      "ch1_sections": ["工程简介", "工程量"],
+      "ch4_tree": [
+        {"h2": "电杆架设施工", "domain": "execution_method", "stage": "foundation_or_excavation", "h3": ["施工准备", "电杆坑开挖", "电杆起立与调整固定", "横担与绝缘子安装", "拉线与接地装置安装", "检查与验收"]},
+        {"h2": "导线架设施工", "domain": "equipment_install", "stage": "secondary_or_equipment", "h3": ["放线与紧线", "绝缘子绑扎", "搭接过引线与引下线", "验收"]},
+        {"h2": "变压器安装施工", "domain": "equipment_install", "stage": "commissioning_or_dismantle", "h3": ["施工准备", "变压器吊装", "接地系统安装", "电缆连接", "测试与试验", "防护及标识标牌安装"]}
+      ]
+    },
+    {
+      "id": "case_camp_modular_building_10",
+      "source_doc": "生活营地施工方案（已批复真稿，富民）",
+      "discipline_label": "地面临建房建营地与给排水供电配套",
+      "features": {
+        "is_underground": false,
+        "has_excavation": true,
+        "has_blasting": false,
+        "needs_geo_hydro_meteo": false,
+        "needs_air_supply": false,
+        "needs_ventilation": false,
+        "needs_safety_monitoring": true,
+        "needs_scaffolding": false,
+        "needs_equipment_install": true,
+        "needs_lifting": true,
+        "needs_dismantling": false,
+        "has_grounding": false
+      },
+      "ch1_sections": ["工程概况", "参建单位", "周边环境", "施工总布置", "施工要求及技术保证条件", "施工重难点分析"],
+      "ch4_tree": [
+        {"h2": "场坪与基础施工", "domain": "execution_method", "stage": "foundation_or_excavation", "h3": ["测量放线", "土石方工程", "边坡支护施工", "钢筋模板与混凝土工程"]},
+        {"h2": "装配式箱房安装", "domain": "equipment_install", "stage": "primary_structure", "h3": ["基础类型及要求", "安装流程", "内部装修与设施安装"]},
+        {"h2": "给排水及供电配套", "domain": "equipment_install", "stage": "secondary_or_equipment", "h3": ["给排水系统配置与安装", "用电负荷计算及变压器线路选择"]},
+        {"h2": "垂直运输与吊装施工", "domain": "lifting_ops", "stage": "secondary_or_equipment", "h3": ["垂直运输机械布置", "吊装施工"]},
+        {"h2": "附属标准化设施", "domain": "execution_method", "stage": "site_restore", "h3": ["围墙与大门", "花台绿化与停车场", "活动及办公用房配套"]}
+      ]
+    },
+    {
+      "id": "case_fabrication_plant_11",
+      "source_doc": "综合加工厂专项施工方案（已批复真稿，富民）",
+      "discipline_label": "地面综合加工厂钢结构挡墙与桥机安装",
+      "features": {
+        "is_underground": false,
+        "has_excavation": true,
+        "has_blasting": false,
+        "needs_geo_hydro_meteo": false,
+        "needs_air_supply": false,
+        "needs_ventilation": false,
+        "needs_safety_monitoring": true,
+        "needs_scaffolding": true,
+        "needs_equipment_install": true,
+        "needs_lifting": true,
+        "needs_dismantling": false,
+        "has_grounding": true
+      },
+      "ch1_sections": ["工程概况", "参建单位", "周边环境", "施工总布置", "施工要求及技术保证条件", "施工重难点分析"],
+      "ch4_tree": [
+        {"h2": "总体施工程序与基础挡墙", "domain": "execution_method", "stage": "foundation_or_excavation", "h3": ["施工准备与场地布置", "挡墙施工", "基础施工"]},
+        {"h2": "围护板材与构件加工", "domain": "execution_method", "stage": "prep_and_layout", "h3": ["屋面板加工", "单层彩钢板加工"]},
+        {"h2": "脚手架安装施工", "domain": "scaffolding", "stage": "temporary_support_or_scaffold", "h3": []},
+        {"h2": "钢结构主体与桥机安装", "domain": "equipment_install", "stage": "primary_structure", "h3": ["钢结构安装", "桥机安装施工"]},
+        {"h2": "起重吊装与安全监测", "domain": "lifting_ops", "stage": "secondary_or_equipment", "h3": []}
+      ]
+    },
+    {
+      "id": "case_drainage_curtain_12",
+      "source_doc": "地下厂房排水孔幕施工方案（已批复真稿，富民）",
+      "discipline_label": "地下钻孔排水孔幕施工",
+      "features": {
+        "is_underground": true,
+        "has_excavation": false,
+        "has_blasting": false,
+        "needs_geo_hydro_meteo": true,
+        "needs_air_supply": true,
+        "needs_ventilation": true,
+        "needs_safety_monitoring": false,
+        "needs_scaffolding": true,
+        "needs_equipment_install": false,
+        "needs_lifting": false,
+        "needs_dismantling": false,
+        "has_grounding": false
+      },
+      "ch1_sections": ["总体工程概况", "工程简介", "主要工程量", "水文气象及地形地质条件"],
+      "ch4_tree": [
+        {"h2": "施工技术参数与工艺流程", "domain": "execution_program", "stage": "program", "h3": ["施工技术参数", "施工工艺流程图"]},
+        {"h2": "排水孔幕钻孔与管路安装", "domain": "execution_method", "stage": "primary_structure", "h3": ["施工准备与设备检查", "测量放线与布孔", "固定钻机、对孔与钻孔", "验孔", "排水管安装", "验收"]}
+      ]
+    },
+    {
+      "id": "case_concrete_defect_repair_13",
+      "source_doc": "混凝土缺陷处理施工方案（已批复真稿，富民）",
+      "discipline_label": "混凝土结构缺陷修补处理",
+      "features": {
+        "is_underground": false,
+        "has_excavation": false,
+        "has_blasting": false,
+        "needs_geo_hydro_meteo": false,
+        "needs_air_supply": false,
+        "needs_ventilation": false,
+        "needs_safety_monitoring": false,
+        "needs_scaffolding": true,
+        "needs_equipment_install": false,
+        "needs_lifting": false,
+        "needs_dismantling": false,
+        "has_grounding": false
+      },
+      "ch1_sections": ["总体工程概况", "工程简介", "缺陷简介"],
+      "ch4_tree": [
+        {"h2": "缺陷处置原则及基本要求", "domain": "execution_program", "stage": "program", "h3": []},
+        {"h2": "分类缺陷修补施工", "domain": "execution_method", "stage": "primary_structure", "h3": ["表观缺陷处理材料及工艺", "裂缝评估原则与处理工艺", "内部缺陷评估与处理措施", "低强缺陷评估与处理措施", "碳化缺陷评估与处理措施", "止水缺陷处理"]}
+      ]
+    },
+    {
+      "id": "case_support_jumbo_platform_14",
+      "source_doc": "支护台车施工方案（已批复真稿，富民）",
+      "discipline_label": "特种施工台车工装设计制安",
+      "features": {
+        "is_underground": true,
+        "has_excavation": false,
+        "has_blasting": false,
+        "needs_geo_hydro_meteo": false,
+        "needs_air_supply": false,
+        "needs_ventilation": false,
+        "needs_safety_monitoring": true,
+        "needs_scaffolding": true,
+        "needs_equipment_install": true,
+        "needs_lifting": true,
+        "needs_dismantling": false,
+        "has_grounding": false
+      },
+      "ch1_sections": ["工程概况", "施工总体安排", "施工准备"],
+      "ch4_tree": [
+        {"h2": "施工总体安排与准备", "domain": "execution_program", "stage": "prep_and_layout", "h3": ["施工技术准备", "施工设备及人员配置", "主要施工材料准备", "现场施工条件准备"]},
+        {"h2": "操作平台台车设计制安", "domain": "equipment_install", "stage": "primary_structure", "h3": ["台车设计", "台车制安", "台车防护", "台车验收及使用", "台车使用注意事项"]}
+      ]
+    }
+  ]
+}

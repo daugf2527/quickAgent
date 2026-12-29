@@ -104,11 +104,14 @@ def _run_gates(
         if re.match(r"^\s*\d{1,5}\s*\|\s*(?:#|\*|〔|〖|-|\d+\.)", ln) or ln.count("|") == 1:
             fail("G1_LINE_NUMBER_PASTE", "检测到粘贴残留行号前缀", ln)
 
-    # G2: duplicate H2/H3/H4 headings (exact or normalized title)
+    # G2: duplicate H2/H3/H4 headings (global section numbers; normalized titles scoped per parent H2)
     seen_num: Dict[str, str] = {}
-    seen_title: Dict[str, str] = {}
+    seen_title_by_h2: Dict[str, Dict[str, str]] = {}
+    cur_h2 = "__root__"
     for m in HEADING_RE.finditer(text):
         level, title = m.group(1), m.group(2).strip()
+        if level == "##":
+            cur_h2 = title
         num_m = re.match(r"^(\d+(?:\.\d+)*)\b", title)
         if num_m:
             num = num_m.group(1)
@@ -118,10 +121,11 @@ def _run_gates(
                 seen_num[num] = f"{level} {title}"
         nt = _norm_heading(title)
         if len(nt) >= 4:
-            if nt in seen_title:
-                fail("G2_DUPLICATE_HEADING", f"重复标题 '{nt}'", f"{level} {title} vs {seen_title[nt]}")
+            scope = seen_title_by_h2.setdefault("__h2__" if level == "##" else cur_h2, {})
+            if nt in scope:
+                fail("G2_DUPLICATE_HEADING", f"重复标题 '{nt}'", f"{level} {title} vs {scope[nt]}")
             else:
-                seen_title[nt] = f"{level} {title}"
+                scope[nt] = f"{level} {title}"
 
     # G3: residual template markers / HTML comments / escaped newlines
     for name, pat in RESIDUAL_PATTERNS:

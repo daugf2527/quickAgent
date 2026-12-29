@@ -590,7 +590,8 @@ def main() -> None:
             continue
         if not matches and is_companion:
             cap_comp = 10000 if any(k in name for k in ('计算书', '实施性策划', '人员构成', '班子成员', '部门职责', '证书', '应急物资', '医疗物资', '应急台账', '起重性能表')) else 4500
-            body_sections.append(f'\n#### 核心配套文件摘要（0～{min(len(text), cap_comp)}）\n{re.sub(r"\\n{3,}", "\\n\\n", text[:cap_comp].strip())}\n')
+            comp_excerpt = re.sub(r"\n{3,}", "\n\n", text[:cap_comp].strip())
+            body_sections.append(f'\n#### 核心配套文件摘要（0～{min(len(text), cap_comp)}）\n{comp_excerpt}\n')
             continue
 
         file_cap = 18000 if (tier == 1 or any(k in rel for k in ('技术要求', '招标', '地质', '水文'))) else min(args.max_per_file, 15000)
@@ -612,7 +613,8 @@ def main() -> None:
             used += (te - s)
         chosen.sort()
         for idx_w, (s, e) in enumerate(chosen, 1):
-            body_sections.append(f'\n#### 片段 {idx_w}（{s}～{e}）\n{re.sub(r"\\n{3,}", "\\n\\n", text[s:e].strip())}\n')
+            seg_excerpt = re.sub(r"\n{3,}", "\n\n", text[s:e].strip())
+            body_sections.append(f'\n#### 片段 {idx_w}（{s}～{e}）\n{seg_excerpt}\n')
 
     dynamic_subparts = collect_dynamic_cad_subparts(ing)
     if t1_fact_sources or dynamic_subparts:

@@ -72,16 +72,51 @@ def infer_compiling_org(md_files: list[pathlib.Path], cli_org: str) -> str:
         return cli_org.strip()
     ch1 = next((p for p in md_files if p.name.startswith('01')), None)
     if ch1 and ch1.exists():
-        txt = COMMENT_RE.sub('', ch1.read_text(encoding='utf-8', errors='ignore'))
-        for pat in (
-            r'(?:施工单位|承建单位|承包人|编制单位)[：:]\s*([^\n；;。，,（(]{4,40})',
-            r'(?:EPC总承包(?:单位|联合体)|总承包单位)[：:]\s*([^\n；;。]{4,45})',
-        ):
-            m = re.search(pat, txt)
-            if m:
-                cand = m.group(1).strip().strip('*')
-                if cand and not cand.startswith('[待'):
+        txt = COMMENT_RE.sub('', ch1.read_text(encoding='utf-8', errors='ignore')).replace('**', '')
+        # Restrict extraction to the 参建单位 section first so prose sentences in 1.1 never masquerade as org names
+        m_sec = re.search(r'^##\s+\d+(?:\.\d+)*\s*参建[^\n]*\n(.*?)(?=^##\s|\Z)', txt, re.M | re.S)
+        search_scope = m_sec.group(1) if m_sec else txt
+        ent_re = re.compile(r'([\u4e00-\u9fa5A-Za-z0-9]{2,28}(?:股份有限公司|有限责任公司|有限公司|工程局|项目经理部|项目部))')
+
+        def _extract_ent(seg: str):
+            tail = re.split(r'(?:采用|委托|由|为|系)', seg)[-1].strip()
+            me = ent_re.search(tail) or ent_re.search(seg)
+            if not me:
+                return ''
+            val = me.group(1)
+            for prep in ('采用', '委托', '负责', '承担', '施工', '牵头', '联合体'):
+                if prep in val and len(val.split(prep)[-1]) >= 4:
+                    val = val.split(prep)[-1]
+            return val.strip()
+
+        # Priority 1: explicit contractor bullet line ("施工单位/承建单位/承包人/编制单位")
+        for line in search_scope.splitlines():
+            m_lbl = re.match(r'^\s*[-*•]?\s*(?:施工单位|承建单位|承包人|编制单位)[：:]\s*(.+)$', line)
+            if not m_lbl:
+                continue
+            body = m_lbl.group(1).strip()
+            m_sub = re.search(r'本(?:专项)?(?:工程|标段?)[^。；]{0,12}(?:由|采用)\s*([^，。；]{4,45})', body)
+            if m_sub:
+                cand = _extract_ent(m_sub.group(1))
+                if cand:
                     return cand
+            ents = [_extract_ent(c) for c in re.split(r'[。；、，]', body)]
+            ents = [x for x in ents if x]
+            if len(ents) == 1:
+                return ents[0]
+            if len(ents) > 1:
+                for clause in re.split(r'[。；]', body):
+                    if any(k in clause for k in ('项目经理部', '项目部', '本专项', '本标')):
+                        cand = _extract_ent(clause)
+                        if cand:
+                            return cand
+                return ents[0]
+        # Priority 2: "本专项工程由<ORG>承建" anywhere in 参建单位
+        m_any = re.search(r'本(?:专项)?(?:工程|标段?)[^。；\n]{0,12}(?:由|采用)\s*([^，。；\n]{4,45})', search_scope)
+        if m_any:
+            cand = _extract_ent(m_any.group(1))
+            if cand:
+                return cand
     return '[编制单位名称]'
 
 
@@ -895,8 +930,9 @@ def parse_and_append_markdown(doc: Document, md_text: str, collector: CommentCol
         s_without_comments = COMMENT_RE.sub('', s_no_bullet).strip()
         s_clean = re.sub(r'^\*\*|\*\*$', '', s_without_comments).strip()
 
-        # Table captions (**表x.x-x ...** or - **表x.x-x ...**〖批注〗)
-        if re.match(r'^表\s*\d+(\.\d+)*-\d+', s_clean) and len(s_clean) < 95:
+        # Table captions (**表x.x-x ...** or - **表x.x-x ...**〖批注〗) -> real Word STYLEREF + SEQ Table fields
+        m_cap = re.match(r'^表\s*(\d+(?:\.\d+)*)-(\d+)\s*(.*)$', s_clean)
+        if m_cap and len(s_clean) < 95:
             p = doc.add_paragraph()
             clear_keep_flags_for_clean_wps(p)
             p.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -904,12 +940,59 @@ def parse_and_append_markdown(doc: Document, md_text: str, collector: CommentCol
             p.paragraph_format.space_before = Pt(6)
             p.paragraph_format.space_after = Pt(3)
             p.paragraph_format.line_spacing = 1.25
-            # 保持表题与下方紧邻表格同页不断裂
             pPr = p._element.get_or_add_pPr()
             pPr.append(OxmlElement('w:keepNext'))
-            cap_raw = re.sub(r'^\*\*(.+?)\*\*(?=\s*(?:〖|【|$))', r'\1', s_no_bullet).strip()
-            cap_raw = re.sub(r'^\*\*|\*\*$', '', cap_raw).strip()
-            populate_paragraph_with_comments(p, cap_raw, collector, cn_font='黑体', size_pt=10.5, base_bold=True)
+            sec_prefix, tbl_seq_val, title_tail = m_cap.group(1), m_cap.group(2), m_cap.group(3).strip()
+            tbl_bm_seq = getattr(collector, '_tbl_bm_seq', 0) + 1
+            collector._tbl_bm_seq = tbl_bm_seq
+            bm_id = str(90000 + tbl_bm_seq)
+            bm_name = f"_Tbl_{sec_prefix.replace('.', '_')}_{tbl_seq_val}"
+            bm_start = OxmlElement('w:bookmarkStart')
+            bm_start.set(qn('w:id'), bm_id)
+            bm_start.set(qn('w:name'), bm_name)
+            p._element.append(bm_start)
+
+            def _add_styled_run(text_val: str, para=p):
+                r = para.add_run(text_val)
+                set_run_font(r, cn_font='黑体', size_pt=10.5, bold=True)
+                return r
+
+            def _add_ooxml_field(instr: str, cached_text: str, para=p):
+                r_b = para.add_run()
+                set_run_font(r_b, cn_font='黑体', size_pt=10.5, bold=True)
+                fc_b = OxmlElement('w:fldChar')
+                fc_b.set(qn('w:fldCharType'), 'begin')
+                r_b._r.append(fc_b)
+                r_i = para.add_run()
+                set_run_font(r_i, cn_font='黑体', size_pt=10.5, bold=True)
+                it = OxmlElement('w:instrText')
+                it.set(qn('xml:space'), 'preserve')
+                it.text = f' {instr} '
+                r_i._r.append(it)
+                r_s = para.add_run()
+                set_run_font(r_s, cn_font='黑体', size_pt=10.5, bold=True)
+                fc_s = OxmlElement('w:fldChar')
+                fc_s.set(qn('w:fldCharType'), 'separate')
+                r_s._r.append(fc_s)
+                _add_styled_run(cached_text, para)
+                r_e = para.add_run()
+                set_run_font(r_e, cn_font='黑体', size_pt=10.5, bold=True)
+                fc_e = OxmlElement('w:fldChar')
+                fc_e.set(qn('w:fldCharType'), 'end')
+                r_e._r.append(fc_e)
+
+            sty_lvl = '2' if '.' in sec_prefix else '1'
+            _add_styled_run('表')
+            _add_ooxml_field(f'STYLEREF {sty_lvl} \\s', sec_prefix)
+            _add_styled_run('-')
+            _add_ooxml_field(f'SEQ 表 \\s {sty_lvl} \\* ARABIC', tbl_seq_val)
+            bm_end = OxmlElement('w:bookmarkEnd')
+            bm_end.set(qn('w:id'), bm_id)
+            p._element.append(bm_end)
+            cmt_only = ''.join(m.group(0) for m in COMMENT_RE.finditer(s_no_bullet))
+            tail_with_cmt = ((' ' + title_tail) if title_tail else '') + ((' ' + cmt_only) if cmt_only else '')
+            if tail_with_cmt:
+                populate_paragraph_with_comments(p, tail_with_cmt, collector, cn_font='黑体', size_pt=10.5, base_bold=True)
             i += 1
             continue
 

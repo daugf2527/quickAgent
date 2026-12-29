@@ -98,13 +98,14 @@
     },
     {
       "id": "plan_drafter_process",
-      "name": "工艺工法与附图总工席",
-      "description": "Wave 1 专席（full_access，自动受父会话权限上限钳制）：按 Stage 0 目录树（materials_nav_index.md + materials_catalog.json）翻读图纸/技术要求/计算书/参数表/工艺试验一手原件，主动调检索知识库查现行规范与企业工法库，调用 render_14ju_figures.py 生成真实工序流程图与原图裁切附图，按十四局目录树写定 04-process.md 并产出 ch4_craft_decision.json。",
+      "name": "工艺工法与附图总工席（V13 双通道）",
+      "description": "Wave 1 专席（full_access，自动受父会话权限上限钳制）：默认走 V13 双通道全自动流水线——先调 build_ch4_spec.py 基于 Stage 0 ingest/ 自动切出源表并生成 ch4_v13_spec.json（零手工拼 spec），再调 run_ch4_v13_proto.py --assemble --export-docx 并发产出干净短句报审稿（chapters/04-process.md）、带原生气泡与待核表的审稿版（chapters_review/04-process.md）、过 G1～G10 门禁与单句数字守恒拆改，并导出双版 Word；按需配合 render_14ju_figures.py 补插流程图/蓝图裁切并落盘 ch4_craft_decision.json。",
       "permission_mode": "full_access",
       "model": null,
       "provider": null,
       "reasoning_effort": null,
       "skill_sources": [
+        "plan_authoring_14ju/references/ch4-v13-dual-channel-guide.md",
         "plan_authoring_14ju/references/14ju-10chapter-authoring-guide.md",
         "plan_authoring_14ju/references/hydro-geotech-craft-principles.md"
       ],
