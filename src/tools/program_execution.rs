@@ -486,6 +486,7 @@ fn apply_program_path(command: &mut tokio::process::Command, executable: &Path) 
     if let Ok(joined) = std::env::join_paths(unique) {
         command.env("PATH", joined);
     }
+    crate::tools::shell_environment::apply_inherited_build_env(command);
 }
 
 fn program_candidate_names(program: &str, is_windows: bool) -> Vec<String> {

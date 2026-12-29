@@ -153,11 +153,12 @@ pub(crate) async fn mutation_guard(workspace: &Path, name: &str, args: &Value, c
 static TEMP_ID: AtomicU64 = AtomicU64::new(0);
 const FILE_LIMIT: u64 = 2 * 1024 * 1024;
 const SNAPSHOT_LIMIT: usize = 128 * 1024 * 1024;
-const CACHE_LIMIT: usize = 32 * 1024 * 1024;
-const CACHE_IDLE: Duration = Duration::from_secs(60);
+const CACHE_LIMIT: usize = 64 * 1024 * 1024;
+const CACHE_HASH_ENTRIES_LIMIT: usize = 20_000;
+const CACHE_IDLE: Duration = Duration::from_secs(600);
 const LARGE_BINARY_MIN: usize = 256 * 1024;
 
-// Keep at most one workspace's bounded byte cache. A cache hit still requires
+// Keep at most one workspace's bounded byte/hash cache. A cache hit still requires
 // walking, safe_path validation and fresh metadata; it is never a before-image.
 static SNAPSHOT_CACHE: std::sync::Mutex<Option<CachedSnapshot>> = std::sync::Mutex::new(None);
 static CACHE_GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -166,9 +167,14 @@ std::thread_local! {
     static SNAPSHOT_READS: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
 }
 
+enum CachedPayload {
+    Bytes(Arc<[u8]>),
+    Hash(String),
+}
+
 struct CachedSnapshot {
     root: PathBuf,
-    files: BTreeMap<String, (FileStamp, Arc<[u8]>)>,
+    files: BTreeMap<String, (FileStamp, CachedPayload)>,
     last_used: Instant,
 }
 
@@ -387,57 +393,80 @@ fn is_large_binary_asset(path: &Path, bytes: &[u8]) -> bool {
 fn cached_image(
     path: &Path,
     budget: &mut usize,
-    cached: Option<&(FileStamp, Arc<[u8]>)>,
+    cached: Option<&(FileStamp, CachedPayload)>,
     before_bytes: Option<&Arc<[u8]>>,
-) -> Result<(Image, Option<FileStamp>)> {
+) -> Result<(Image, Option<FileStamp>, bool)> {
     let metadata = match fs::metadata(path) {
         Ok(value) => value,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok((Image::missing(), None));
+            return Ok((Image::missing(), None, false));
         }
         Err(error) => return Err(error.into()),
     };
     ensure!(metadata.is_file(), "not a regular file: {}", path.display());
     let stat = FileStamp::new(&metadata);
     let stamp = format!("{}:{:?}", metadata.len(), metadata.modified()?);
+    let reusable_hit = cached.filter(|(cached_stat, _)| {
+        stat.as_ref() == Some(cached_stat) && cached_stat.reusable()
+    });
+    let mut read_from_disk = false;
     let (bytes, hash) = if metadata.len() <= FILE_LIMIT && metadata.len() as usize <= *budget {
-        if let Some((_, bytes)) = cached.filter(|(cached_stat, _)| {
-            stat.as_ref() == Some(cached_stat) && cached_stat.reusable()
-        }) {
-            *budget -= bytes.len();
-            (Some(Arc::clone(bytes)), None)
-        } else {
-            let mut bytes = Vec::with_capacity(metadata.len() as usize);
-            fs::File::open(path)?.take(metadata.len() + 1).read_to_end(&mut bytes)?;
-            #[cfg(test)]
-            SNAPSHOT_READS.with(|reads| {
-                let (files, total) = reads.get();
-                reads.set((files + 1, total + bytes.len() as u64));
-            });
-            ensure!(bytes.len() as u64 == metadata.len(), "file changed during snapshot: {}", path.display());
-            if is_large_binary_asset(path, &bytes) {
-                (None, Some(format!("{:x}", Sha256::digest(&bytes))))
-            } else {
+        match reusable_hit {
+            Some((_, CachedPayload::Bytes(bytes))) => {
                 *budget -= bytes.len();
-                let shared = before_bytes.filter(|old| old.as_ref() == bytes.as_slice());
-                (Some(shared.map_or_else(|| Arc::from(bytes), Arc::clone)), None)
+                (Some(Arc::clone(bytes)), None)
+            }
+            Some((_, CachedPayload::Hash(hash))) => (None, Some(hash.clone())),
+            None => {
+                read_from_disk = true;
+                let mut bytes = Vec::with_capacity(metadata.len() as usize);
+                fs::File::open(path)?.take(metadata.len() + 1).read_to_end(&mut bytes)?;
+                #[cfg(test)]
+                SNAPSHOT_READS.with(|reads| {
+                    let (files, total) = reads.get();
+                    reads.set((files + 1, total + bytes.len() as u64));
+                });
+                ensure!(bytes.len() as u64 == metadata.len(), "file changed during snapshot: {}", path.display());
+                if is_large_binary_asset(path, &bytes) {
+                    (None, Some(format!("{:x}", Sha256::digest(&bytes))))
+                } else {
+                    *budget -= bytes.len();
+                    let shared = before_bytes.filter(|old| old.as_ref() == bytes.as_slice());
+                    (Some(shared.map_or_else(|| Arc::from(bytes), Arc::clone)), None)
+                }
             }
         }
     } else {
-        // Huge files still get a content identity, even when Undo cannot retain them.
-        let mut digest = Sha256::new();
-        let size = std::io::copy(&mut fs::File::open(path)?.take(metadata.len() + 1), &mut digest)?;
-        ensure!(size == metadata.len(), "file changed during snapshot: {}", path.display());
-        (None, Some(format!("{:x}", digest.finalize())))
+        match reusable_hit {
+            Some((_, CachedPayload::Hash(hash))) => (None, Some(hash.clone())),
+            Some((_, CachedPayload::Bytes(bytes))) => {
+                (None, Some(format!("{:x}", Sha256::digest(bytes.as_ref()))))
+            }
+            None => {
+                // Huge files still get a content identity, even when Undo cannot retain them.
+                read_from_disk = true;
+                let mut digest = Sha256::new();
+                let size = std::io::copy(&mut fs::File::open(path)?.take(metadata.len() + 1), &mut digest)?;
+                #[cfg(test)]
+                SNAPSHOT_READS.with(|reads| {
+                    let (files, total) = reads.get();
+                    reads.set((files + 1, total + size));
+                });
+                ensure!(size == metadata.len(), "file changed during snapshot: {}", path.display());
+                (None, Some(format!("{:x}", digest.finalize())))
+            }
+        }
     };
-    let after = fs::metadata(path)?;
-    ensure!(after.is_file() && FileStamp::new(&after) == stat, "file changed during snapshot: {}", path.display());
+    if read_from_disk {
+        let after = fs::metadata(path)?;
+        ensure!(after.is_file() && FileStamp::new(&after) == stat, "file changed during snapshot: {}", path.display());
+    }
     Ok((Image {
         exists: true,
         bytes,
         hash,
         stamp,
-    }, stat))
+    }, stat, !read_from_disk))
 }
 
 fn capture_path_or_tree(
@@ -565,6 +594,7 @@ fn capture_with_before(root: &Path, name: &str, args: &Value, before: Option<&Sn
         let cached = cached.filter(|cached| cached.root == root && cached.last_used.elapsed() < CACHE_IDLE);
         let mut next = CachedSnapshot { root: root.clone(), files: BTreeMap::new(), last_used: Instant::now() };
         let mut cache_budget = CACHE_LIMIT;
+        let mut cache_hash_entries = 0usize;
         let mut walker = ignore::WalkBuilder::new(&root);
         // Hidden files are tracked; what git ignores is not. Ignored folders
         // hold experiment output and dependencies by the thousand, and one
@@ -578,7 +608,13 @@ fn capture_with_before(root: &Path, name: &str, args: &Value, before: Option<&Sn
             .git_global(true)
             .parents(true)
             .follow_links(false)
-            .filter_entry(|entry| entry.file_name().to_str().is_none_or(|name| !is_change_noise(name)));
+            .filter_entry(|entry| {
+                !entry.path_is_symlink()
+                    && entry
+                        .file_name()
+                        .to_str()
+                        .is_none_or(|name| !is_change_noise(name))
+            });
         for entry in walker.build() {
             let entry = entry?;
             if !entry.file_type().is_some_and(|kind| kind.is_file()) {
@@ -595,12 +631,21 @@ fn capture_with_before(root: &Path, name: &str, args: &Value, before: Option<&Sn
                 .replace('\\', "/");
             let prior = cached.as_ref().and_then(|cached| cached.files.get(&relative));
             let before_bytes = before.and_then(|snapshot| snapshot.get(&relative)).and_then(|image| image.bytes.as_ref());
-            let (image, stat) = cached_image(&path, &mut budget, prior, before_bytes)?;
-            ensure!(safe_path_canonical(&root, &relative)? == path, "file location changed during snapshot");
-            if let (Some(stat), Some(bytes)) = (stat, image.bytes.as_ref()) {
-                if bytes.len().max(1) <= cache_budget {
-                    cache_budget -= bytes.len().max(1);
-                    next.files.insert(relative.clone(), (stat, Arc::clone(bytes)));
+            let (image, stat, was_cached) = cached_image(&path, &mut budget, prior, before_bytes)?;
+            if !was_cached {
+                ensure!(safe_path_canonical(&root, &relative)? == path, "file location changed during snapshot");
+            }
+            if let Some(stat) = stat {
+                if let Some(bytes) = image.bytes.as_ref() {
+                    if bytes.len().max(1) <= cache_budget {
+                        cache_budget -= bytes.len().max(1);
+                        next.files.insert(relative.clone(), (stat, CachedPayload::Bytes(Arc::clone(bytes))));
+                    }
+                } else if let Some(hash) = image.hash.as_ref()
+                    && cache_hash_entries < CACHE_HASH_ENTRIES_LIMIT
+                {
+                    cache_hash_entries += 1;
+                    next.files.insert(relative.clone(), (stat, CachedPayload::Hash(hash.clone())));
                 }
             }
             snapshot.insert(relative, image);
@@ -1115,7 +1160,29 @@ fn reconcile_shell(
 }
 
 fn is_change_noise(component: &str) -> bool {
-    matches!(component, ".git" | ".codex-workspace-mcp" | "node_modules" | "target" | "dist" | "build" | ".venv" | "__pycache__")
+    matches!(
+        component,
+        ".git"
+            | ".codex-workspace-mcp"
+            | "node_modules"
+            | "target"
+            | "dist"
+            | "build"
+            | ".venv"
+            | "__pycache__"
+            | ".next"
+            | ".nuxt"
+            | ".svelte-kit"
+            | ".turbo"
+            | ".gradle"
+            | ".pytest_cache"
+            | ".mypy_cache"
+            | ".ruff_cache"
+            | ".parcel-cache"
+            | ".angular"
+            | ".dart_tool"
+            | "coverage"
+    ) || component.starts_with("cmake-build-")
 }
 
 /// Filter the user-facing projection, not the mutation ledger. Checking the
