@@ -516,6 +516,26 @@ def _match_ch4_heading(md_text: str, keywords: Sequence[str]) -> Optional[str]:
     return None
 
 
+def renumber_figures_in_doc(md_text: str) -> str:
+    """Ensure all `![图X.Y-N ...](figures/...)` captions increment strictly 1,2,3... in document order per H2."""
+    cur_h2 = ""
+    seq_map: Dict[str, int] = {}
+    out_lines: List[str] = []
+    for ln in md_text.splitlines():
+        m_h2 = re.match(r"^##\s+(\d+\.\d+)\b", ln.strip())
+        if m_h2:
+            cur_h2 = m_h2.group(1)
+        m_img = re.match(r"^(!\[)图\d+(?:\.\d+)*-\d+(\s+[^\]]*\]\([^)]+\))", ln)
+        if m_img and cur_h2:
+            seq_map[cur_h2] = seq_map.get(cur_h2, 0) + 1
+            ln = f"{m_img.group(1)}图{cur_h2}-{seq_map[cur_h2]}{m_img.group(2)}"
+        out_lines.append(ln)
+    res = "\n".join(out_lines)
+    if md_text.endswith("\n") and not res.endswith("\n"):
+        res += "\n"
+    return res
+
+
 def inject_figures_into_chapters(
     run_dir: Path,
     has_ch3_flow: bool,
@@ -618,6 +638,13 @@ def inject_figures_into_chapters(
                         report["inserted"].append(fname)
                 else:
                     report["skipped"].append(fname)
+        # Final pass: guarantee strict ascending 图X.Y-1, 图X.Y-2 order inside each chapter file
+        for fp in (p1, p3, p4):
+            if fp.is_file():
+                cur_t = fp.read_text(encoding="utf-8")
+                fixed_t = renumber_figures_in_doc(cur_t)
+                if fixed_t != cur_t:
+                    fp.write_text(fixed_t, encoding="utf-8")
     return report
 
 

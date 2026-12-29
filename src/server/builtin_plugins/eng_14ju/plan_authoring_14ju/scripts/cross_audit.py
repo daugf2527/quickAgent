@@ -122,7 +122,7 @@ def run_cross_audit(
     for attempt in range(2):
         try:
             raw, usage = base_runner.call_llm(
-                base_url, api_key, model, sys_p, user_p, max_tokens=24576, temperature=0.1, timeout=240, json_mode=True
+                base_url, api_key, model, sys_p, user_p, max_tokens=32768, temperature=0.1, timeout=240, json_mode=True
             )
             obj = _extract_json(raw)
             contras = [c for c in (obj.get("contradictions") or []) if isinstance(c, dict) and c.get("claim_a") and c.get("claim_b")]

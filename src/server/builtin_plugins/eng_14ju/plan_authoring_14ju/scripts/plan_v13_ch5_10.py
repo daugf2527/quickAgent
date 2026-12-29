@@ -223,30 +223,29 @@ def _extract_ch4_8_headings(ch_dir: Path) -> List[str]:
 
 
 def _build_ch9_deterministic_check_table(md_text: str) -> Tuple[str, int, int]:
-    """Deterministically build/sync `表9.3-2 强制性条文执行检查表` 1:1 from `表9.2-1` with zero pre-filled 合格."""
-    lines = md_text.splitlines()
-    # Extract rows of 表9.2-1 (any table whose header mentions 强条 or 条文号 and 落实章节)
+    """Deterministically build/sync `表9.3-2 强制性条文执行检查表` 1:1 from `表9.2-1` (strictly inside `## 9.2`)."""
+    parts = re.split(r"^##\s+9\.2\b", md_text, maxsplit=1, flags=re.MULTILINE)
+    if len(parts) < 2:
+        return md_text, 0, 0
+    seg92_full = re.split(r"^##\s+9\.3\b", parts[1], maxsplit=1, flags=re.MULTILINE)[0]
     parsed_rows: List[Tuple[str, str, str, str, str]] = []
     in_tbl = False
-    is_92 = False
-    for ln in lines:
+    for ln in seg92_full.splitlines():
         st = ln.strip()
         if not st.startswith("|"):
             if in_tbl and parsed_rows:
                 break
             in_tbl = False
-            is_92 = False
             continue
         cells = [c.strip() for c in st.strip("|").split("|")]
         if not in_tbl:
             hdr = "".join(cells)
-            if "条文" in hdr and ("规范" in hdr or "标准" in hdr) and len(cells) >= 4:
+            if "条文号" in hdr and ("规范" in hdr or "标准" in hdr) and len(cells) >= 4:
                 in_tbl = True
-                is_92 = True
             continue
-        if is_92 and set("".join(cells)) <= set("-: "):
+        if set("".join(cells)) <= set("-: "):
             continue
-        if is_92 and len(cells) >= 4:
+        if len(cells) >= 4:
             seq = cells[0]
             std = cells[1]
             clause = cells[2]
@@ -316,8 +315,14 @@ def _build_ch10_attachment_inventory(
     run_dir: Path,
     schedule_json: Optional[Path],
 ) -> str:
-    """Build honest `[报审合卷附原件]` inventory from actual received files and generated figures."""
-    figs = sorted(p.name for p in (run_dir / "figures").glob("*.jpg")) if (run_dir / "figures").is_dir() else []
+    """Build honest `[报审合卷附原件]` inventory without leaking internal hash filenames or `.json` names."""
+    embedded_caps: List[str] = []
+    for fn in ("01-overview.md", "03-construction-plan.md", "04-process.md"):
+        mp = run_dir / "chapters" / fn
+        if not mp.is_file():
+            continue
+        for m in re.finditer(r"^!\[(图[^\]]+)\]\(", mp.read_text(encoding="utf-8", errors="ignore"), re.MULTILINE):
+            embedded_caps.append(m.group(1).strip())
     design_docs = []
     for f in catalog.get("files") or []:
         if f.get("superseded_by"):
@@ -326,9 +331,10 @@ def _build_ch10_attachment_inventory(
         if any(rel.lower().endswith(ext) for ext in (".dwg", ".dxf", ".pdf", ".xlsx", ".docx")):
             design_docs.append(Path(rel).name[:80])
     payload = {
-        "embedded_figures_in_word": figs,
+        "embedded_figures_in_word": embedded_caps,
         "external_files_requiring_bundle_attachment": design_docs[:45],
-        "schedule_source_attached": str(schedule_json.name) if (schedule_json and schedule_json.is_file()) else "",
+        "has_schedule_source_file": bool(schedule_json and schedule_json.is_file()),
+        "note": "严禁在正文中写入任何内部文件名、英文下划线变量名或哈希编号（例如图片文件名或 JSON 文件名）；引用进度来源请用中文“项目施工进度计划”，引用嵌图只写图号与图名。",
     }
     return json.dumps(payload, ensure_ascii=False, indent=2)
 
@@ -375,9 +381,11 @@ def validate_ch5_10(ch_dir: Path) -> Dict[str, Any]:
                 if in_83 and 0 <= name_col < len(cells) and _DEPT_NAME_RE.search(cells[name_col]):
                     issues.append({"chapter": "8", "severity": "WARN", "code": "DEPT_IN_NAME_COL", "detail": f"表8.3-1 姓名列疑似填部门名: {cells[name_col]}"})
         if cno == 9:
-            parts9 = re.split(r"^##\s+9\.3\b", txt, maxsplit=1, flags=re.MULTILINE)
-            seg92 = parts9[0]
-            seg93 = parts9[1] if len(parts9) > 1 else ""
+            parts92 = re.split(r"^##\s+9\.2\b", txt, maxsplit=1, flags=re.MULTILINE)
+            seg92_raw = parts92[1] if len(parts92) > 1 else ""
+            parts93 = re.split(r"^##\s+9\.3\b", seg92_raw, maxsplit=1, flags=re.MULTILINE)
+            seg92 = parts93[0]
+            seg93 = parts93[1] if len(parts93) > 1 else ""
             c92 = len(re.findall(r"^\|\s*\d+\s*\|", seg92, re.MULTILINE))
             m_932 = re.search(r"\*\*表\s*9\.3-2[^\n]*\*\*(.*?)(?=\n###\s+9\.3\.2|\Z)", seg93, re.S)
             blk932 = m_932.group(1) if m_932 else ""
