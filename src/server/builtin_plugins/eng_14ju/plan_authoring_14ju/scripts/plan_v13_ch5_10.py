@@ -700,6 +700,7 @@ def _fetch_mandatory_rag_clauses(
         "06-management.md",
         "07-acceptance.md",
         "08-emergency.md",
+        "10-drawings-calcs.md",
     ):
         p = ch_dir / fn
         if p.is_file():
@@ -1292,7 +1293,60 @@ def run_chapters_5_to_10(
         out_summary[str(cno)] = assemble_chapter_fn(cno, secs, ch_out, run_dir, rag_url, as_of_date)
         print(f"[CH{cno}_ASSEMBLED]", json.dumps(out_summary[str(cno)], ensure_ascii=False), flush=True)
 
-    # Wave 3: Ch9 (live mandatory clauses + industry-control separation + single 表9.3-1 + 8-col 1:1 表9.3-2 sync)
+    # Wave 3a: Ch10 BEFORE Ch9 so Ch9 covers every GB 55xxx cited in Ch10 calculations as well
+    ch10_out = run_dir / "ch10"
+    ch10_out.mkdir(parents=True, exist_ok=True)
+    calcs_txt = "（未提供 calcs_receipt.json：相关风水电/结构/吊装计算书若无原件验算依据，须如实写“待复算/待复核”并记入 issues，严禁编造计算数值或写“满足要求”。）"
+    c_rcp = calcs_receipt_path if (calcs_receipt_path and calcs_receipt_path.is_file()) else (run_dir / "calcs_receipt.json")
+    if c_rcp.is_file():
+        calcs_txt = c_rcp.read_text(encoding="utf-8", errors="ignore")[:6000]
+    inv_txt = _build_ch10_attachment_inventory(catalog, run_dir, schedule_json)
+    ch10_ctx = f"{base_ctx[:2200]}\n\n### 附件与已嵌图真实盘点\n{inv_txt}\n\n### 计算回执 calcs_receipt\n{calcs_txt}"
+    ch10_bp = [
+        {
+            "id": "01-10_1-drawings-list",
+            "heading": "## 10.1 相关施工图纸及附件清单",
+            "instruction": (
+                "列出设计蓝图清单、本方案已嵌图清单、进度横道图、证书核验附件与计算书索引。表格单元格严禁填写“同上”！"
+                "外部 PDF/DWG/XLSX/DOCX 原件未物理嵌入 Word 正文时**统一标注 `[报审合卷附原件]`，严禁虚标 `[已附]`**；仅已嵌进正文 `figures/` 的图片可标 `[正文已嵌图]`。"
+            ),
+        },
+        {
+            "id": "02-10_2-utility-calcs",
+            "heading": "## 10.2 施工供风、供水、供电、通风及排水计算书",
+            "instruction": (
+                "仅按本项目实际需要的临时公用系统编写（地面无爆破工程不强写供风与地下通风计算）；"
+                "若有 calcs_receipt 计算结果则完整照录公式、参数与判据；缺少实测计算输入时诚实写“待复算”并记入 issues，严禁编造数字。"
+            ),
+        },
+        {
+            "id": "03-10_3-struct-lifting-calcs",
+            "heading": "## 10.3 临时结构受力及起重吊装安全计算书",
+            "instruction": (
+                "针对本项目涉及的脚手架/支模/钢构/起重吊装工况给出荷载与复核表；"
+                "无原件计算书或原件计算存在异常时一律标“待复核”并记入 issues，严禁无据写“满足要求”或压低吊车吨位。"
+            ),
+        },
+    ]
+    ch10_secs = pick_sources_fn(
+        10, "第十章 计算书及相关施工图纸", title, as_of_date,
+        file_prompt_rows, file_map, shared_facts_brief,
+        ch10_ctx[:2500], ch10_bp, base_url, api_key, model,
+    )
+    (ch10_out / "ch10_spec.json").write_text(json.dumps(ch10_secs, ensure_ascii=False, indent=2), encoding="utf-8")
+    for sec in ch10_secs:
+        print("[CH10]", json.dumps(
+            run_dual_section_fn(
+                sec, "第十章 计算书及相关施工图纸", title, as_of_date,
+                shared_facts_brief, vc_brief, ch10_ctx,
+                active_libs, rag_url, base_url, api_key, model, ch10_out, resume,
+            ),
+            ensure_ascii=False,
+        ), flush=True)
+    out_summary["10"] = assemble_chapter_fn(10, ch10_secs, ch10_out, run_dir, rag_url, as_of_date)
+    print("[CH10_ASSEMBLED]", json.dumps(out_summary["10"], ensure_ascii=False), flush=True)
+
+    # Wave 3b (pre-Ch2): Ch9 (live mandatory clauses scanning Ch1/3/4-8/10 + official title sync + 8-col 1:1 表9.3-2 sync)
     ch9_out = run_dir / "ch9"
     ch9_out.mkdir(parents=True, exist_ok=True)
     mand_pkt_p = ch9_out / "mand_packet.json"
@@ -1317,7 +1371,7 @@ def run_chapters_5_to_10(
     mand_codes_line = "、".join(mand_pkt["mandatory_codes"]) if mand_pkt["mandatory_codes"] else "（按实时检索核实结果收录）"
     cited_gb55_list = mand_pkt.get("cited_gb55_codes") or []
     cited_gb55_note = (
-        f"\n\n### 前序章节（第1/3/4～8章）已引用的全文强制性通用规范（表9.2-1 必须至少各选 1 条覆盖，严禁漏选！）\n{'、'.join(cited_gb55_list)}"
+        f"\n\n### 前序章节（第1/3/4～8/10章）已引用的全文强制性通用规范（表9.2-1 必须至少各选 1 条覆盖，严禁漏选！）\n{'、'.join(cited_gb55_list)}"
         if cited_gb55_list
         else ""
     )
@@ -1440,59 +1494,6 @@ def run_chapters_5_to_10(
             if base_d == ch_dir:
                 out_summary["9"]["sync_932"] = {"rows_92": c92, "rows_932": c932, "title_fixes": title_fixes}
     print("[CH9_ASSEMBLED]", json.dumps(out_summary["9"], ensure_ascii=False), flush=True)
-
-    # Wave 3: Ch10 (honest [报审合卷附原件] + calcs_receipt.json grounding)
-    ch10_out = run_dir / "ch10"
-    ch10_out.mkdir(parents=True, exist_ok=True)
-    calcs_txt = "（未提供 calcs_receipt.json：相关风水电/结构/吊装计算书若无原件验算依据，须如实写“待复算/待复核”并记入 issues，严禁编造计算数值或写“满足要求”。）"
-    c_rcp = calcs_receipt_path if (calcs_receipt_path and calcs_receipt_path.is_file()) else (run_dir / "calcs_receipt.json")
-    if c_rcp.is_file():
-        calcs_txt = c_rcp.read_text(encoding="utf-8", errors="ignore")[:6000]
-    inv_txt = _build_ch10_attachment_inventory(catalog, run_dir, schedule_json)
-    ch10_ctx = f"{base_ctx[:2200]}\n\n### 附件与已嵌图真实盘点\n{inv_txt}\n\n### 计算回执 calcs_receipt\n{calcs_txt}"
-    ch10_bp = [
-        {
-            "id": "01-10_1-drawings-list",
-            "heading": "## 10.1 相关施工图纸及附件清单",
-            "instruction": (
-                "列出设计蓝图清单、本方案已嵌图清单、进度横道图、证书核验附件与计算书索引。表格单元格严禁填写“同上”！"
-                "外部 PDF/DWG/XLSX/DOCX 原件未物理嵌入 Word 正文时**统一标注 `[报审合卷附原件]`，严禁虚标 `[已附]`**；仅已嵌进正文 `figures/` 的图片可标 `[正文已嵌图]`。"
-            ),
-        },
-        {
-            "id": "02-10_2-utility-calcs",
-            "heading": "## 10.2 施工供风、供水、供电、通风及排水计算书",
-            "instruction": (
-                "仅按本项目实际需要的临时公用系统编写（地面无爆破工程不强写供风与地下通风计算）；"
-                "若有 calcs_receipt 计算结果则完整照录公式、参数与判据；缺少实测计算输入时诚实写“待复算”并记入 issues，严禁编造数字。"
-            ),
-        },
-        {
-            "id": "03-10_3-struct-lifting-calcs",
-            "heading": "## 10.3 临时结构受力及起重吊装安全计算书",
-            "instruction": (
-                "针对本项目涉及的脚手架/支模/钢构/起重吊装工况给出荷载与复核表；"
-                "无原件计算书或原件计算存在异常时一律标“待复核”并记入 issues，严禁无据写“满足要求”或压低吊车吨位。"
-            ),
-        },
-    ]
-    ch10_secs = pick_sources_fn(
-        10, "第十章 计算书及相关施工图纸", title, as_of_date,
-        file_prompt_rows, file_map, shared_facts_brief,
-        ch10_ctx[:2500], ch10_bp, base_url, api_key, model,
-    )
-    (ch10_out / "ch10_spec.json").write_text(json.dumps(ch10_secs, ensure_ascii=False, indent=2), encoding="utf-8")
-    for sec in ch10_secs:
-        print("[CH10]", json.dumps(
-            run_dual_section_fn(
-                sec, "第十章 计算书及相关施工图纸", title, as_of_date,
-                shared_facts_brief, vc_brief, ch10_ctx,
-                active_libs, rag_url, base_url, api_key, model, ch10_out, resume,
-            ),
-            ensure_ascii=False,
-        ), flush=True)
-    out_summary["10"] = assemble_chapter_fn(10, ch10_secs, ch10_out, run_dir, rag_url, as_of_date)
-    print("[CH10_ASSEMBLED]", json.dumps(out_summary["10"], ensure_ascii=False), flush=True)
 
     val_rep = validate_ch5_10(ch_dir)
     (run_dir / "ch5_10_validation.json").write_text(json.dumps(val_rep, ensure_ascii=False, indent=2), encoding="utf-8")
