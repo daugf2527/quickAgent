@@ -60,7 +60,8 @@ def _build_ch5_blueprint(project_profile: Dict[str, Any]) -> List[Dict[str, str]
           "id": "02-5_1_6-safety-tech",
           "heading": "### 5.1.6 安全保证措施",
           "instruction": (
-              "详写现场通用+专项安全技术防线（无字数上限）：劳动保护、TN-S 施工用电（一机一闸一漏一箱、末级≤30mA/≤0.1s）、"
+              "详写现场通用+专项安全技术防线（无字数上限）：必须专设“劳动保护与个体防护”（统一采购发放合格劳保用品、严禁自购），"
+              "并完整覆盖 TN-S 施工用电（一机一闸一漏一箱、末级≤30mA/≤0.1s）、"
               "电气防火与消防（严禁卤代烷，配 ABC 干粉/CO2 灭火器，临建 A 级阻燃）、照明安全（区分局部照明≤36V/24V/12V 与动力 380V/220V）、"
               "车辆运输、特种设备与起重安全、氧气乙炔（瓶距≥5m、明火≥10m、回火防止器）、有害气体监测及通风降尘（禁用“有限空间/受限空间”术语）、"
               "施工排水与防汛、高处作业与脚手架（附现行规范风速停工阈值）、作业票、机械安全、应急消防物品、人机料法环验证、危大旁站与停复工双控条件。"
@@ -478,7 +479,17 @@ def run_chapters_5_to_10(
     ch9_out.mkdir(parents=True, exist_ok=True)
     mand_rag_txt, _all_codes = _fetch_mandatory_rag_clauses(ch_dir, rag_url, as_of_date, active_libs, ch4_h2_list)
     real_secs_list = _extract_ch4_8_headings(ch_dir)
+    cited_gb55 = sorted(
+        {
+            re.sub(r"\s+", " ", m.group(0)).strip()
+            for fn in ("01-overview.md", "03-construction-plan.md", "04-process.md", "05-guarantee.md", "07-acceptance.md", "08-emergency.md")
+            if (ch_dir / fn).is_file()
+            for m in re.finditer(r"GB\s*55\d{3}-\d{4}", (ch_dir / fn).read_text(encoding="utf-8", errors="ignore"))
+        }
+    )
+    gb55_line = "、".join(cited_gb55) if cited_gb55 else "（按实际检索结果收录）"
     ch9_ctx = (
+        f"### 前序章节已引全文强制通用规范（表9.2-1 必须逐部覆盖至少一条具体条文号，严禁写“全文”！）\n{gb55_line}\n\n"
         "### 第 4～8 章真实小节号清单（表9.2-1 落实章节必须从此选取）\n"
         + "\n".join(f"- {h}" for h in real_secs_list[:60])
         + f"\n\n### 实时 rag-go 强制性条文检索原文（严禁编造条号或收入废止/推荐性条文）\n{mand_rag_txt[:6500]}"
@@ -494,7 +505,7 @@ def run_chapters_5_to_10(
             "heading": "## 9.2 强制性条文识别",
             "instruction": (
                 "输出 `## 9.2 强制性条文识别`（1～2 句导语 + `**表9.2-1 强制性条文识别表**`："
-                "序号|规范名称及编号|条文号|强制性条文内容|落实章节，一条一行，仅收上方检索原文已核实且现行有效的真强条，禁止收推荐性或废止标准）"
+                "序号|规范名称及编号|条文号|强制性条文内容|落实章节，**一条具体条文独立一行，条文号必须是数字条号如 3.4.6，严禁写“全文”或打包多条！** 仅收上方检索原文已核实且现行有效的真强条，并逐部覆盖前序章节已引的 GB 55xxx 通用规范）"
                 "和 `## 9.3 工程施工强制性条文执行`（含 `### 9.3.1 强制性条文检查` + `**表9.3-1 强制性条文执行检查人员表**`："
                 "部门|姓名|岗位|联系电话|备注，以及 `### 9.3.2 不符合强条的处置措施`；表9.3-2 会由程序与表9.2-1 确定性 1:1 同步生成且结论固定填 `施工过程逐项检查签认`）。"
             ),
@@ -540,7 +551,7 @@ def run_chapters_5_to_10(
             "id": "01-10_1-drawings-list",
             "heading": "## 10.1 相关施工图纸及附件清单",
             "instruction": (
-                "列出设计蓝图清单、本方案已嵌图清单、进度横道图、证书核验附件与计算书索引。"
+                "列出设计蓝图清单、本方案已嵌图清单、进度横道图、证书核验附件与计算书索引。表格单元格严禁填写“同上”！"
                 "外部 PDF/DWG/XLSX/DOCX 原件未物理嵌入 Word 正文时**统一标注 `[报审合卷附原件]`，严禁虚标 `[已附]`**；仅已嵌进正文 `figures/` 的图片可标 `[正文已嵌图]`。"
             ),
         },

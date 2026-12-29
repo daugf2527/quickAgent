@@ -80,13 +80,11 @@
       ],
       "json_file": "scaffolding.json",
       "md_file": "scaffolding.md",
-      "clauses_count": 5,
+      "clauses_count": 3,
       "standards": [
         "DL/T 5407-2019",
         "JGJ 130-2011",
-        "JGJ/T 231-2021",
-        "SL 401-2007",
-        "SL 721-2015"
+        "JGJ/T 231-2021"
       ],
       "verified_as_of": "2026-12-29",
       "verified_active_only": true
@@ -166,8 +164,7 @@
         "DL/T 5210.1-2021",
         "DL/T 5370-2017",
         "DL/T 5889-2024",
-        "SL 398-2007",
-        "SL 721-2015"
+        "GB 50343-2012"
       ],
       "verified_as_of": "2026-12-29",
       "verified_active_only": true
@@ -187,14 +184,13 @@
       ],
       "json_file": "safety_monitoring.json",
       "md_file": "safety_monitoring.md",
-      "clauses_count": 6,
+      "clauses_count": 5,
       "standards": [
         "DL/T 5099-2026",
         "DL/T 5863-2023",
         "GB 50739-2011",
         "GB 55018-2021",
-        "JGJ 300-2013",
-        "SL/T 551-2024"
+        "JGJ 300-2013"
       ],
       "verified_as_of": "2026-12-29",
       "verified_active_only": true

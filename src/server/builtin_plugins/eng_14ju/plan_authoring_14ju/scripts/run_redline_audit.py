@@ -1935,17 +1935,24 @@ def main() -> None:
             seen_cp: set[tuple[str, str]] = set()
             char_nums: list[str] = []
             seen_cn: set[str] = set()
+            # Skip citation/bibliography/index/clause columns and strip standard codes so years & clause IDs
+            # are never mistaken for fabricated engineering tolerance numbers.
+            skip_col_rx = re.compile(r"(?:标准|规范|依据|条文号|对应章节|落实章节|文件|文号|编号|名称)")
+            skip_cols = {ci_h for ci_h, h_txt in enumerate(hdr_tb) if skip_col_rx.search(h_txt)}
+            if len(hdr_tb) > 0 and len(skip_cols) >= len(hdr_tb) - 1:
+                continue
             for drow in t_rows[1:]:
                 row_has_b = bool(re.search(r"\bB\b", " ".join(drow)))
                 for ci_d, cell_d in enumerate(drow):
-                    if ci_d == 0 and idx_is_seq:
+                    if (ci_d == 0 and idx_is_seq) or ci_d in skip_cols:
                         continue
-                    for mp_rng in re.finditer(r"(\d+(?:\.\d+)?)\s*[～~—–\-]\s*(\d+(?:\.\d+)?)", cell_d):
+                    cell_clean = std_code_table_rx.sub(" ", cell_d)
+                    for mp_rng in re.finditer(r"(\d+(?:\.\d+)?)\s*[～~—–\-]\s*(\d+(?:\.\d+)?)", cell_clean):
                         a_n, b_n = _norm_num_token(mp_rng.group(1)), _norm_num_token(mp_rng.group(2))
                         if (a_n, b_n) not in seen_cp and ("." in a_n or "." in b_n or int(float(b_n)) >= 20):
                             seen_cp.add((a_n, b_n))
                             char_pairs.append((a_n, b_n))
-                    for mn in re.finditer(r"(?<![A-Za-z0-9.])(\d+\.\d+|\d{2,4})(?![A-Za-z0-9.])", cell_d):
+                    for mn in re.finditer(r"(?<![A-Za-z0-9.])(\d+\.\d+|\d{2,4})(?![A-Za-z0-9.])", cell_clean):
                         raw_nt = mn.group(1)
                         if "." not in raw_nt and int(raw_nt) < 20:
                             continue

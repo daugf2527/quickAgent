@@ -28,7 +28,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -341,6 +341,126 @@ def _load_exemplar_text(sec: Dict[str, Any]) -> str:
     return ep.read_text(encoding="utf-8", errors="ignore")[:3200]
 
 
+def load_industry_blocked_patterns(industry: str) -> List[Dict[str, str]]:
+    """Load industry-scoped blocked regex rules from the SSOT `rules/compliance-redlines.json`."""
+    rp = SCRIPT_DIR.parent / "rules" / "compliance-redlines.json"
+    if not rp.is_file():
+        return []
+    try:
+        data = json.loads(rp.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    out: List[Dict[str, str]] = []
+    for rset in (data.get("ruleSets") or {}).values():
+        for rule in rset.get("rules") or []:
+            for bp in rule.get("blockedPatterns") or []:
+                apps = bp.get("appliesToIndustries") or ["*"]
+                if "*" not in apps and industry not in apps:
+                    continue
+                if bp.get("allowNegation"):
+                    continue
+                pat = str(bp.get("pattern") or "").strip()
+                if pat:
+                    out.append({"pattern": pat, "reason": str(bp.get("reason") or "")})
+    return out
+
+
+def format_industry_rules_brief(industry: str) -> str:
+    """Render SSOT industry redlines dynamically for LLM prompts (zero hardcoded standard codes)."""
+    pats = load_industry_blocked_patterns(industry)
+    if not pats:
+        return "（无额外行业禁用规则）"
+    return "\n".join(f"- 禁用模式 `{p['pattern']}`：{p['reason']}" for p in pats)
+
+
+def filter_craft_cards_live(
+    cards: List[Dict[str, Any]],
+    rag_url: str,
+    as_of_date: str,
+    industry: str = "pumped_storage_power",
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, str]]]:
+    """Validate EVERY cached craft-card clause live against `rag-go` `check-batch` & SSOT industry rules.
+
+    Automatically drops any clause whose standard is no longer `active`, has an abolished/upcoming alert,
+    or matches `compliance-redlines.json` `blockedPatterns` for `industry`. Zero stale static cards!
+    """
+    if not cards:
+        return [], []
+    cdir = SCRIPT_DIR.parent / "references" / "craft_cards"
+    blocked = [
+        (re.compile(p["pattern"]), p["reason"])
+        for p in load_industry_blocked_patterns(industry)
+    ]
+    loaded: List[Dict[str, Any]] = []
+    all_codes: set = set()
+    for c in cards:
+        jp = cdir / str(c.get("json_file") or "")
+        if jp.is_file():
+            try:
+                obj = json.loads(jp.read_text(encoding="utf-8"))
+                clauses = obj.get("clauses") or []
+                for cl in clauses:
+                    sc = str(cl.get("standard_code") or "").strip()
+                    if sc:
+                        all_codes.add(sc)
+                loaded.append({**c, "clauses": clauses})
+            except Exception:
+                continue
+        else:
+            for cl in c.get("clauses") or []:
+                sc = str(cl.get("standard_code") or "").strip()
+                if sc:
+                    all_codes.add(sc)
+            loaded.append(dict(c))
+
+    active_norm: set = set()
+    abolished_norm: set = set()
+    upcoming_norm: set = set()
+    live_ok = False
+    if all_codes and rag_url:
+        try:
+            ledger = base_runner.rag_check_batch(rag_url, sorted(all_codes), as_of_date)
+            live_ok = True
+            for al in ledger.get("abolished_alerts") or []:
+                abolished_norm.add(re.sub(r"\s+", "", str(al.get("standard_code") or "")).upper())
+            for un in ledger.get("upcoming_notices") or []:
+                uc = str(un.get("standard_code") or "").strip()
+                if uc:
+                    upcoming_norm.add(re.sub(r"\s+", "", uc).upper())
+            for rec in ledger.get("lifecycle_records") or []:
+                if rec.get("match_kind") != "exact" or rec.get("superseded_by"):
+                    continue
+                nc = re.sub(r"\s+", "", str(rec.get("standard_code") or "")).upper()
+                st = str(rec.get("registry_norm_status") or rec.get("norm_status") or "").lower()
+                if st == "active":
+                    active_norm.add(nc)
+        except Exception as exc:
+            print(f"[CRAFT_CARDS_LIVE_FAIL] {exc} -> dropping cached cards for safety", flush=True)
+            return [], [{"reason": f"rag_check_batch_failed:{exc}"}]
+
+    kept_cards: List[Dict[str, Any]] = []
+    dropped: List[Dict[str, str]] = []
+    for c in loaded:
+        kept_clauses: List[Dict[str, Any]] = []
+        for cl in c.get("clauses") or []:
+            sc = str(cl.get("standard_code") or "").strip()
+            nc = re.sub(r"\s+", "", sc).upper()
+            snip = str(cl.get("snippet") or "")
+            if any(rx.search(sc) or rx.search(snip) for rx, _ in blocked):
+                dropped.append({"card": str(c.get("id") or ""), "code": sc, "reason": "industry_blocked"})
+                continue
+            if live_ok and (nc in abolished_norm or nc in upcoming_norm or nc not in active_norm):
+                dropped.append({"card": str(c.get("id") or ""), "code": sc, "reason": "not_live_active"})
+                continue
+            kept_clauses.append(cl)
+        if kept_clauses:
+            ncard = dict(c)
+            ncard["clauses"] = kept_clauses
+            ncard["use_inline_clauses"] = True
+            kept_cards.append(ncard)
+    return kept_cards, dropped
+
+
 def _load_craft_cards_index(craft_dir: Optional[Path] = None) -> List[Dict[str, Any]]:
     cdir = craft_dir or (SCRIPT_DIR.parent / "references" / "craft_cards")
     idx_p = cdir / "index.json"
@@ -354,9 +474,9 @@ def _load_craft_cards_index(craft_dir: Optional[Path] = None) -> List[Dict[str, 
 
 
 def match_craft_cards_brief(query_text: str, cards: List[Dict[str, Any]], max_cards: int = 2, max_chars: int = 2600) -> str:
-    """Match RAG-verified standard craft cards by keyword overlap; returns empty note when none match."""
+    """Match live-verified standard craft cards by keyword overlap; returns empty note when none match."""
     if not cards or not (query_text or "").strip():
-        return "（暂未启用匹配的标准工艺卡，以实时检索规范原文为准）"
+        return "（未启用预制标准工艺卡，完全以本次实时 rag-go 检索原文为准）"
     q = query_text
     scored: List[Any] = []
     for c in cards:
@@ -370,15 +490,16 @@ def match_craft_cards_brief(query_text: str, cards: List[Dict[str, Any]], max_ca
     blocks: List[str] = []
     used = 0
     for _score, c in scored[:max_cards]:
-        md_rel = str(c.get("md_file") or "").strip()
-        md_p = (SCRIPT_DIR.parent / "references" / "craft_cards" / md_rel) if md_rel else None
-        if md_p and md_p.is_file():
-            txt = md_p.read_text(encoding="utf-8", errors="ignore").strip()
-        else:
+        if c.get("use_inline_clauses") or not c.get("md_file"):
             txt = f"### {c.get('title', '')}\n" + "\n".join(
-                f"- [{it.get('standard_code', '')}|p.{it.get('page_start', '')}] {it.get('snippet', '')}"
+                f"- [{it.get('standard_code', '')} | {it.get('standard_name', '')} | p.{it.get('page_start', '')}] {it.get('snippet', '')}"
                 for it in (c.get("clauses") or [])[:4]
             )
+        else:
+            md_p = SCRIPT_DIR.parent / "references" / "craft_cards" / str(c["md_file"])
+            txt = md_p.read_text(encoding="utf-8", errors="ignore").strip() if md_p.is_file() else ""
+        if not txt:
+            continue
         seg = txt[:max(600, max_chars - used)]
         blocks.append(seg)
         used += len(seg)
@@ -591,6 +712,8 @@ def main() -> int:
     ap.add_argument("--export-docx", action="store_true", help="Export dual Word deliverables (implies --assemble)")
     ap.add_argument("--title", default="", help="Optional Word title override (defaults to spec project_name)")
     ap.add_argument("--org", default="", help="Optional compiling organization name for Word cover")
+    ap.add_argument("--industry", default="pumped_storage_power", help="Industry profile for live redline/card filtering")
+    ap.add_argument("--no-craft-cards", action="store_true", help="Skip cached craft_cards completely (pure live rag-go retrieval)")
     args = ap.parse_args()
 
     spec = json.loads(Path(args.spec).read_text(encoding="utf-8"))
@@ -604,8 +727,16 @@ def main() -> int:
     active_libs = base_runner.fetch_controlled_libraries(args.rag_url, lib_override)
     vc_brief = _load_version_conflicts_brief(spec)
     sf_brief = _load_shared_facts_brief(spec)
-    craft_cards = _load_craft_cards_index()
-    print(f"[V13] model={model} sections={len(spec['sections'])} libs={active_libs} craft_cards={len(craft_cards)}", flush=True)
+    ind_rules_brief = format_industry_rules_brief(args.industry)
+    if args.no_craft_cards or (spec.get("blind_no_exemplar") and not spec.get("force_craft_cards")):
+        craft_cards: List[Dict[str, Any]] = []
+        print("[CRAFT_CARDS_SKIPPED] strict blind or --no-craft-cards active (pure live rag-go)", flush=True)
+    else:
+        raw_cards = _load_craft_cards_index()
+        craft_cards, dropped_cc = filter_craft_cards_live(raw_cards, args.rag_url, as_of_date, args.industry)
+        if dropped_cc:
+            print(f"[CRAFT_CARDS_LIVE_DROPPED] {json.dumps(dropped_cc, ensure_ascii=False)}", flush=True)
+    print(f"[V13] model={model} sections={len(spec['sections'])} libs={active_libs} craft_cards={len(craft_cards)} industry={args.industry}", flush=True)
 
     sys_p = (
         "你是中国水电十四局经验丰富的总工，编写专项施工方案的一个小节。\n"
@@ -684,6 +815,7 @@ def main() -> int:
             f"## 经核验标准工艺卡（仅现行有效规范原文，引用前仍须核对本项目适用范围）\n{craft_txt}\n\n"
             f"## 一手原件内容\n{excerpts_txt[:excerpts_budget]}\n\n"
             f"## 写前规范台账（现行/替代唯一口径）\n{pre_ledger_txt[:4000]}\n\n"
+            f"## 行业禁用规范与术语红线（源自规则真源，严禁违反）\n{ind_rules_brief}\n\n"
             f"## 实时规范检索原文\n{rag_txt[:8000]}\n\n"
             f"## 必含要点\n{mc_txt}\n"
         )

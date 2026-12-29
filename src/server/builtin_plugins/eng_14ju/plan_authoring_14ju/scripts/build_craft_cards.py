@@ -27,6 +27,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import run_ch4_v11_ab as base_runner  # noqa: E402
+import run_ch4_v13_proto as v13_ch4  # noqa: E402
 
 # Generic supplier/gas-pipe boilerplate leak guard + narrow-domain scope guard (zero project/std hardcoding)
 BOILERPLATE_LEAK_TOKENS = ("来气方向", "劳动局", "燃气管道")
@@ -155,10 +156,20 @@ def _render_card_md(card: Dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def build_cards(rag_url: str, as_of_date: str, out_dir: Path, libraries: List[str], top_k: int = 4) -> Dict[str, Any]:
+def build_cards(
+    rag_url: str,
+    as_of_date: str,
+    out_dir: Path,
+    libraries: List[str],
+    top_k: int = 4,
+    industry: str = "pumped_storage_power",
+) -> Dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
     raw_hits_by_mod: Dict[str, List[Dict[str, Any]]] = {}
     all_codes: set = set()
+    blocked_pats = [
+        re.compile(p["pattern"]) for p in v13_ch4.load_industry_blocked_patterns(industry)
+    ]
 
     for mod in CRAFT_MODULES:
         collected: List[Dict[str, Any]] = []
@@ -176,6 +187,8 @@ def build_cards(rag_url: str, as_of_date: str, out_dir: Path, libraries: List[st
                     continue
                 codes = _extract_codes(m)
                 if not codes:
+                    continue
+                if any(rx.search(c) for rx in blocked_pats for c in codes) or any(rx.search(snip) for rx in blocked_pats):
                     continue
                 sig = (str(m.get("filename") or ""), str(m.get("page_start") or ""), snip[:80])
                 if sig in seen_sig:
@@ -275,11 +288,12 @@ def main() -> int:
     ap.add_argument("--out-dir", default=str(PLAN_ROOT / "references" / "craft_cards"))
     ap.add_argument("--libraries", default="")
     ap.add_argument("--top-k", type=int, default=6)
+    ap.add_argument("--industry", default="pumped_storage_power", help="Industry profile for SSOT blockedPatterns filter")
     args = ap.parse_args()
 
     lib_override = [x.strip() for x in args.libraries.split(",") if x.strip()]
     libs = base_runner.fetch_controlled_libraries(args.rag_url, lib_override)
-    idx = build_cards(args.rag_url, args.as_of_date, Path(args.out_dir), libs, top_k=args.top_k)
+    idx = build_cards(args.rag_url, args.as_of_date, Path(args.out_dir), libs, top_k=args.top_k, industry=args.industry)
     print(json.dumps(idx, ensure_ascii=False, indent=2))
     return 0
 

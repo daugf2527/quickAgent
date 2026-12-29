@@ -712,7 +712,9 @@ def main() -> int:
     ap.add_argument("--no-auto-figures", action="store_true", help="Skip automatic Chinese flowchart rendering and blueprint cropping")
     ap.add_argument("--org", default="")
     ap.add_argument("--exclude-case-id", default="", help="Exclude case IDs from toc_case_bank.json (leave-one-out blind tests)")
-    ap.add_argument("--blind-no-exemplar", action="store_true", help="Disable all style exemplars under references/exemplars/ for strict zero-prior blind tests")
+    ap.add_argument("--blind-no-exemplar", action="store_true", help="Disable style exemplars AND cached craft cards for strict zero-prior blind tests")
+    ap.add_argument("--no-craft-cards", action="store_true", help="Skip cached craft_cards completely (pure live rag-go retrieval)")
+    ap.add_argument("--industry", default="pumped_storage_power", help="Industry profile for SSOT redline & live craft-card filtering")
     ap.add_argument("--chapters", default="1-4", help="Target chapter range: '1-4' (default) or '1-10'")
     ap.add_argument("--full-10", action="store_true", help="Run full 10-chapter V13 pipeline (alias for --chapters 1-10)")
     ap.add_argument("--calcs-receipt", default="", help="Optional calcs_receipt.json path for Chapter 10")
@@ -741,6 +743,8 @@ def main() -> int:
     active_libs = base_runner.fetch_controlled_libraries(args.rag_url, lib_override)
     vc_path = ingest_dir / "version_conflicts.json"
     vc_brief = v13_ch4._load_version_conflicts_brief({"version_conflicts_path": str(vc_path) if vc_path.is_file() else ""})
+    ind_rules_brief = v13_ch4.format_industry_rules_brief(args.industry)
+    vc_brief = f"{vc_brief}\n\n### 行业禁用规范与术语红线（源自规则真源，严禁引用）\n{ind_rules_brief}"
 
     # Generic schedule extraction (zero project/company/filename hardcoding)
     sched_json_path = Path(args.schedule_json) if args.schedule_json else (ingest_dir / "schedule_nodes.json")
@@ -799,8 +803,11 @@ def main() -> int:
             sys.executable, str(SCRIPT_DIR / "run_ch4_v13_proto.py"),
             "--spec", str(ch4_dir / "ch4_v13_spec.json"),
             "--config-dir", args.config_dir, "--rag-url", args.rag_url,
+            "--industry", args.industry,
             "--concurrency", str(args.concurrency), "--assemble",
         ]
+        if args.no_craft_cards or args.blind_no_exemplar:
+            cmd_run.append("--no-craft-cards")
         if args.resume:
             cmd_run.append("--resume")
         subprocess.run(cmd_run, check=True)

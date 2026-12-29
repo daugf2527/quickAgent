@@ -578,7 +578,7 @@ def run_verification(
             add("RL-CH9-CHECK-ROW-MISMATCH", "HARD_FAIL", mand_fname, f"识别表{len(mand_rows)}行 vs 检查表{len(check_rows)}行", "强条识别表与执行检查表行数不一致，必须1:1对应闭合！")
         else:
             mismatches = []
-            for idx_c, (r_id, r_ck) in enumerate(zip(mand_rows, check_rows, strict=False), 1):
+            for idx_c, (r_id, r_ck) in enumerate(zip(mand_rows, check_rows), 1):  # noqa: B905
                 if r_id["normCode"] != r_ck["normCode"] or (r_ck["clauseNo"] and r_id["clauseNo"] != r_ck["clauseNo"]):
                     mismatches.append(f"第{idx_c}行({r_id['normCode']} {r_id['clauseNo']} != {r_ck['normCode']} {r_ck['clauseNo']})")
             if mismatches:
