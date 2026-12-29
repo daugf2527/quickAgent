@@ -401,6 +401,8 @@ impl QuickAgentApp {
             history_selected_date: None,
             lightbox: None,
             image_menu_anchor: iced::Point::ORIGIN,
+            last_left_press: iced::Point::ORIGIN,
+            row_menu_anchor: iced::Point::ORIGIN,
             image_menu: None,
             memory_diag,
             usage_stats: UsageStatsState::default(),
@@ -790,6 +792,12 @@ impl QuickAgentApp {
             let seconds = if self.hub.open { 2 } else { 8 };
             subscriptions.push(time::every(Duration::from_secs(seconds)).map(|_| Message::Hub(HubAction::Tick)));
         }
+        if self.hub.share_active() {
+            subscriptions.push(
+                time::every(Duration::from_millis(120))
+                    .map(|_| Message::Hub(HubAction::SharePoll)),
+            );
+        }
         if self.state.client.as_ref().is_some_and(|c| c.is_embedded()) {
             // No polling or mirrored document: hand each RPC to the ordinary Elm update loop.
             subscriptions.push(Subscription::run(|| {
@@ -1080,14 +1088,26 @@ impl QuickAgentApp {
         if let Some(tree_menu) = views::editor::view_tree_context_menu(&self.state, p) {
             layers.push(tree_menu);
         }
+        if let Some(proj_menu) = views::sidebar::view_project_menu_overlay(&self.state, p) {
+            layers.push(proj_menu);
+        }
         if let Some(code_menu) = views::editor::view_code_context_menu(&self.state, p) {
             layers.push(code_menu);
         }
         if let Some(tab_menu) = views::editor::view_tab_context_menu(&self.state, p) {
             layers.push(tab_menu);
         }
+        if let Some(host_bar) = views::hub_share::view_host_share_overlay(&self.hub, p) {
+            layers.push(host_bar);
+        }
         if self.hub.open {
             layers.push(views::hub::overlay(&self.hub, p));
+        }
+        if let Some(notif_cards) = views::hub_inbox::view_hub_notifications(&self.hub, p) {
+            layers.push(notif_cards);
+        }
+        if let Some(msg_menu) = views::hub_inbox::view_msg_context_menu(&self.hub, p) {
+            layers.push(msg_menu);
         }
         stack(layers).into()
     }

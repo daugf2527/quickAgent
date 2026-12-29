@@ -18,6 +18,7 @@ pub(crate) use config::{
 pub(super) use config::{agent_api, default_api_type};
 #[allow(unused_imports)]
 pub(crate) use plugin_routes::{poll_studio_actions, push_studio_action};
+pub(crate) use hub::{HubSecurityConfig, run_standalone as run_hub_only};
 pub(crate) use settings_api::probe_default_image_input;
 
 use axum::{

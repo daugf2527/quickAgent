@@ -29,7 +29,10 @@ mod update_excel_ext;
 mod update_git_daily;
 mod update_import;
 mod update_hub;
+mod update_hub_inbox;
+mod update_hub_share;
 pub(crate) use update_hub::Hub;
+pub(crate) use update_hub_share::{GuestShareSession, HostShareSession};
 mod update_markdown;
 mod update_medical;
 mod update_nes;
@@ -286,6 +289,7 @@ impl QuickAgentApp {
                 | Message::ToggleRowMenu(..)
                 | Message::OpenRenameDialog(..)
                 | Message::RevealProject(..)
+                | Message::CopyProjectPath(..)
                 | Message::RenameDraftChanged(..)
                 | Message::CloseRenameDialog
                 | Message::SubmitRenameDialog
@@ -341,6 +345,7 @@ impl QuickAgentApp {
                 | Message::RelaunchApp
                 | Message::OpenDirInOs(..)
                 | Message::ImageMenuAnchor(..)
+                | Message::PointerPressAnchor(..)
                 | Message::ImageMenu(..)
                 | Message::ImageMenuAction(..)
                 | Message::ImageCopied(..)

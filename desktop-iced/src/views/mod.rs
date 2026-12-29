@@ -1,5 +1,7 @@
 pub mod chat;
 pub mod hub;
+pub mod hub_inbox;
+pub mod hub_share;
 pub mod event_tree;
 pub mod db;
 pub mod editor;

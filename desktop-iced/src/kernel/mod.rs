@@ -4,6 +4,7 @@
 mod tests;
 
 pub(crate) mod hub;
+pub(crate) mod hub_share;
 pub(crate) mod hub_voice;
 
 pub use qa_iced_kernel::*;

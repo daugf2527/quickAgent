@@ -207,6 +207,99 @@ impl Drop for IsolatedDirGuard {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
+struct HubOnlyOptions {
+    bind: SocketAddr,
+    db_path: PathBuf,
+    invite_code: Option<String>,
+    trust_proxy: bool,
+    allowed_origins: Vec<String>,
+}
+
+fn parse_hub_only_options(args: &[String]) -> anyhow::Result<Option<HubOnlyOptions>> {
+    if !args.iter().any(|arg| arg == "--hub-only") {
+        return Ok(None);
+    }
+    let mut bind_raw = env::var("QUICKAGENT_HUB_BIND").unwrap_or_else(|_| "0.0.0.0:41201".into());
+    let mut db_path = env::var("QUICKAGENT_HUB_DB")
+        .ok()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| ai_proxy::config_dir().join("hub-v1.sqlite3"));
+    let mut invite_code = env::var("QUICKAGENT_HUB_INVITE_CODE")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let mut trust_proxy = env::var("QUICKAGENT_HUB_TRUST_PROXY")
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+    let mut allowed_origins: Vec<String> = env::var("QUICKAGENT_HUB_ALLOWED_ORIGIN")
+        .ok()
+        .map(|v| {
+            v.split(',')
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--bind" => {
+                i += 1;
+                bind_raw = args
+                    .get(i)
+                    .ok_or_else(|| anyhow::anyhow!("--bind requires an ip:port address"))?
+                    .clone();
+            }
+            "--hub-db" => {
+                i += 1;
+                let value = args
+                    .get(i)
+                    .ok_or_else(|| anyhow::anyhow!("--hub-db requires a sqlite file path"))?;
+                db_path = PathBuf::from(value);
+            }
+            "--hub-invite-code" => {
+                i += 1;
+                let value = args
+                    .get(i)
+                    .ok_or_else(|| anyhow::anyhow!("--hub-invite-code requires a non-empty code"))?;
+                let trimmed = value.trim();
+                anyhow::ensure!(!trimmed.is_empty(), "--hub-invite-code cannot be empty");
+                invite_code = Some(trimmed.to_owned());
+            }
+            "--hub-trust-proxy" => {
+                trust_proxy = true;
+            }
+            "--hub-allowed-origin" => {
+                i += 1;
+                let value = args
+                    .get(i)
+                    .ok_or_else(|| anyhow::anyhow!("--hub-allowed-origin requires an origin URL"))?;
+                for origin in value.split(',') {
+                    let t = origin.trim();
+                    if !t.is_empty() {
+                        allowed_origins.push(t.to_owned());
+                    }
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    let bind: SocketAddr = bind_raw
+        .parse()
+        .map_err(|e| anyhow::anyhow!("invalid --bind address `{bind_raw}`: {e}"))?;
+    Ok(Some(HubOnlyOptions {
+        bind,
+        db_path,
+        invite_code,
+        trust_proxy,
+        allowed_origins,
+    }))
+}
+
+#[derive(Debug, Clone)]
 struct CloudOptions {
     bind: SocketAddr,
     workspace_dir: Option<PathBuf>,
@@ -275,8 +368,13 @@ pub fn run_cli() -> anyhow::Result<()> {
     crate::tools::sys_info::mark_process_started();
     let args: Vec<String> = env::args().collect();
     let cwd = env::current_dir()?;
-    let isolated = parse_isolated_options(&args, &cwd)?;
-    let cloud = if isolated.is_none() {
+    let hub_only = parse_hub_only_options(&args)?;
+    let isolated = if hub_only.is_none() {
+        parse_isolated_options(&args, &cwd)?
+    } else {
+        None
+    };
+    let cloud = if hub_only.is_none() && isolated.is_none() {
         parse_cloud_options(&args, &cwd)?
     } else {
         None
@@ -319,14 +417,44 @@ pub fn run_cli() -> anyhow::Result<()> {
 
     crate::memory_trim::runtime_builder()
         .build()?
-        .block_on(async_main(isolated, cloud))
+        .block_on(async_main(hub_only, isolated, cloud))
 }
 
 async fn async_main(
+    hub_only: Option<HubOnlyOptions>,
     isolated: Option<IsolatedOptions>,
     cloud: Option<CloudOptions>,
 ) -> anyhow::Result<()> {
     tracing_subscriber::fmt().with_timer(ChinaTime).init();
+    if let Some(opts) = hub_only {
+        use std::io::Write;
+        crate::tools::sys_info::set_launch_mode("hub-only", false);
+        let listener = TcpListener::bind(opts.bind).await?;
+        let bound = listener.local_addr()?;
+        crate::tools::sys_info::set_listen_addr(bound);
+        let invite_gate = if opts.invite_code.is_some() {
+            "enabled (invite code required for /register)"
+        } else {
+            "disabled (open registration)"
+        };
+        println!("QuickAgent Hub Relay (--hub-only) listening on http://{bound}/agent/hub/v2/");
+        println!("Database: {}", opts.db_path.display());
+        println!("Registration invite gate: {invite_gate}");
+        println!("Trust reverse-proxy IP headers: {}", opts.trust_proxy);
+        println!("Agent/File/Workspace routes: DISABLED (pure relay mode)");
+        std::io::stdout().flush()?;
+        return ai_proxy::run_hub_only(
+            listener,
+            &opts.db_path,
+            ai_proxy::HubSecurityConfig {
+                invite_code: opts.invite_code,
+                trust_proxy: opts.trust_proxy,
+                allowed_origins: opts.allowed_origins,
+                rate_limits_enabled: true,
+            },
+        )
+        .await;
+    }
     if isolated.is_none() {
         match ai_proxy::import_dsh_config(&ai_proxy::config_dir()) {
             Ok(Some(from)) => info!(from = %from.display(), to = %ai_proxy::config_dir().display(), "imported the DSH configuration"),

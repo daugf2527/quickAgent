@@ -1,4 +1,5 @@
-use super::*;
+use super::{security::HubSecurity, *};
+use axum::Extension;
 
 #[derive(Deserialize)]
 pub(super) struct Code {
@@ -46,9 +47,16 @@ pub(super) fn pending(db: &Connection, me: &str, now: i64) -> Result<Vec<Value>>
         .map_err(internal)
 }
 
-pub(super) async fn create(State(db): State<Store>, headers: HeaderMap) -> Result<Json<Value>> {
-    run(db,Some(headers),|db,me,now|{
-        if let Some(current)=active(db,me,now)? {return Ok(current);}
+pub(super) async fn create(
+    State(db): State<Store>,
+    Extension(security): Extension<HubSecurity>,
+    headers: HeaderMap,
+) -> Result<Json<Value>> {
+    run(db, Some(headers), move |db, me, now| {
+        security.check_rate("meetings_create", me, 10, 60)?;
+        if let Some(current) = active(db, me, now)? {
+            return Ok(current);
+        }
         let room=random::<16>()?;
         let until=now+1_800_000;
         // A number is never reassigned, including after expiry.
@@ -89,10 +97,12 @@ pub(super) async fn close(
 }
 pub(super) async fn invite(
     State(db): State<Store>,
+    Extension(security): Extension<HubSecurity>,
     headers: HeaderMap,
     Json(input): Json<Target>,
 ) -> Result<Json<Value>> {
     run(db, Some(headers), move |db, me, now| {
+        security.check_rate("meetings_invite", me, 15, 60)?;
         if active(db, me, now)?.ok_or_else(missing)?["room_id"] != input.room_id {
             return Err(missing());
         }
@@ -119,10 +129,12 @@ pub(super) async fn invite(
 }
 pub(super) async fn preview(
     State(db): State<Store>,
+    Extension(security): Extension<HubSecurity>,
     headers: HeaderMap,
     Json(input): Json<Code>,
 ) -> Result<Json<Value>> {
     run(db, Some(headers), move |db, me, now| {
+        security.check_rate("meetings_preview", me, 12, 60)?;
         db.query_row(
             &format!("{INFO} AND r.code=?2 AND r.owner<>?3"),
             params![now, input.code.trim(), me],

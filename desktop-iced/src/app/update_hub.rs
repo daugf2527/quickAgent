@@ -12,6 +12,7 @@ pub(crate) struct Hub {
     pub server: String,
     pub name: String,
     pub password: String,
+    pub invite_code: String,
     pub rooms: Vec<HubRoom>,
     pub invitations: Vec<HubMeeting>,
     pub active: Option<HubMeeting>,
@@ -26,6 +27,8 @@ pub(crate) struct Hub {
     pub agent_name: String,
     pub targets: HashMap<String, (String, bool)>,
     pub voice: Option<Call>,
+    pub host_share: Option<HostShareSession>,
+    pub guest_share: Option<GuestShareSession>,
     call_id: u64,
     pub code: String,
     pub notice: String,
@@ -33,6 +36,14 @@ pub(crate) struct Hub {
     pub status: String,
     pub busy: bool,
     pub confirming: bool,
+    pub panel_open: bool,
+    pub panel_tab: HubPanelTab,
+    pub inbox: quickagent_bridge::hub_inbox::HubInboxStore,
+    pub policy: quickagent_bridge::hub_inbox::HubPolicyStore,
+    pub policy_input: String,
+    pub notifications: Vec<HubNotification>,
+    pub msg_menu: Option<HubMsgContextMenu>,
+    pub initial_sync_done: bool,
     polling: bool,
     serial: u64,
     cursor: i64,
@@ -55,18 +66,31 @@ fn receipts() -> std::path::PathBuf {
     desktop_data_dir().join("hub-read-v2.json")
 }
 
+fn credentials_mirror() -> std::path::PathBuf {
+    desktop_config_dir().join("hub-session-v2.json")
+}
+
 fn save_device(device: &HubDevice) -> std::io::Result<()> {
     fs::create_dir_all(desktop_data_dir())?;
-    let mut opts = fs::OpenOptions::new();
-    opts.create_new(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut file = opts.open(credentials())?;
-    file.write_all(&serde_json::to_vec(device)?)?;
-    file.sync_all()
+    let payload = serde_json::to_vec(device)?;
+    let write_secure = |path: &std::path::Path| -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut opts = fs::OpenOptions::new();
+        opts.create(true).truncate(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(path)?;
+        file.write_all(&payload)?;
+        file.sync_all()
+    };
+    write_secure(&credentials())?;
+    let _ = write_secure(&credentials_mirror());
+    Ok(())
 }
 
 fn valid_name(name: &str) -> bool {
@@ -90,9 +114,14 @@ impl Hub {
                 .ok()
                 .and_then(|b| serde_json::from_slice(&b).ok())
                 .unwrap_or_default();
+            hub.inbox = super::update_hub_inbox::load_desktop_inbox();
+            hub.policy = super::update_hub_inbox::load_desktop_policy();
             if let Some(d) = hub.device.as_ref().or(hub.legacy.as_ref()) {
                 hub.server = d.server.clone();
                 hub.name = d.name.clone();
+            }
+            if let Some(d) = hub.device.as_ref() {
+                let _ = save_device(d);
             }
             hub.status = "正在连接…".into();
         }
@@ -107,6 +136,33 @@ impl Hub {
         self.legacy_server()
             .and_then(|s| server_origin(s).ok())
             .is_some_and(|origin| server_origin(&self.server).ok().as_ref() == Some(&origin))
+    }
+
+    pub fn share_active(&self) -> bool {
+        self.host_share.is_some() || self.guest_share.is_some()
+    }
+
+    pub(super) fn select_room_by_id(&mut self, id: String) {
+        self.select(id);
+    }
+
+    pub(super) fn send_raw_message(
+        &mut self,
+        room_id: &str,
+        client_id: &str,
+        kind: &str,
+        text: &str,
+    ) -> Task<Message> {
+        self.call(
+            "messages",
+            json!({
+                "room_id": room_id,
+                "client_id": client_id,
+                "kind": kind,
+                "text": text,
+                "agent_id": null,
+            }),
+        )
     }
 
     fn key(&self, room: &str) -> String {
@@ -182,11 +238,13 @@ impl Hub {
             next.drafts = std::mem::take(&mut self.drafts);
             next.error = "登录已过期，请重新登录".into();
         }
-        if persist
-            && let Err(e) = fs::remove_file(credentials())
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            next.error = format!("本地会话文件清理失败：{e}");
+        if persist {
+            let _ = fs::remove_file(credentials_mirror());
+            if let Err(e) = fs::remove_file(credentials())
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                next.error = format!("本地会话文件清理失败：{e}");
+            }
         }
         *self = next;
     }
@@ -261,14 +319,38 @@ impl QuickAgentApp {
         match action {
             A::Open => {
                 h.open = true;
+                h.panel_open = h.rooms.is_empty()
+                    || !h.invitations.is_empty()
+                    || h.active.is_some()
+                    || h.pending_inbox_count() > 0;
                 h.read_selected(persist);
+                if persist {
+                    h.inbox = super::update_hub_inbox::load_desktop_inbox();
+                }
                 return h.sync();
             }
             A::Close => {
                 h.voice = None;
+                h.guest_share = None;
+                h.msg_menu = None;
                 h.open = false;
                 h.password.clear();
                 h.confirming = false;
+            }
+            A::NotifClick(_) | A::NotifDismiss(_) | A::InboxReload => {
+                return self.update_hub_inbox(action);
+            }
+            A::SharePoll
+            | A::ShareStop
+            | A::ShareSetMode(_)
+            | A::ShareGrantControl { .. }
+            | A::ShareDismissRequest(_) => return self.update_hub_share(action),
+            A::TogglePanel => {
+                h.panel_open = !h.panel_open;
+            }
+            A::SetPanelTab(tab) => {
+                h.panel_open = true;
+                h.panel_tab = tab;
             }
             A::Tick => return h.sync(),
             A::VoiceLeave => {
@@ -304,9 +386,14 @@ impl QuickAgentApp {
                     Err(e) => h.error = e,
                     Ok(HubReply::Expired) => h.sign_out(persist, op != "logout"),
                     Ok(HubReply::Synced(page)) => {
-                        if h.apply_page(page, persist) {
-                            return h.sync();
+                        let new_mails = page.messages.clone();
+                        let more = h.apply_page(page, persist);
+                        let mut tasks = Vec::new();
+                        if more {
+                            tasks.push(self.hub.sync());
                         }
+                        tasks.push(self.process_new_hub_messages(&new_mails));
+                        return Task::batch(tasks);
                     }
                     Ok(HubReply::Done) if op == "logout" => h.sign_out(persist, false),
                     Ok(reply) => {
@@ -339,8 +426,14 @@ impl QuickAgentApp {
                             HubReply::Created(m) => {
                                 h.select(m.room_id.clone());
                                 h.active = Some(m);
+                                h.panel_open = true;
+                                h.panel_tab = HubPanelTab::Meetings;
                             }
-                            HubReply::Preview(m) => h.preview = Some(m),
+                            HubReply::Preview(m) => {
+                                h.preview = Some(m);
+                                h.panel_open = true;
+                                h.panel_tab = HubPanelTab::Meetings;
+                            }
                             HubReply::Joined(id) => h.select(id),
                             HubReply::Done if op == "meetings/close" => {
                                 h.active = None;
@@ -382,6 +475,7 @@ impl QuickAgentApp {
             }
             A::Name(v) => h.name = v,
             A::Password(v) => h.password = v,
+            A::InviteCode(v) => h.invite_code = v,
             A::Login | A::Register | A::Upgrade if h.device.is_none() => {
                 if !valid_name(h.name.trim()) || !(8..=128).contains(&h.password.chars().count()) {
                     h.error = "账号限 1–32 个字母、汉字、数字或 ._-，密码限 8–128 个字符".into();
@@ -393,10 +487,15 @@ impl QuickAgentApp {
                     _ => "register",
                 };
                 let password = std::mem::take(&mut h.password);
-                return h.call(
-                    op,
-                    json!({"name": h.name.trim(), "password": password, "kind": "desktop"}),
-                );
+                let mut payload = json!({
+                    "name": h.name.trim(),
+                    "password": password,
+                    "kind": "desktop",
+                });
+                if op == "register" && !h.invite_code.trim().is_empty() {
+                    payload["invite_code"] = json!(h.invite_code.trim());
+                }
+                return h.call(op, payload);
             }
             A::Login | A::Register | A::Upgrade => {}
             _ if h.device.is_none() => {}
@@ -463,6 +562,26 @@ impl QuickAgentApp {
                     h.read_selected(persist);
                 }
             }
+            A::ShareStart { .. }
+            | A::ShareJoin { .. }
+            | A::ShareLeave
+            | A::ShareRequestControl
+            | A::ShareGuestDraft(_)
+            | A::ShareGuestSend
+            | A::ShareGuestStop => return self.update_hub_share(action),
+            A::ShareObserveDraft(_)
+            | A::ShareObserveSend
+            | A::OpenMsgMenu(_)
+            | A::CloseMsgMenu
+            | A::HandToAi(_)
+            | A::SaveMsgToInbox(_)
+            | A::CopyMsg(_)
+            | A::InboxExecute { .. }
+            | A::InboxDismiss(_)
+            | A::InboxReply(_)
+            | A::PolicyColleagueInput(_)
+            | A::PolicySet { .. }
+            | A::PolicyRemove(_) => return self.update_hub_inbox(action),
             _ if !h.rooms.iter().any(|r| r.id == h.selected) => {}
             A::VoiceJoin => {
                 if h.voice.is_none() {
@@ -682,5 +801,141 @@ mod tests {
         assert_eq!(h.draft, "私聊草稿");
         assert_eq!(h.retry_id.as_deref(), Some("retry"));
         assert!(h.task);
+    }
+
+    #[test]
+    fn panel_toggle_and_tab_switch_update_hub_drawer_state() {
+        let mut app = QuickAgentApp::boot_headless(iced::Size::new(1280.0, 800.0), 1.0);
+        let _ = app.update_hub(A::Open);
+        assert!(app.hub.open);
+        assert!(app.hub.panel_open, "empty rooms should default panel open");
+
+        let _ = app.update_hub(A::TogglePanel);
+        assert!(!app.hub.panel_open);
+
+        let _ = app.update_hub(A::SetPanelTab(HubPanelTab::Room));
+        assert!(app.hub.panel_open);
+        assert_eq!(app.hub.panel_tab, HubPanelTab::Room);
+
+        let _ = app.update_hub(A::SetPanelTab(HubPanelTab::Meetings));
+        assert_eq!(app.hub.panel_tab, HubPanelTab::Meetings);
+    }
+
+    #[test]
+    fn host_share_mode_toggle_grant_and_stop_work_even_when_hub_closed() {
+        let mut app = QuickAgentApp::boot_headless(iced::Size::new(1280.0, 800.0), 1.0);
+        app.hub.open = false;
+        app.hub.host_share = Some(HostShareSession {
+            conn: None,
+            room_id: "r1".into(),
+            room_name: "联调群".into(),
+            task_id: "t1".into(),
+            share_id: "sh_1".into(),
+            mode: HubShareMode::Observe,
+            guests: vec![HubShareGuest {
+                id: "g1".into(),
+                name: "李明".into(),
+                can_control: false,
+            }],
+            pending_requests: vec![("g1".into(), "李明".into())],
+            remote_draft: None,
+            last_snapshot_sig: 0,
+            connected: true,
+        });
+
+        let _ = app.update_hub(A::ShareGrantControl {
+            guest_id: "g1".into(),
+            allowed: true,
+        });
+        let host = app.hub.host_share.as_ref().unwrap();
+        assert_eq!(host.mode, HubShareMode::Control);
+        assert!(host.guests[0].can_control);
+        assert!(host.pending_requests.is_empty());
+
+        let _ = app.update_hub(A::ShareSetMode(HubShareMode::Observe));
+        let host = app.hub.host_share.as_ref().unwrap();
+        assert_eq!(host.mode, HubShareMode::Observe);
+        assert!(!host.guests[0].can_control);
+
+        let _ = app.update_hub(A::ShareStop);
+        assert!(app.hub.host_share.is_none());
+    }
+
+    #[test]
+    fn inbox_ingestion_policy_toggle_and_clickable_notification_routing() {
+        use quickagent_bridge::hub_inbox::{DelegationPolicy, InboxStatus};
+
+        let mut app = QuickAgentApp::boot_headless(iced::Size::new(1280.0, 800.0), 1.0);
+        app.persist_ui_prefs = false;
+        app.hub.open = false;
+        app.hub.initial_sync_done = true;
+        app.hub.device = Some(HubDevice {
+            server: "https://hub.example.com".into(),
+            name: "梁辰".into(),
+            id: "u_me".into(),
+            token: "tok".into(),
+        });
+        app.hub.rooms = vec![HubRoom {
+            id: "r_proj".into(),
+            name: "联调群".into(),
+            kind: "meeting".into(),
+            online: true,
+            members: 2,
+            host: true,
+            project: Some("QA".into()),
+            agents: vec![],
+            voice: vec![],
+            shares: vec![],
+        }];
+
+        // Default colleague policy -> HumanConfirm -> Pending + clickable notification.
+        let mail_human = HubMail {
+            seq: 10,
+            from: "u_wang".into(),
+            room_id: "r_proj".into(),
+            sender: "王芳".into(),
+            created_at: 1000,
+            kind: "task".into(),
+            text: "请帮我核对一下发布包哈希".into(),
+            agent_id: None,
+            agent_owner: None,
+            agent_name: None,
+        };
+        let _ = app.process_new_hub_messages(&[mail_human]);
+        assert_eq!(app.hub.inbox.tasks.len(), 1);
+        assert_eq!(app.hub.inbox.tasks[0].status, InboxStatus::Pending);
+        assert_eq!(app.hub.notifications.len(), 1);
+
+        // Clicking notification opens Hub, selects room, switches to Inbox tab, and dismisses notif.
+        let notif_id = app.hub.notifications[0].id.clone();
+        let _ = app.update_hub(A::NotifClick(notif_id));
+        assert!(app.hub.open);
+        assert_eq!(app.hub.selected, "r_proj");
+        assert_eq!(app.hub.panel_tab, HubPanelTab::Inbox);
+        assert!(app.hub.notifications.is_empty());
+
+        // Whitelist colleague for AI auto-review -> incoming task enters AiReviewing.
+        let _ = app.update_hub(A::PolicySet {
+            colleague: "李明".into(),
+            ai_auto: true,
+        });
+        assert_eq!(
+            app.hub.colleague_policy("李明"),
+            DelegationPolicy::AiAutoReview
+        );
+        let mail_ai = HubMail {
+            seq: 11,
+            from: "u_li".into(),
+            room_id: "r_proj".into(),
+            sender: "李明".into(),
+            created_at: 2000,
+            kind: "task".into(),
+            text: "帮我检查最近的单元测试日志".into(),
+            agent_id: None,
+            agent_owner: None,
+            agent_name: None,
+        };
+        let _ = app.process_new_hub_messages(&[mail_ai]);
+        assert_eq!(app.hub.inbox.tasks[0].status, InboxStatus::AiReviewing);
     }
 }

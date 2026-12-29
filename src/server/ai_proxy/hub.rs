@@ -39,13 +39,32 @@ mod auth;
 mod groups;
 mod meetings;
 mod schema;
+pub(crate) mod security;
+mod session_relay;
 mod voice;
 
+pub(crate) use security::HubSecurityConfig;
+
 pub(super) fn router(path: &Path) -> anyhow::Result<Router> {
+    router_with_config(path, HubSecurityConfig::default())
+}
+
+pub(crate) fn router_with_config(path: &Path, config: HubSecurityConfig) -> anyhow::Result<Router> {
     let mut conn = Connection::open(path)?;
     schema::init(&mut conn)?;
+    let security = security::HubSecurity::new(config.clone());
+    let invite_required = security.invite_required();
     let api = Router::new()
-        .route("/info", get(async || Json(json!({"version":2}))))
+        .route(
+            "/info",
+            get(move || async move {
+                Json(json!({
+                    "version": 2,
+                    "invite_required": invite_required,
+                    "features": ["relay-session-v1"],
+                }))
+            }),
+        )
         .route("/register", post(auth::register))
         .route("/login", post(auth::login))
         .route("/upgrade", post(auth::upgrade))
@@ -59,12 +78,57 @@ pub(super) fn router(path: &Path) -> anyhow::Result<Router> {
         .route("/groups/project", post(groups::project))
         .route("/groups/agent", post(groups::agent))
         .route("/voice/{room}", get(voice::connect))
+        .route("/shares/{room}/host", get(session_relay::host_connect))
+        .route(
+            "/shares/{room}/join/{share_id}",
+            get(session_relay::guest_connect),
+        )
         .route("/messages", post(send))
         .route("/sync", post(sync))
         .layer(axum::Extension(voice::Calls::default()))
+        .layer(axum::Extension(session_relay::ShareHub::default()))
+        .layer(axum::Extension(security))
+        .layer(axum::middleware::from_fn(security::security_headers))
         .layer(DefaultBodyLimit::max(64 * 1024))
         .with_state(Arc::new(Mutex::new(conn)));
-    Ok(Router::new().nest("/agent/hub/v2", api))
+    let mut app = Router::new().nest("/agent/hub/v2", api);
+    if let Some(cors) = security::build_cors_layer(&config.allowed_origins) {
+        app = app.layer(cors);
+    }
+    Ok(app)
+}
+
+/// Standalone `--hub-only` public relay server: mounts ONLY `/healthz` and `/agent/hub/v2/*`.
+/// Never initializes Agent runtime, workspaces, filesystem tools, or provider credentials.
+pub(crate) async fn run_standalone(
+    listener: tokio::net::TcpListener,
+    path: &Path,
+    config: HubSecurityConfig,
+) -> anyhow::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let invite_required = config.invite_required();
+    let app = router_with_config(path, config)?
+        .route(
+            "/healthz",
+            get(move || async move {
+                Json(json!({
+                    "ok": true,
+                    "mode": "hub-only",
+                    "version": 2,
+                    "invite_required": invite_required,
+                }))
+            }),
+        )
+        .layer(axum::middleware::from_fn(security::security_headers));
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(super::shutdown_signal())
+    .await?;
+    Ok(())
 }
 
 async fn run(
@@ -122,10 +186,12 @@ struct Outgoing {
 }
 async fn send(
     State(db): State<Store>,
+    axum::Extension(security): axum::Extension<security::HubSecurity>,
     headers: HeaderMap,
     Json(input): Json<Outgoing>,
 ) -> Result<Json<Value>> {
     run(db, Some(headers), move |db, me, now| {
+        security.check_rate("messages", me, 90, 60)?;
         let Outgoing { room_id, client_id, kind, text, agent_id } = input;
         if !matches!(kind.as_str(), "text" | "task" | "mention" | "agent")
             || matches!(kind.as_str(), "mention" | "agent") != agent_id.is_some()
@@ -157,7 +223,13 @@ async fn send(
     }).await
 }
 
-fn rooms(db: &Connection, me: &str, now: i64, calls: &voice::Calls) -> Result<Vec<Value>> {
+fn rooms(
+    db: &Connection,
+    me: &str,
+    now: i64,
+    calls: &voice::Calls,
+    shares: &session_relay::ShareHub,
+) -> Result<Vec<Value>> {
     let mut stmt=db.prepare("SELECT r.id,r.kind,
         CASE WHEN r.kind='direct' THEN COALESCE(a.name,a.legacy_label||'（待升级）') ELSE COALESCE(r.project,a.name||' 的会议 · '||substr(r.code,-4)) END,
         EXISTS(SELECT 1 FROM sessions s WHERE s.account=a.id AND s.seen>?2-30000 AND s.expires>?2),
@@ -168,11 +240,13 @@ fn rooms(db: &Connection, me: &str, now: i64, calls: &voice::Calls) -> Result<Ve
         JOIN accounts a ON a.id=CASE WHEN r.kind='direct' AND r.owner=?1 THEN r.other ELSE r.owner END
         WHERE m.account=?1 ORDER BY r.rowid DESC").map_err(internal)?;
     stmt.query_map(params![me,now],|r|{
-        Ok(json!({"id":r.get::<_,String>(0)?,"kind":r.get::<_,String>(1)?,
+        let room_id: String = r.get(0)?;
+        Ok(json!({"id":room_id,"kind":r.get::<_,String>(1)?,
             "name":r.get::<_,String>(2)?,"online":r.get::<_,bool>(3)?,"members":r.get::<_,i64>(4)?,"host":r.get::<_,bool>(5)?,
             "project":r.get::<_,Option<String>>(6)?,
             "agents":serde_json::from_str::<Value>(&r.get::<_,String>(7)?).map_err(|_| rusqlite::Error::InvalidQuery)?,
-            "voice":calls.names(&r.get::<_,String>(0)?)}))
+            "voice":calls.names(&room_id),
+            "shares":shares.summaries_for_room(&room_id)}))
     }).map_err(internal)?.collect::<rusqlite::Result<_>>().map_err(internal)
 }
 
@@ -182,6 +256,7 @@ struct SyncRequest {
 }
 async fn sync(
     axum::Extension(calls): axum::Extension<voice::Calls>,
+    axum::Extension(shares): axum::Extension<session_relay::ShareHub>,
     State(db): State<Store>,
     headers: HeaderMap,
     Json(input): Json<SyncRequest>,
@@ -199,7 +274,7 @@ async fn sync(
         let more=messages.len()>100;
         messages.truncate(100);
         let cursor=messages.last().and_then(|m|m["seq"].as_i64()).unwrap_or(input.after);
-        Ok(json!({"rooms":rooms(db,me,now,&calls)?,"invitations":meetings::pending(db,me,now)?,"active":meetings::active(db,me,now)?,
+        Ok(json!({"rooms":rooms(db,me,now,&calls,&shares)?,"invitations":meetings::pending(db,me,now)?,"active":meetings::active(db,me,now)?,
                   "messages":messages,"cursor":cursor,"more":more}))
     }).await
 }
