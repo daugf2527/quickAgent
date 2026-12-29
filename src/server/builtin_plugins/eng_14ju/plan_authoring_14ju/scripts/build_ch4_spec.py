@@ -741,6 +741,7 @@ def main() -> int:
     ap.add_argument("--foreign-keywords", default="", help="Optional comma-separated non-target keywords to flag in xlsx")
     ap.add_argument("--out-spec", default="", help="Output spec JSON path (default: <run-dir>/ch4_v13_spec.json)")
     ap.add_argument("--exclude-case-id", default="", help="Comma-separated case IDs to exclude from toc_case_bank.json (for leave-one-out blind tests)")
+    ap.add_argument("--blind-no-exemplar", action="store_true", help="Disable all style exemplars under references/exemplars/ for strict zero-prior blind tests")
     ap.add_argument("--plan-only", action="store_true", help="Only run feature profiling, TOC retrieval, DAG solve & plan-gate (skip shared_facts LLM extraction)")
     ap.add_argument("--max-repair-rounds", type=int, default=2, help="Max targeted plan-time repair loops when contract/DAG gate fails")
     ap.add_argument("--schedule-json", default="", help="Optional path to schedule_nodes.json (defaults to <ingest-dir>/schedule_nodes.json if present)")
@@ -819,8 +820,12 @@ def main() -> int:
     (run_dir / "profile_uncertainties.json").write_text(
         json.dumps(profile_uncertainties, ensure_ascii=False, indent=2), encoding="utf-8"
     )
-    compatible_exemplars = _filter_exemplars_by_polarity(exemplars, bool(project_profile.get("is_underground")))
-    print(f"[EXEMPLARS_FILTERED] total={len(exemplars)} compatible={len(compatible_exemplars)} is_underground={project_profile.get('is_underground')}", flush=True)
+    if args.blind_no_exemplar:
+        compatible_exemplars = []
+        print(f"[EXEMPLARS_BLIND_SKIP] total={len(exemplars)} compatible=0 (--blind-no-exemplar)", flush=True)
+    else:
+        compatible_exemplars = _filter_exemplars_by_polarity(exemplars, bool(project_profile.get("is_underground")))
+        print(f"[EXEMPLARS_FILTERED] total={len(exemplars)} compatible={len(compatible_exemplars)} is_underground={project_profile.get('is_underground')}", flush=True)
 
     matched_cases = plan_dag.retrieve_similar_tocs(
         project_profile, args.title, case_bank, contract, top_k=2, exclude_ids=exclude_ids
@@ -1255,6 +1260,7 @@ def main() -> int:
         "project_profile": project_profile,
         "outline_plan_path": str(outline_json_p),
         "matched_cases": [c["id"] for c in matched_cases],
+        "blind_no_exemplar": bool(args.blind_no_exemplar),
         "shared_facts_path": str(shared_facts_path),
         "version_conflicts_path": str(vc_path) if vc_path.is_file() else "",
         "selected_libraries": [x.strip() for x in args.libraries.split(",") if x.strip()],

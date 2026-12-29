@@ -19,7 +19,12 @@
    - `scripts/ch4_assemble_and_gate.py`（`G1～G9`）+ `scripts/prose_lint.py`（`G10_PROSE_LINT` + 数字/标准号守恒拆改）+ `scripts/cross_audit.py`（跨章只读三阶段矛盾审计）+ `scripts/export_annotated_docx.py`（静态 `表X.X-N` 书签表题，避免 LibreOffice/WPS `STYLEREF` 误展开标题全文）。
 
 ## 2. 全自动编排命令（线上资源目录，已接入 `plan_authoring_team` 默认主开关）
-- **第 1～4 章全自动图文联编（推荐默认）**：
+- **全书十章全自动图文联编（推荐）**：
+  `python3 scripts/plan_v13_pipeline.py --title "<方案正式全称>" --as-of-date "<YYYY-MM-DD>" --ingest-dir "<RUN_DIR>/ingest" --materials-dir "<MATERIALS_DIR>" --run-dir "<RUN_DIR>/v13_full" --full-10 --concurrency 3 --export-docx`
+  *(可选：`--blind-no-exemplar` 关闭全部范本做零先验盲测、`--exclude-case-id <ID>` 留一盲测、`--calcs-receipt <JSON>`、`--no-auto-figures`；去掉 `--full-10` 即仅编第 1～4 章。)*
+- **构建 RAG 现行标准工艺卡库**：
+  `python3 scripts/build_craft_cards.py --rag-url http://127.0.0.1:8082 --as-of-date "<YYYY-MM-DD>"`
+- **第 1～4 章全自动图文联编**：
   `python3 scripts/plan_v13_pipeline.py --title "<方案正式全称>" --as-of-date "<YYYY-MM-DD>" --ingest-dir "<RUN_DIR>/ingest" --materials-dir "<MATERIALS_DIR>" --run-dir "<RUN_DIR>/v13_ch1_4" --concurrency 3 --export-docx`
   *(可选：`--schedule-dir <进度计划目录>`、`--schedule-json <已解析JSON>`、`--exclude-case-id <盲测排除案例>`、`--no-auto-figures`)*
 - **仅单编第四章**：
@@ -32,5 +37,5 @@
 ## 3. 边界与运维说明
 - `agent_teams.json` / `agent_roles.json` / `multi-agent-authoring/SKILL.md` / `construction-plan-review/SKILL.md` 由 `codex-workspace-mcp` 编译期 `include_str!` 嵌入；改完须重编 release 二进制并核验 SHA256 与 `/proc/<pid>/maps`。
 - 历史导出 `.docx` 默认使用 Windows 标准公文字体（宋体/黑体/Times New Roman）；在 Linux WPS 打开时若提示缺失字体，属本机未安装 Windows 字体映射，不影响 Windows 端版式。
-- 第 5～10 章暂保持原有 Wave 2/3 专席流程，待进一步迁移 V13。
+- 第 5～10 章已迁入 `scripts/plan_v13_ch5_10.py`（通过 `--full-10` 一次跑通全书十章，`Ch2` 自动放在末尾实现十章零孤儿闭环）。
 - 早期项目专用测试 spec（`s1_*.json`、`s4_*.json`、`v13_proto_spec.json`）已归档至 `scripts/archive/`。

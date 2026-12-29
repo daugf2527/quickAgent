@@ -31,12 +31,14 @@ CLAIM_SIGNAL_RE = re.compile(
 )
 
 
-def extract_claims(chapters_dir: Path, max_lines_per_file: int = 120) -> List[Dict[str, Any]]:
-    """Deterministically extract compact claim spans with file & line provenance."""
+def extract_claims(chapters_dir: Path, max_lines_per_file: int = 0) -> List[Dict[str, Any]]:
+    """Deterministically extract compact claim spans with file & line provenance across all chapters."""
+    files = [fp for fp in sorted(chapters_dir.glob("*.md")) if re.match(r"^\d{2}-", fp.name)]
+    if not files:
+        return []
+    per_file = max_lines_per_file if max_lines_per_file > 0 else max(45, min(120, 520 // len(files)))
     out: List[Dict[str, Any]] = []
-    for fp in sorted(chapters_dir.glob("*.md")):
-        if not re.match(r"^\d{2}-", fp.name):
-            continue
+    for fp in files:
         lines = fp.read_text(encoding="utf-8", errors="ignore").splitlines()
         kept = 0
         for ln_no, raw in enumerate(lines, 1):
@@ -48,7 +50,7 @@ def extract_claims(chapters_dir: Path, max_lines_per_file: int = 120) -> List[Di
             ):
                 out.append({"file": fp.name, "line": ln_no, "text": st[:180]})
                 kept += 1
-                if kept >= max_lines_per_file:
+                if kept >= per_file:
                     break
     return out
 
@@ -113,7 +115,7 @@ def run_cross_audit(
         },
         ensure_ascii=False,
     )[:8000]
-    claims_txt = "\n".join(f"[{c['file']}:L{c['line']}] {c['text']}" for c in claims)[:24000]
+    claims_txt = "\n".join(f"[{c['file']}:L{c['line']}] {c['text']}" for c in claims)[:48000]
     user_p = f"## 权威锁定台账\n{ledger_txt}\n\n## 各章带行号断言摘录（共 {len(claims)} 条）\n{claims_txt}\n"
 
     last_exc: Any = None

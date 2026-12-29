@@ -250,37 +250,182 @@
         "env_water_conservation",
         "seasonal_measures"
       ],
-      "forbids_domains": ["execution_method", "acceptance_unit_division", "emergency_response"]
+      "forbids_domains": ["execution_method", "acceptance_unit_division", "emergency_response"],
+      "sections": [
+        {
+          "slot": "safety_org",
+          "domain": "safety_guarantee",
+          "title": "安全保障措施",
+          "required": true,
+          "instruction": "包含 `5.1.1 安全管理组织机构`、`5.1.2 安全管理职责`、`5.1.3 安全生产管理体系`、`5.1.4 安全生产管理制度`、`5.1.5 安全检查、控制程序制度`、`5.1.6 安全保证措施`（无字数上限；覆盖劳保、TN-S 三级漏电末级≤30mA/≤0.1s、电气防火与 ABC 干粉/CO2 灭火器且严禁卤代烷、照明安全电压≤36V/24V/12V 与动力 380V/220V 区分、氧气乙炔瓶距≥5m/明火≥10m、有害气体监测且禁用“有限空间”术语、高处作业及脚手架/起重风速停工阈值、防汛排水、作业票、机械安全、危大旁站与停复工双控条件）。"
+        },
+        {
+          "slot": "schedule_guarantee",
+          "domain": "schedule_guarantee",
+          "title": "工期保证措施",
+          "required": true,
+          "instruction": "固定设 7 个三级节：`5.2.1 施工准备措施`、`5.2.2 组织保证措施`、`5.2.3 管理保证措施`、`5.2.4 技术保证措施`、`5.2.5 设备保证措施`、`5.2.6 物资保证措施`、`5.2.7 后勤保障措施`，紧扣表 3.1-1 节点日期。"
+        },
+        {
+          "slot": "civilized_site",
+          "domain": "civilized_site",
+          "title": "文明施工保证措施",
+          "required": true,
+          "instruction": "依据安全文明施工要求写明场容场貌、定置化摆放、洗车槽、危大公告牌、安全标志及人机分流。"
+        },
+        {
+          "slot": "quality_guarantee",
+          "domain": "quality_guarantee",
+          "title": "质量保障措施",
+          "required": true,
+          "instruction": "固定设 `5.4.1 质量保障体系` 与 `5.4.2 质量保证措施`（三检制、样板引路、试验复试、质量追溯及对接第四章各关键工序的质量通病防控）。"
+        },
+        {
+          "slot": "env_water_conservation",
+          "domain": "env_water_conservation",
+          "title": "环境保护和水土保持控制措施",
+          "required": true,
+          "instruction": "固定设 8 个三级节：`5.5.1 大气污染的防治措施`、`5.5.2 噪声污染的防治措施`、`5.5.3 固体废物的防治措施`、`5.5.4 危险废物处置措施`（防渗暂存、台账、持证联单转移，严禁掩埋/填埋/就地焚烧）、`5.5.5 林木、植被保护措施`、`5.5.6 生活污废水处理措施`、`5.5.7 生产废水处理措施`（达标回用严禁外排）、`5.5.8 水土保持措施`。"
+        },
+        {
+          "slot": "seasonal_measures",
+          "domain": "seasonal_measures",
+          "title": "季节性施工措施",
+          "required": true,
+          "instruction": "依据第三章实际跨度月份及气候条件针对性部署旱季防火防风、雨季防洪排涝、高温防暑或冬季保温；未跨冬季不得硬塞大体积混凝土冬期保温。"
+        }
+      ]
     },
     "6": {
       "file": "06-management.md",
       "h1": "# 第六章 施工管理及作业人员配备和分工",
       "owns_domains": ["staffing_and_certs"],
-      "forbids_domains": ["execution_method", "standards_basis"]
+      "forbids_domains": ["execution_method", "standards_basis"],
+      "sections": [
+        {
+          "slot": "staff_allocation",
+          "domain": "staffing_and_certs",
+          "title": "施工管理及作业人员",
+          "required": true,
+          "instruction": "输出 `表6.1-1 施工管理人员配置及职责分工表` 与 `表6.1-2 作业人员配置及分工表`；无实名花名册时姓名填“待项目部进场核定”，严禁编造假姓名或电话；仅 is_underground=true 时约束单掌子面同时作业≤9人。"
+        },
+        {
+          "slot": "special_certs",
+          "domain": "staffing_and_certs",
+          "title": "专职安全管理人员及特种作业人员配置计划",
+          "required": true,
+          "instruction": "输出 `表6.2-1 专职安全管理人员及特种作业人员配置表`（去重闭合，覆盖第四章实际涉证工种）和 `表6.2-2 对应工种安全职责`；无证书台账时证号/到期日诚实标“待进场核验证书原件”。"
+        },
+        {
+          "slot": "cert_management",
+          "domain": "staffing_and_certs",
+          "title": "特种作业人员管理要求",
+          "required": true,
+          "instruction": "写 4～6 条可执行的持证进场、审证复核、定期复审、违章退出与岗前安全交底规定。"
+        }
+      ]
     },
     "7": {
       "file": "07-acceptance.md",
       "h1": "# 第七章 验收要求",
       "owns_domains": ["acceptance_unit_division"],
-      "forbids_domains": ["execution_method", "env_water_conservation"]
+      "forbids_domains": ["execution_method", "env_water_conservation"],
+      "sections": [
+        {
+          "slot": "acceptance_standards",
+          "domain": "acceptance_unit_division",
+          "title": "验收标准",
+          "required": true,
+          "instruction": "按第四章实际施工分部分项聚合设 `7.1.1～7.1.K`，每张表含 `项类（主控/一般）| 检验项目 | 质量标准及允许偏差 | 检验方法 | 检验数量/频次 | 依据标准及条号/技术要求文号`（写清停检点 H/W 属性；仅引用现行有效且经检索核实标准）。"
+        },
+        {
+          "slot": "acceptance_procedure",
+          "domain": "acceptance_unit_division",
+          "title": "验收人员及程序",
+          "required": true,
+          "instruction": "明确三检制、监理验收与危大工程完工联合验收：必须由**施工总承包单位组织**建设、勘察、设计、监理、监测等单位负责人联合验收（严禁写由建设单位组织）；附参与人员表、流程、合格牌挂牌及归档资料清单。"
+        }
+      ]
     },
     "8": {
       "file": "08-emergency.md",
       "h1": "# 第八章 应急处置措施",
       "owns_domains": ["emergency_response"],
-      "forbids_domains": ["execution_method", "standards_basis"]
+      "forbids_domains": ["execution_method", "standards_basis"],
+      "sections": [
+        {
+          "slot": "emergency_purpose_org",
+          "domain": "emergency_response",
+          "title": "目的与应急救援组织机构",
+          "required": true,
+          "instruction": "依次写 `## 8.1 目的`、`## 8.2 应急救援组织机构` 与 `## 8.3 应急组织机构的职责`（附 `表8.3-1 应急组织内部通讯录`：应急机构/分组|应急职务|岗位职务|姓名|联系电话|备注；**严禁在姓名列填部门名**，未知填“待进场核定”）。"
+        },
+        {
+          "slot": "emergency_scenarios",
+          "domain": "emergency_response",
+          "title": "应急事件及应急措施",
+          "required": true,
+          "instruction": "输出 `## 8.4 应急事件及应急措施`，按本项目实际头号风险置顶分 `### 8.4.1～8.4.N`，每项含先期控制、处置流程与严禁盲目施救要求；电力/水电工程严禁出现“有限空间/受限空间”术语。"
+        },
+        {
+          "slot": "emergency_response_resources",
+          "domain": "emergency_response",
+          "title": "紧急处置、现场救治、救援医院与应急物资",
+          "required": true,
+          "instruction": "依次写 `## 8.5 生产安全事故的紧急处置措施`（含 `表8.5-1 外部应急联络电话表`）、`## 8.6 现场救治`、`## 8.7 救援医院信息`（**仅列定点救治医院/卫生院，严禁填政府局办**，无真实电话标`/`）、`## 8.8 应急物资`（含 `表8.8-1 应急物资配置表`）。"
+        }
+      ]
     },
     "9": {
       "file": "09-mandatory.md",
       "h1": "# 第九章 强制性条文识别及执行",
       "owns_domains": ["mandatory_clauses"],
-      "forbids_domains": ["execution_method", "calcs_and_drawings"]
+      "forbids_domains": ["execution_method", "calcs_and_drawings"],
+      "sections": [
+        {
+          "slot": "mandatory_duties",
+          "domain": "mandatory_clauses",
+          "title": "职责分工",
+          "required": true,
+          "instruction": "写明项目经理、总工、质量/安全部门及作业队在强条宣贯、实施与检查中的责任。"
+        },
+        {
+          "slot": "mandatory_identify_exec",
+          "domain": "mandatory_clauses",
+          "title": "强制性条文识别及执行",
+          "required": true,
+          "instruction": "输出 `## 9.2 强制性条文识别`（`表9.2-1`，一条一行，仅收 `rag-go` 核实现行有效真强条并标注第 4～8 章真实小节号）和 `## 9.3 工程施工强制性条文执行`（含 `9.3.1` `表9.3-1` 检查人员表 + 与 `表9.2-1` 1:1 对应的 `表9.3-2` 执行检查表，执行情况列固定填 `施工过程逐项检查签认`，严禁预填合格！以及 `9.3.2` 不符合强条闭环处置）。"
+        }
+      ]
     },
     "10": {
       "file": "10-drawings-calcs.md",
       "h1": "# 第十章 计算书及相关施工图纸",
       "owns_domains": ["calcs_and_drawings"],
-      "forbids_domains": ["execution_method", "mandatory_clauses"]
+      "forbids_domains": ["execution_method", "mandatory_clauses"],
+      "sections": [
+        {
+          "slot": "drawings_attachments",
+          "domain": "calcs_and_drawings",
+          "title": "相关施工图纸及附件清单",
+          "required": true,
+          "instruction": "汇总设计蓝图、本方案附图、进度横道图、人员证书核验附件与计算书索引；外部 PDF/DWG 原件未物理嵌入正文时统一标注 `[报审合卷附原件]`，严禁虚标 `[已附]`。"
+        },
+        {
+          "slot": "utility_calcs",
+          "domain": "calcs_and_drawings",
+          "title": "施工供风、供水、供电、通风及排水计算书",
+          "required": true,
+          "instruction": "仅按本项目实际需要的临时公用系统编写（有 `calcs_receipt.json` 则照录计算公式与结果；缺少实测输入则诚实标“待复算”并记入 issues，严禁编造计算结果）；与第一章和第三章设备数量保持一致。"
+        },
+        {
+          "slot": "structure_lifting_calcs",
+          "domain": "calcs_and_drawings",
+          "title": "临时结构受力及起重吊装安全计算书",
+          "required": true,
+          "instruction": "按本项目涉及的脚手架/支模/台车/钢构/吊装开展复核；若原件计算书存在异常或未附计算书，结论必须写“待复核”并记入 issues，严禁在无验算依据时写“满足要求”。"
+        }
+      ]
     }
   }
 }

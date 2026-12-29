@@ -32,6 +32,7 @@ import build_ch4_spec as spec_builder  # noqa: E402
 import auto_figures  # noqa: E402
 import cross_audit  # noqa: E402
 import plan_dag  # noqa: E402
+import plan_v13_ch5_10  # noqa: E402
 import prose_lint  # noqa: E402
 import prose_polish  # noqa: E402
 import run_ch4_v11_ab as base_runner  # noqa: E402
@@ -44,6 +45,7 @@ CH_FILES = {
     2: ("02-basis.md", "# 第二章 编制依据及原则"),
     3: ("03-construction-plan.md", "# 第三章 施工进度计划及主要资源配置计划"),
     4: ("04-process.md", "# 第四章 施工工艺方法"),
+    **plan_v13_ch5_10.CH5_10_FILES,
 }
 DUAL_SYS_PROMPT = (
     "你是中国水电十四局经验丰富的项目总工，正在编制专项施工方案的一个独立小节。\n"
@@ -467,15 +469,19 @@ def _run_chapter2_basis(
     base_url: str,
     api_key: str,
     model: str,
+    scan_chapters: Optional[List[int]] = None,
 ) -> Dict[str, Any]:
-    """Generate Chapter 2 AFTER Chapters 1/3/4 so 2.2.2 closes 100% against real cited standards."""
+    """Generate Chapter 2 AFTER body chapters so 2.2.2 closes 100% against real cited standards."""
     ch2_dir = run_dir / "ch2"
     ch2_dir.mkdir(parents=True, exist_ok=True)
     ch_dir = run_dir / "chapters"
 
-    # Collect EVERY standard code cited in Ch1, Ch3, Ch4
+    # Collect EVERY standard code cited across all written body chapters
     cited_map: Dict[str, List[str]] = {}
-    for ch_no in (1, 3, 4):
+    targets = scan_chapters or [1, 3, 4]
+    for ch_no in targets:
+        if ch_no == 2 or ch_no not in CH_FILES:
+            continue
         p = ch_dir / CH_FILES[ch_no][0]
         if not p.is_file():
             continue
@@ -706,8 +712,15 @@ def main() -> int:
     ap.add_argument("--no-auto-figures", action="store_true", help="Skip automatic Chinese flowchart rendering and blueprint cropping")
     ap.add_argument("--org", default="")
     ap.add_argument("--exclude-case-id", default="", help="Exclude case IDs from toc_case_bank.json (leave-one-out blind tests)")
+    ap.add_argument("--blind-no-exemplar", action="store_true", help="Disable all style exemplars under references/exemplars/ for strict zero-prior blind tests")
+    ap.add_argument("--chapters", default="1-4", help="Target chapter range: '1-4' (default) or '1-10'")
+    ap.add_argument("--full-10", action="store_true", help="Run full 10-chapter V13 pipeline (alias for --chapters 1-10)")
+    ap.add_argument("--calcs-receipt", default="", help="Optional calcs_receipt.json path for Chapter 10")
+    ap.add_argument("--run-redline", action="store_true", help="Run run_redline_audit.py --strict after assembly")
     ap.add_argument("--plan-only", action="store_true", help="Only run Stage-1 feature profile + TOC retrieval + DAG solve + outline_plan checkpoint")
     args = ap.parse_args()
+    full_10 = bool(args.full_10) or str(args.chapters).strip() == "1-10"
+    active_ch_nos = list(range(1, 11)) if full_10 else [1, 2, 3, 4]
 
     contract = plan_dag.load_chapter_contract()
     t0 = time.time()
@@ -771,6 +784,8 @@ def main() -> int:
             cmd_spec += ["--libraries", args.libraries]
         if args.exclude_case_id:
             cmd_spec += ["--exclude-case-id", args.exclude_case_id]
+        if args.blind_no_exemplar:
+            cmd_spec.append("--blind-no-exemplar")
         if args.plan_only:
             cmd_spec.append("--plan-only")
         subprocess.run(cmd_spec, check=True)
@@ -914,20 +929,74 @@ def main() -> int:
                         print(f"[CH1_TOTAL_DAYS_RECONCILE] {e01}", flush=True)
     print("[CH1_ASSEMBLED]", json.dumps(summary["chapters"]["1"], ensure_ascii=False), flush=True)
 
-    # ---- Wave 3b: Chapter 2 (100% zero-orphan closure over Ch1 + Ch3 + Ch4 cited standards) ----
+    # Generate figures early when running full 10 chapters so Ch10 10.1 lists exact embedded figures
+    fig_rep_early: Optional[Dict[str, Any]] = None
+    if full_10 and not args.no_auto_figures:
+        fig_py = _find_pil_python()
+        if fig_py == sys.executable:
+            fig_rep_early = auto_figures.run_auto_figures(
+                run_dir,
+                ingest_dir=ingest_dir,
+                schedule_json=sched_json_path if sched_json_path and sched_json_path.is_file() else None,
+            )
+        else:
+            cmd_fig = [fig_py, str(SCRIPT_DIR / "auto_figures.py"), "--run-dir", str(run_dir), "--ingest-dir", str(ingest_dir)]
+            if sched_json_path and sched_json_path.is_file():
+                cmd_fig += ["--schedule-json", str(sched_json_path)]
+            res_fig = subprocess.run(cmd_fig, capture_output=True, text=True, timeout=180)
+            if res_fig.returncode == 0 and res_fig.stdout.strip():
+                fig_rep_early = json.loads(res_fig.stdout)
+            else:
+                fig_rep_early = {"ok": False, "error": (res_fig.stderr or res_fig.stdout)[-500:]}
+        summary["auto_figures"] = fig_rep_early
+        print("[AUTO_FIGURES_PRE_CH10]", json.dumps(fig_rep_early, ensure_ascii=False), flush=True)
+
+    # ---- Wave 2/3 extension: Chapters 5-10 BEFORE final Ch2 zero-orphan closure ----
+    if full_10:
+        ch5_10_res = plan_v13_ch5_10.run_chapters_5_to_10(
+            title=args.title,
+            as_of_date=args.as_of_date,
+            project_profile=project_profile,
+            catalog=catalog,
+            file_prompt_rows=file_prompt_rows,
+            file_map=file_map,
+            shared_facts_brief=shared_facts_brief,
+            vc_brief=vc_brief,
+            run_dir=run_dir,
+            rag_url=args.rag_url,
+            active_libs=active_libs,
+            base_url=base_url,
+            api_key=api_key,
+            model=model,
+            concurrency=args.concurrency,
+            resume=args.resume,
+            pick_sources_fn=_pick_sources_by_planner,
+            run_dual_section_fn=_run_dual_section,
+            assemble_chapter_fn=_assemble_chapter,
+            extract_digest_fn=_extract_ch_digest,
+            schedule_json=sched_json_path if sched_json_path and sched_json_path.is_file() else None,
+            calcs_receipt_path=Path(args.calcs_receipt) if args.calcs_receipt else None,
+        )
+        summary["chapters"].update(ch5_10_res["chapters"])
+        summary["ch5_10_validation"] = ch5_10_res["validation"]
+        print("[CH5_10_VALIDATION]", json.dumps(ch5_10_res["validation"], ensure_ascii=False), flush=True)
+
+    # ---- Wave 3b: Chapter 2 (100% zero-orphan closure over ALL written body chapters) ----
     summary["chapters"]["2"] = _run_chapter2_basis(
         args.title, args.as_of_date, catalog, shared_facts_brief, vc_brief,
         run_dir, args.rag_url, base_url, api_key, model,
+        scan_chapters=active_ch_nos,
     )
     print("[CH2_ASSEMBLED]", json.dumps(summary["chapters"]["2"], ensure_ascii=False), flush=True)
 
     summary["structure_gates"] = plan_dag.validate_written_chapters(ch_dir, project_profile, contract, outline_plan)
     summary["duplicate_std_tables"] = prose_polish.check_duplicate_standards_tables(ch_dir)
 
-    # Unify GB/T 1.1 table numbering across all 4 chapters (formal & review) before DOCX export
+    # Unify GB/T 1.1 table numbering across all active chapters (formal & review) before DOCX export
     table_renum_stats: Dict[str, Any] = {}
     geom_errors_all: Dict[str, Any] = {}
-    for cno, (cfn, _) in CH_FILES.items():
+    for cno in active_ch_nos:
+        cfn, _ = CH_FILES[cno]
         for base_d, is_formal in ((ch_dir, True), (run_dir / "chapters_review", False)):
             cp = base_d / cfn
             if not cp.is_file():
@@ -980,7 +1049,7 @@ def main() -> int:
     }
     print("[CROSS_AUDIT]", json.dumps(summary["cross_chapter_audit"], ensure_ascii=False), flush=True)
 
-    if not args.no_auto_figures:
+    if not args.no_auto_figures and fig_rep_early is None:
         fig_py = _find_pil_python()
         if fig_py == sys.executable:
             fig_rep = auto_figures.run_auto_figures(
@@ -1000,12 +1069,30 @@ def main() -> int:
         summary["auto_figures"] = fig_rep
         print("[AUTO_FIGURES]", json.dumps(fig_rep, ensure_ascii=False), flush=True)
 
+    if args.run_redline or full_10:
+        rl_out = run_dir / "redline_audit.json"
+        rl_cmd = [
+            sys.executable, str(SCRIPT_DIR / "run_redline_audit.py"),
+            "--chapters-dir", str(ch_dir),
+            "--out", str(rl_out),
+            "--strict",
+        ]
+        rl_res = subprocess.run(rl_cmd, capture_output=True, text=True, check=False)
+        summary["redline_audit"] = {
+            "returncode": rl_res.returncode,
+            "report_json": str(rl_out) if rl_out.is_file() else "",
+            "tail": (rl_res.stdout or rl_res.stderr)[-400:],
+        }
+        print("[REDLINE_AUDIT]", json.dumps(summary["redline_audit"], ensure_ascii=False), flush=True)
+
     if args.export_docx:
-        summary["docx"] = _export_combined_docx(run_dir, args.title, args.as_of_date, args.org, "第1至4章")
+        docx_label = "第1至10章" if full_10 else "第1至4章"
+        summary["docx"] = _export_combined_docx(run_dir, args.title, args.as_of_date, args.org, docx_label)
         print("[DOCX]", json.dumps(summary["docx"], ensure_ascii=False), flush=True)
 
     summary["wall_elapsed_s"] = round(time.time() - t0, 2)
-    (run_dir / "v13_ch1_4_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    out_sum = "v13_ch1_10_summary.json" if full_10 else "v13_ch1_4_summary.json"
+    (run_dir / out_sum).write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     return 0
 
 

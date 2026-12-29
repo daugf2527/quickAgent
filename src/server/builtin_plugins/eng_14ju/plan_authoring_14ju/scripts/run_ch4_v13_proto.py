@@ -341,6 +341,52 @@ def _load_exemplar_text(sec: Dict[str, Any]) -> str:
     return ep.read_text(encoding="utf-8", errors="ignore")[:3200]
 
 
+def _load_craft_cards_index(craft_dir: Optional[Path] = None) -> List[Dict[str, Any]]:
+    cdir = craft_dir or (SCRIPT_DIR.parent / "references" / "craft_cards")
+    idx_p = cdir / "index.json"
+    if not idx_p.is_file():
+        return []
+    try:
+        data = json.loads(idx_p.read_text(encoding="utf-8"))
+        return [c for c in (data.get("cards") or []) if isinstance(c, dict) and c.get("verified_active_only")]
+    except Exception:
+        return []
+
+
+def match_craft_cards_brief(query_text: str, cards: List[Dict[str, Any]], max_cards: int = 2, max_chars: int = 2600) -> str:
+    """Match RAG-verified standard craft cards by keyword overlap; returns empty note when none match."""
+    if not cards or not (query_text or "").strip():
+        return "（暂未启用匹配的标准工艺卡，以实时检索规范原文为准）"
+    q = query_text
+    scored: List[Any] = []
+    for c in cards:
+        kws = [str(k).strip() for k in (c.get("keywords") or []) if str(k).strip()]
+        hits = sum(1 for k in kws if k in q)
+        if hits > 0:
+            scored.append((hits, c))
+    if not scored:
+        return "（本节未命中已核验标准工艺卡，以实时检索规范原文为准）"
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    blocks: List[str] = []
+    used = 0
+    for _score, c in scored[:max_cards]:
+        md_rel = str(c.get("md_file") or "").strip()
+        md_p = (SCRIPT_DIR.parent / "references" / "craft_cards" / md_rel) if md_rel else None
+        if md_p and md_p.is_file():
+            txt = md_p.read_text(encoding="utf-8", errors="ignore").strip()
+        else:
+            txt = f"### {c.get('title', '')}\n" + "\n".join(
+                f"- [{it.get('standard_code', '')}|p.{it.get('page_start', '')}] {it.get('snippet', '')}"
+                for it in (c.get("clauses") or [])[:4]
+            )
+        seg = txt[:max(600, max_chars - used)]
+        blocks.append(seg)
+        used += len(seg)
+        if used >= max_chars:
+            break
+    return "\n\n".join(blocks)
+
+
 def _run_assemble_and_gates(
     spec: Dict[str, Any],
     run_dir: Path,
@@ -558,7 +604,8 @@ def main() -> int:
     active_libs = base_runner.fetch_controlled_libraries(args.rag_url, lib_override)
     vc_brief = _load_version_conflicts_brief(spec)
     sf_brief = _load_shared_facts_brief(spec)
-    print(f"[V13] model={model} sections={len(spec['sections'])} libs={active_libs}", flush=True)
+    craft_cards = _load_craft_cards_index()
+    print(f"[V13] model={model} sections={len(spec['sections'])} libs={active_libs} craft_cards={len(craft_cards)}", flush=True)
 
     sys_p = (
         "你是中国水电十四局经验丰富的总工，编写专项施工方案的一个小节。\n"
@@ -623,6 +670,8 @@ def main() -> int:
         tbl_txt = base_runner.format_table_brief(table_facts, sec.get("table_ids", []))
         mc_txt = "\n".join(f"- {x}" for x in sec.get("must_cover", []))
         exemplar_txt = _load_exemplar_text(sec)
+        craft_q = " ".join([sec.get("heading", ""), sec.get("instruction", "")] + list(sec.get("must_cover", [])))
+        craft_txt = match_craft_cards_brief(craft_q, craft_cards)
 
         user_p = (
             f"项目：{spec['project_name']}｜报审基准日：{as_of_date}\n"
@@ -632,6 +681,7 @@ def main() -> int:
             f"## 跨小节共享事实锁（全章唯一口径，防并发小节自相矛盾）\n{sf_brief}\n\n"
             f"## 新旧图覆盖与未附引用文档\n{vc_brief}\n\n"
             f"## 跨项目脱敏风格范本（严禁抄入任何示例名称/数字）\n{exemplar_txt}\n\n"
+            f"## 经核验标准工艺卡（仅现行有效规范原文，引用前仍须核对本项目适用范围）\n{craft_txt}\n\n"
             f"## 一手原件内容\n{excerpts_txt[:excerpts_budget]}\n\n"
             f"## 写前规范台账（现行/替代唯一口径）\n{pre_ledger_txt[:4000]}\n\n"
             f"## 实时规范检索原文\n{rag_txt[:8000]}\n\n"

@@ -99,7 +99,7 @@
     {
       "id": "plan_drafter_process",
       "name": "工艺工法与附图总工席（V13 全自动图文）",
-      "description": "Wave 1 专席（full_access，自动受父会话权限上限钳制）：默认走 V13 双通道全自动流水线——单章第四章调 build_ch4_spec.py + run_ch4_v13_proto.py，第 1～4 章联编直接调 plan_v13_pipeline.py（4→3→1→2 因果序、P6/PDF 进度锁定、rag-go snippet 真原文 + 规范适用范围核对、零四级碎标题、PatchBoard 参数锁、cross_audit 跨章只读审计、auto_figures.py 自动生成中文流程图与原图/CAD 裁切并嵌进双版 Word）。",
+      "description": "Wave 1 专席（full_access，自动受父会话权限上限钳制）：默认走 V13 双通道全自动流水线——单章第四章调 build_ch4_spec.py + run_ch4_v13_proto.py，第 1～4 章或全书十章联编直接调 plan_v13_pipeline.py（加 --full-10 一次跑通 4→3→1→5～10→2 闭环：P6/PDF 进度锁定、rag-go snippet 真原文与适用范围核对、标准工艺卡按需挂载、--blind-no-exemplar 严格盲测、零四级碎标题、PatchBoard 参数锁、表9.3-2 与 9.2-1 确定性 1:1 对齐、cross_audit 跨章只读审计、auto_figures.py 自动生成中文流程图与原图/CAD 裁切并嵌进双版 Word）。",
       "permission_mode": "full_access",
       "model": null,
       "provider": null,

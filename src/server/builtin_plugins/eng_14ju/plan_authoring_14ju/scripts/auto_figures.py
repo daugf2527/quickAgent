@@ -92,14 +92,77 @@ def _find_maiyulao_cad() -> Optional[str]:
     return None
 
 
-def _wrap_label(text: str, max_chars: int = 8) -> List[str]:
-    t = re.sub(r"\s+", "", text.strip())
-    if len(t) <= max_chars:
-        return [t]
-    if len(t) <= max_chars * 2:
-        mid = math.ceil(len(t) / 2)
-        return [t[:mid], t[mid:]]
-    return [t[:max_chars], t[max_chars:max_chars * 2 - 1] + "…"]
+_ATOM_TOKEN_RE = re.compile(
+    r"(?:\d+(?:\.\d+)?\s*(?:m³/h|m3/h|m²/s|m/s|m³|m²|㎡|mm|cm|km|kW|kVA|kPa|MPa|Hz|V|A|t|d|h|m|℃|%))"
+    r"|(?:[A-Za-z]{1,6}-?\d+[A-Za-z0-9./-]*)"
+    r"|(?:≤|≥|<|>)?\d+(?:\.\d+)?[×xX*]\d+(?:\.\d+)?"
+    r"|(?:\d+\.)"
+)
+
+
+def _tokenize_label(text: str) -> List[str]:
+    """Split label into indivisible unit/model tokens and single CJK chars."""
+    t = re.sub(r"\s+", "", (text or "").strip())
+    tokens: List[str] = []
+    pos = 0
+    for m in _ATOM_TOKEN_RE.finditer(t):
+        if m.start() > pos:
+            tokens.extend(list(t[pos:m.start()]))
+        tokens.append(m.group(0))
+        pos = m.end()
+    if pos < len(t):
+        tokens.extend(list(t[pos:]))
+    return tokens
+
+
+def _wrap_label(text: str, max_chars: int = 10, max_lines: int = 3) -> List[str]:
+    """Wrap Chinese engineering labels cleanly without breaking unit/model tokens mid-way."""
+    raw = (text or "").strip()
+    m_num = re.match(r"^(\d+\.)\s*(.*)$", raw)
+    prefix = (m_num.group(1) + " ") if m_num else ""
+    body = re.sub(r"\s+", "", m_num.group(2) if m_num else raw)
+    clean = prefix + body
+    if len(clean) <= max_chars:
+        return [clean]
+    tokens = ([prefix] if prefix else []) + _tokenize_label(body)
+    # Try balanced 2 lines first if text fits comfortably
+    if len(clean) <= max_chars * 2:
+        target = len(clean) / 2.0
+        best_idx = 1
+        best_diff = 1e9
+        acc = 0
+        for i, tok in enumerate(tokens[:-1], 1):
+            acc += len(tok)
+            if tok in ("（", "(") or (prefix and i == 1 and tok == prefix):
+                continue
+            if acc <= max_chars + 1 and (len(clean) - acc) <= max_chars + 1:
+                diff = abs(acc - target)
+                if diff < best_diff:
+                    best_diff = diff
+                    best_idx = i
+        l1 = "".join(tokens[:best_idx])
+        l2 = "".join(tokens[best_idx:])
+        if len(l1) <= max_chars + 1 and len(l2) <= max_chars + 1:
+            return [l1, l2]
+
+    # Greedy wrap keeping unit/model tokens intact, up to `max_lines`
+    lines: List[str] = []
+    cur = ""
+    for tok in tokens:
+        if cur and len(cur) + len(tok) > max_chars:
+            lines.append(cur)
+            cur = tok
+        else:
+            cur += tok
+    if cur:
+        lines.append(cur)
+    if len(lines) > max_lines:
+        tail = "".join(lines[max_lines - 1:])
+        lines = lines[:max_lines - 1] + [tail]
+    # Ellipsize only the last line if genuinely overflowing
+    if len(lines[-1]) > max_chars + 1:
+        lines[-1] = lines[-1][:max_chars].rstrip("（、-—") + "…"
+    return lines
 
 
 def _draw_arrow(draw: Any, x1: float, y1: float, x2: float, y2: float, color: str, width: int = 4, dashed: bool = False) -> None:
@@ -186,7 +249,7 @@ def render_overall_flowchart(sections: Sequence[Dict[str, Any]], out_jpg: Path, 
 
     cols = 4
     rows = math.ceil(len(steps) / float(cols))
-    bw, bh, gx, gy = 368, 102, 54, 42
+    bw, bh, gx, gy = 368, 114, 54, 42
     left_m = 82
     xs = [left_m + c * (bw + gx) for c in range(cols)]
     top_y = 104
@@ -206,7 +269,7 @@ def render_overall_flowchart(sections: Sequence[Dict[str, Any]], out_jpg: Path, 
         c_i = idx % cols
         x0 = xs[c_i]
         y0 = top_y + r_i * (bh + gy)
-        lbl_lines = _wrap_label(f"{idx + 1}. {hd}", max_chars=9)
+        lbl_lines = _wrap_label(f"{idx + 1}. {hd}", max_chars=12, max_lines=3)
         _draw_box(dr, (x0, y0, x0 + bw, y0 + bh), lbl_lines, fl, ol, f_box, width=3)
         if idx < len(steps) - 1:
             if c_i < cols - 1:
@@ -272,7 +335,7 @@ def render_schedule_flowchart(
 
     cols = min(4, len(stages))
     rows = math.ceil(len(stages) / float(cols))
-    bw, bh, gx, gy = 368, 104, 54, 42
+    bw, bh, gx, gy = 368, 114, 54, 42
     left_m = 82
     xs = [left_m + c * (bw + gx) for c in range(cols)]
     stage_y = 248
@@ -295,7 +358,7 @@ def render_schedule_flowchart(
         _draw_box(
             dr,
             (x0, y0, x0 + bw, y0 + bh),
-            _wrap_label(f"{idx + 1}. {st_txt}", max_chars=9),
+            _wrap_label(f"{idx + 1}. {st_txt}", max_chars=12, max_lines=3),
             "#fee2e2" if is_last else "#fef2f2",
             "#991b1b" if is_last else "#b91c1c",
             f_box,
