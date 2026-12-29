@@ -488,13 +488,25 @@ def _run_chapter2_basis(
         if not p.is_file():
             continue
         txt = p.read_text(encoding="utf-8", errors="ignore")
-        for m in base_runner.STD_CODE_RE.finditer(txt):
-            code = re.sub(r"\s+", " ", m.group(0)).strip()
-            norm = re.sub(r"\s+", "", code).upper()
-            cited_map.setdefault(norm, [code, []])
-            tag = f"第{ch_no}章"
-            if tag not in cited_map[norm][1]:
-                cited_map[norm][1].append(tag)
+        try:
+            ext_resp = base_runner.rag_check_batch(rag_url, [txt], as_of_date)
+            for c_raw in ext_resp.get("extracted_codes") or []:
+                code = re.sub(r"\s+", " ", str(c_raw)).strip()
+                norm = re.sub(r"\s+", "", code).upper()
+                if not norm:
+                    continue
+                cited_map.setdefault(norm, [code, []])
+                tag = f"第{ch_no}章"
+                if tag not in cited_map[norm][1]:
+                    cited_map[norm][1].append(tag)
+        except Exception:
+            for m in base_runner.STD_CODE_RE.finditer(txt):
+                code = re.sub(r"\s+", " ", m.group(0)).strip()
+                norm = re.sub(r"\s+", "", code).upper()
+                cited_map.setdefault(norm, [code, []])
+                tag = f"第{ch_no}章"
+                if tag not in cited_map[norm][1]:
+                    cited_map[norm][1].append(tag)
 
     raw_codes = sorted({v[0] for v in cited_map.values()})
     ledger: Dict[str, Any] = {}

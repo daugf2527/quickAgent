@@ -634,6 +634,11 @@ def run_verification(
             add("RL-CH2-FOUR-SECTIONS", "HARD_FAIL", "02-basis.md", "、".join(missing_secs), f"第2章缺少标准四节结构：{missing_secs}")
 
         if rag_available:
+            annotated_exempt_codes = {
+                norm_code(a.get("standard_code") or "")
+                for a in (batch_resp.get("annotated_transition_refs") or [])
+                if isinstance(a, dict) and a.get("standard_code")
+            }
             ch2_codes = extract_codes_via_rag(base_url, ch2_clean, eval_day, sector=sector)
             ch9_codes = {r["normCode"] for r in mand_rows if r["normCode"]}
             orphans = sorted(ch9_codes - ch2_codes)
@@ -647,7 +652,7 @@ def run_verification(
                 all_body_orphans: Set[str] = set()
                 for fn_b, txt_b in ch4_8_texts:
                     b_codes = extract_codes_via_rag(base_url, txt_b, eval_day, sector=sector)
-                    miss_b = sorted(b_codes - ch2_codes)
+                    miss_b = sorted(b_codes - ch2_codes - annotated_exempt_codes)
                     if miss_b:
                         orphan_by_file[fn_b] = miss_b
                         all_body_orphans.update(miss_b)
