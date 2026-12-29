@@ -347,6 +347,69 @@ def _sanitize_field_cell(val: str, fallback: str) -> str:
     return s
 
 
+def _normalize_ch9_official_titles(
+    md_text: str,
+    rag_url: str,
+    as_of_date: str,
+    sector: str = "",
+    known_titles: Optional[Dict[str, str]] = None,
+) -> Tuple[str, int]:
+    """Align `《...》` titles in Ch9 markdown tables to authoritative `rag-go` `lifecycle_records`."""
+    if not md_text:
+        return md_text, 0
+    official: Dict[str, str] = {}
+    for k, v in (known_titles or {}).items():
+        nc = std_verify.norm_code(k)
+        nm = str(v or "").strip()
+        if nc and nm:
+            official[nc] = nm
+    try:
+        resp = std_verify.call_check_batch(rag_url, [std_verify.strip_comments(md_text)], as_of_date, sector=sector, timeout=25)
+        for rec in resp.get("lifecycle_records") or []:
+            if not isinstance(rec, dict):
+                continue
+            nc = std_verify.norm_code(rec.get("standard_code") or "")
+            nm = str(rec.get("standard_name") or "").strip()
+            if nc and nm:
+                official[nc] = nm
+    except Exception:
+        pass
+    if not official:
+        return md_text, 0
+
+    replaced = 0
+    out_lines: List[str] = []
+    for ln in md_text.splitlines():
+        st = ln.strip()
+        if not st.startswith("|") or "《" not in st or "》" not in st:
+            out_lines.append(ln)
+            continue
+        cells = st.split("|")
+        changed = False
+        for i in range(1, len(cells) - 1):
+            c = cells[i]
+            if "《" not in c or "》" not in c:
+                continue
+            m_code = base_runner.STD_CODE_RE.search(c)
+            if not m_code:
+                continue
+            nc = std_verify.norm_code(m_code.group(0))
+            off_name = official.get(nc)
+            if not off_name:
+                continue
+            m_bt = re.search(r"《([^》]+)》", c)
+            if not m_bt:
+                continue
+            cur_name = m_bt.group(1).strip()
+            if cur_name != off_name:
+                # Only replace the single standard-name book-title adjacent to the code
+                cells[i] = c[:m_bt.start(1)] + off_name + c[m_bt.end(1):]
+                replaced += 1
+                changed = True
+        out_lines.append("|".join(cells) if changed else ln)
+    return "\n".join(out_lines) + ("\n" if md_text.endswith("\n") else ""), replaced
+
+
 def _build_ch9_deterministic_check_table(md_text: str) -> Tuple[str, int, int]:
     """Deterministically normalize `表9.2-1` clause IDs & sync 8-col `表9.3-2` 1:1.
 
@@ -892,6 +955,47 @@ def _fetch_mandatory_rag_clauses(
         except Exception:
             pass
 
+    # Resolve authoritative standard_name from rag-go lifecycle_records for all discovered mandatory & recommended codes
+    official_titles: Dict[str, str] = {}
+    for nc, meta in mandatory_stds.items():
+        if meta.get("name"):
+            official_titles[nc] = str(meta["name"]).strip()
+    for nc, meta in recommended_stds.items():
+        if meta.get("name"):
+            official_titles[nc] = str(meta["name"]).strip()
+
+    all_rec_ncs = sorted(rec_by_std.keys())
+    all_mand_ncs = list(mand_by_std.keys())
+    codes_needing_title: List[str] = []
+    for nc in all_mand_ncs:
+        if not official_titles.get(nc):
+            codes_needing_title.append(str(mandatory_stds.get(nc, {}).get("code") or nc))
+    for nc in all_rec_ncs:
+        if not official_titles.get(nc):
+            codes_needing_title.append(str(recommended_stds.get(nc, {}).get("code") or nc))
+    if codes_needing_title:
+        try:
+            title_resp = std_verify.call_check_batch(rag_url, ["\n".join(codes_needing_title)], as_of_date, sector=sector, timeout=25)
+            for rec in title_resp.get("lifecycle_records") or []:
+                if not isinstance(rec, dict):
+                    continue
+                rnc = std_verify.norm_code(rec.get("standard_code") or "")
+                rnm = str(rec.get("standard_name") or "").strip()
+                if rnc and rnm:
+                    official_titles[rnc] = rnm
+                    if rnc in mandatory_stds and not mandatory_stds[rnc].get("name"):
+                        mandatory_stds[rnc]["name"] = rnm
+                    if rnc in recommended_stds and not recommended_stds[rnc].get("name"):
+                        recommended_stds[rnc]["name"] = rnm
+        except Exception:
+            pass
+
+    def _std_hdr_with_title(code_disp: str, nc_key: str, label: str) -> str:
+        nm = official_titles.get(nc_key, "").strip()
+        if nm:
+            return f"### {code_disp}《{nm}》（{label}）"
+        return f"### {code_disp}（{label}）"
+
     ranked_with_hits = sorted(
         mand_by_std.keys(),
         key=lambda k: _std_priority_tier(k, mandatory_stds.get(k, {}), cited_in_core, partially_repealed_ncs, industry),
@@ -906,8 +1010,8 @@ def _fetch_mandatory_rag_clauses(
             continue
         quota = 3 if tier <= 1 else 1
         pick = mand_by_std[nc][:quota]
-        hdr_len = len(f"### {st.get('code', nc)}（{st.get('binding_force', 'mandatory')}）\n")
-        add_len = hdr_len + sum(len(x) + 1 for x in pick)
+        hdr_line = _std_hdr_with_title(str(st.get("code", nc)), nc, str(st.get("binding_force", "mandatory")))
+        add_len = len(hdr_line) + 1 + sum(len(x) + 1 for x in pick)
         if used + add_len > budget and packed_by_std:
             continue
         packed_by_std[nc] = list(pick)
@@ -930,19 +1034,27 @@ def _fetch_mandatory_rag_clauses(
         if nc not in packed_by_std:
             continue
         st = mandatory_stds.get(nc) or {}
-        mand_lines.append("\n".join([f"### {st.get('code', nc)}（{st.get('binding_force', 'mandatory')}）"] + packed_by_std[nc]))
+        hdr_line = _std_hdr_with_title(str(st.get("code", nc)), nc, str(st.get("binding_force", "mandatory")))
+        mand_lines.append("\n".join([hdr_line] + packed_by_std[nc]))
 
     rec_lines: List[str] = []
     used_r = 0
-    for nc in sorted(rec_by_std.keys()):
+    for nc in all_rec_ncs:
         if nc not in recommended_stds and len(rec_lines) >= 6:
             continue
-        block = "\n".join([f"### {nc}（推荐性·非强条·内控参照）"] + rec_by_std[nc][:2])
+        disp_code = str(recommended_stds.get(nc, {}).get("code") or nc)
+        hdr_line = _std_hdr_with_title(disp_code, nc, "推荐性·非强条·内控参照")
+        block = "\n".join([hdr_line] + rec_by_std[nc][:2])
         if used_r + len(block) > 4500 and rec_lines:
             break
         rec_lines.append(block)
         used_r += len(block) + 1
 
+    cited_gb55_codes = sorted(
+        mandatory_stds[k]["code"]
+        for k in packed_by_std
+        if k in cited_codes and std_verify.is_full_mandatory_gb55(mandatory_stds[k]["code"])
+    )
     repealed_summary = [
         f"- {k}: 禁止列入已废止条号 {', '.join(sorted(v))}" for k, v in sorted(repealed_map.items())
     ]
@@ -951,6 +1063,8 @@ def _fetch_mandatory_rag_clauses(
     return {
         "libraries_used": libs,
         "mandatory_codes": sorted(mandatory_stds[k]["code"] for k in packed_by_std),
+        "cited_gb55_codes": cited_gb55_codes,
+        "official_titles": official_titles,
         "all_discovered_mandatory_codes": sorted(mandatory_stds[k]["code"] for k in mandatory_stds),
         "fully_overridden_excluded": sorted(fully_overridden_codes),
         "mandatory_packet": "\n\n".join(mand_lines) or "（实时检索未返回现行法定强制性条文正文，请如实记入 issues，严禁凭记忆编造！）",
@@ -1201,6 +1315,12 @@ def run_chapters_5_to_10(
                     proj_depts.append(dm)
     ch56_dept_hint = "、".join(proj_depts[:10]) if proj_depts else "（按项目部实际组织机构设定）"
     mand_codes_line = "、".join(mand_pkt["mandatory_codes"]) if mand_pkt["mandatory_codes"] else "（按实时检索核实结果收录）"
+    cited_gb55_list = mand_pkt.get("cited_gb55_codes") or []
+    cited_gb55_note = (
+        f"\n\n### 前序章节（第1/3/4～8章）已引用的全文强制性通用规范（表9.2-1 必须至少各选 1 条覆盖，严禁漏选！）\n{'、'.join(cited_gb55_list)}"
+        if cited_gb55_list
+        else ""
+    )
     ind_ctrl_note = ""
     if mand_pkt["industry_control_packet"]:
         ind_ctrl_note = (
@@ -1213,7 +1333,8 @@ def run_chapters_5_to_10(
     )
     ch9_ctx = (
         f"### 本工程范围红线（严禁串入无关场景条款或参数）\n{scope_guard_txt}\n\n"
-        f"### 本次强条正文包已核实覆盖的现行法定强制性标准清单（表9.2-1 须严格从此下方正文逐条选取，严禁超出正文编造条号！）\n{mand_codes_line}\n\n"
+        f"### 本次强条正文包已核实覆盖的现行法定强制性标准清单（表9.2-1 须严格从此下方正文逐条选取，严禁超出正文编造条号！书名须逐字照抄标题中的《官方书名》）\n{mand_codes_line}"
+        f"{cited_gb55_note}\n\n"
         f"### 已废止原强条及上位替代拦截清单（禁止列入表9.2-1）\n{mand_pkt['repealed_summary']}\n\n"
         f"### 强条原文中若出现下列旧标准内引，必须保留原文逐字内容，并在同一单元格句末加正式括号注记 `（注：条内引用的原 XXX 已被现行 YYY 替代，现场按 YYY 执行）`（禁止只写气泡批注！）\n{mand_pkt['abolished_subrefs']}\n\n"
         "### 第 4～8 章真实小节号清单（表9.2-1 落实章节必须从此选取，严禁编造节号或只写“第四章”）\n"
@@ -1305,14 +1426,19 @@ def run_chapters_5_to_10(
                     if depts:
                         duties_dept_hint = "、".join(dict.fromkeys(depts))
     out_summary["9"] = assemble_chapter_fn(9, ch9_secs, ch9_out, run_dir, rag_url, as_of_date)
-    # Deterministic 1:1 sync of 8-col 表9.3-2 on BOTH formal & review files
+    # Deterministic official-title alignment + 1:1 sync of 8-col 表9.3-2 on BOTH formal & review files
+    sector = std_verify.INDUSTRY_TO_SECTOR.get((industry or "").strip().lower(), "")
     for base_d in (ch_dir, run_dir / "chapters_review"):
         p9 = base_d / CH5_10_FILES[9][0]
         if p9.is_file():
-            synced, c92, c932 = _build_ch9_deterministic_check_table(p9.read_text(encoding="utf-8"))
+            titled_md, title_fixes = _normalize_ch9_official_titles(
+                p9.read_text(encoding="utf-8"), rag_url, as_of_date,
+                sector=sector, known_titles=mand_pkt.get("official_titles"),
+            )
+            synced, c92, c932 = _build_ch9_deterministic_check_table(titled_md)
             p9.write_text(synced, encoding="utf-8")
             if base_d == ch_dir:
-                out_summary["9"]["sync_932"] = {"rows_92": c92, "rows_932": c932}
+                out_summary["9"]["sync_932"] = {"rows_92": c92, "rows_932": c932, "title_fixes": title_fixes}
     print("[CH9_ASSEMBLED]", json.dumps(out_summary["9"], ensure_ascii=False), flush=True)
 
     # Wave 3: Ch10 (honest [报审合卷附原件] + calcs_receipt.json grounding)
@@ -1378,6 +1504,7 @@ __all__ = [
     "validate_ch5_10",
     "run_chapters_5_to_10",
     "_build_ch9_deterministic_check_table",
+    "_normalize_ch9_official_titles",
     "_fetch_mandatory_rag_clauses",
     "_build_ch9_scope_guard",
 ]

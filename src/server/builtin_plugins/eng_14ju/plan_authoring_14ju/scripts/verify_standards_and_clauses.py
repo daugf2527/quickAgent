@@ -557,6 +557,11 @@ def run_verification(
         )
         for key, rid, label in alert_map:
             for al in (batch_resp.get(key) or []):
+                if key == "scope_mismatch_alerts" and isinstance(al, dict):
+                    rc_kind = str(al.get("risk_class") or "").strip()
+                    sev_raw = str(al.get("severity") or "").strip().lower()
+                    if sev_raw == "info" or rc_kind == "TRANSITION_EARLY_ADOPTION_ALLOWED":
+                        continue
                 match_txt = str((al.get("standard_code") or al.get("title") or al.get("name") or al) if isinstance(al, dict) else al)[:80]
                 add(rid, "HARD_FAIL", "all", match_txt, f"{label}（基准日 {eval_day}）：{json.dumps(al, ensure_ascii=False)[:220]}")
     except Exception as exc:
