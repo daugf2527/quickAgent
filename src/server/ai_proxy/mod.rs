@@ -2,6 +2,7 @@
 
 pub(super) mod bundled_provider;
 mod config;
+mod hub;
 mod plugin_routes;
 mod settings_api;
 
@@ -18,6 +19,7 @@ pub(crate) use config::{
 pub(super) use config::{agent_api, default_api_type};
 #[allow(unused_imports)]
 pub(crate) use plugin_routes::{poll_studio_actions, push_studio_action};
+pub(crate) use hub::{HubSecurityConfig, run_standalone as run_hub_only};
 pub(crate) use settings_api::probe_default_image_input;
 
 use axum::{
@@ -639,6 +641,11 @@ impl AgentServices {
         #[cfg(feature = "internal-daily-report")]
         if addr.ip().is_loopback() {
             app = app.merge(crate::server::builtin_plugins::daily_report::routes::router());
+        }
+        if crate::tools::sys_info::runtime_identity().launch_mode.as_deref() == Some("cloud") {
+            let path = config_dir().join("hub-v1.sqlite3");
+            std::fs::create_dir_all(config_dir())?;
+            app = app.merge(hub::router(&path)?);
         }
         crate::tools::process_sandbox::register_control_port(addr.port());
         let app = if desktop_origin_only {

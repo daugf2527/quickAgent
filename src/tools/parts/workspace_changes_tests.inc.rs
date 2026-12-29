@@ -253,17 +253,20 @@
         fs::write(&path, b"old")?;
         let past = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
         fs::File::options().write(true).open(&path)?.set_times(fs::FileTimes::new().set_modified(past))?;
-        let (first, stat) = cached_image(&path, &mut 10, None, None)?;
-        let cached = (stat.context("missing metadata")?, first.bytes.context("missing bytes")?);
-        let (hit, _) = cached_image(&path, &mut 10, Some(&cached), None)?;
+        let (first, stat, _) = cached_image(&path, &mut 10, None, None)?;
+        let raw_bytes = first.bytes.context("missing bytes")?;
+        let cached = (stat.context("missing metadata")?, CachedPayload::Bytes(Arc::clone(&raw_bytes)));
+        let (hit, _, was_cached) = cached_image(&path, &mut 10, Some(&cached), None)?;
+        assert!(was_cached);
         assert_eq!(hit.bytes.as_deref(), Some(b"old".as_slice()));
-        assert!(Arc::ptr_eq(hit.bytes.as_ref().unwrap(), &cached.1));
-        let (reread, _) = cached_image(&path, &mut 10, None, Some(&cached.1))?;
-        assert!(Arc::ptr_eq(reread.bytes.as_ref().unwrap(), &cached.1));
-        let (limited, _) = cached_image(&path, &mut 2, Some(&cached), None)?;
+        assert!(Arc::ptr_eq(hit.bytes.as_ref().unwrap(), &raw_bytes));
+        let (reread, _, _) = cached_image(&path, &mut 10, None, Some(&raw_bytes))?;
+        assert!(Arc::ptr_eq(reread.bytes.as_ref().unwrap(), &raw_bytes));
+        let (limited, _, _) = cached_image(&path, &mut 2, Some(&cached), None)?;
         assert!(limited.bytes.is_none(), "cache hits must still charge the snapshot budget");
         fs::write(&path, b"new")?; // Same length, different modification time.
-        let (fresh, _) = cached_image(&path, &mut 10, Some(&cached), None)?;
+        let (fresh, _, was_cached) = cached_image(&path, &mut 10, Some(&cached), None)?;
+        assert!(!was_cached);
         assert_eq!(fresh.bytes.as_deref(), Some(b"new".as_slice()));
         let _ = fs::remove_dir_all(root);
         Ok(())
@@ -301,17 +304,58 @@
     #[test]
     fn snapshot_cache_drops_on_idle_or_workspace_invalidation() {
         let root = PathBuf::from("workspace");
+        let stale = Instant::now()
+            .checked_sub(CACHE_IDLE)
+            .unwrap_or_else(Instant::now);
         let cache = std::sync::Mutex::new(Some(CachedSnapshot {
-            root: root.clone(), files: BTreeMap::new(), last_used: Instant::now() - CACHE_IDLE,
+            root: root.clone(), files: BTreeMap::new(), last_used: stale,
         }));
         assert!(!remove_snapshot_cache_if(&cache, |entry| entry.root == Path::new("other")));
-        assert!(remove_snapshot_cache_if(&cache, |entry| entry.last_used.elapsed() >= CACHE_IDLE));
+        if Instant::now().checked_sub(CACHE_IDLE).is_some() {
+            assert!(remove_snapshot_cache_if(&cache, |entry| entry.last_used.elapsed() >= CACHE_IDLE));
+        }
         *cache.lock().unwrap() = Some(CachedSnapshot {
             root: root.clone(), files: BTreeMap::new(), last_used: Instant::now(),
         });
         assert!(!remove_snapshot_cache_if(&cache, |entry| entry.last_used.elapsed() >= CACHE_IDLE));
         assert!(remove_snapshot_cache_if(&cache, |entry| entry.root == root));
         assert!(cache.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn large_unchanged_file_reuses_cached_sha256_without_rereading() -> Result<()> {
+        let root = std::env::temp_dir().join(format!(
+            "large-hash-cache-{}",
+            crate::server::agent_service::uuid_like()
+        ));
+        fs::create_dir_all(&root)?;
+        let big_path = root.join("engine.bin");
+        let big_bytes = vec![0x5au8; (FILE_LIMIT as usize) + 64 * 1024];
+        fs::write(&big_path, &big_bytes)?;
+        let old_time = std::time::SystemTime::now() - Duration::from_secs(10);
+        fs::File::options()
+            .write(true)
+            .open(&big_path)?
+            .set_times(fs::FileTimes::new().set_modified(old_time))?;
+
+        let mut budget = SNAPSHOT_LIMIT;
+        SNAPSHOT_READS.with(|r| r.set((0, 0)));
+        let (first, stat, was_cached_first) = cached_image(&big_path, &mut budget, None, None)?;
+        let first_reads = SNAPSHOT_READS.with(|r| r.get());
+        assert!(!was_cached_first);
+        assert_eq!(first_reads.0, 1, "first pass should hash the >2 MiB file once");
+        let hash = first.hash.clone().context("missing large file hash")?;
+        let cached = (stat.context("missing stat")?, CachedPayload::Hash(hash.clone()));
+
+        SNAPSHOT_READS.with(|r| r.set((0, 0)));
+        let (second, _, was_cached_second) = cached_image(&big_path, &mut budget, Some(&cached), None)?;
+        let second_reads = SNAPSHOT_READS.with(|r| r.get());
+        assert!(was_cached_second);
+        assert_eq!(second_reads.0, 0, "second pass must reuse cached SHA-256 without re-reading disk");
+        assert_eq!(second.hash.as_deref(), Some(hash.as_str()));
+
+        let _ = fs::remove_dir_all(root);
+        Ok(())
     }
 
     #[tokio::test]

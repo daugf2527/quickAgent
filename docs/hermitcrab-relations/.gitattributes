@@ -1,0 +1,5 @@
+*.json -text
+*.jsonl -text
+*.py text eol=lf
+*.gz binary
+*.pt binary

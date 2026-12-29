@@ -21,11 +21,16 @@ import { ShellSetupDialog } from './components/ShellSetupDialog.tsx'
 import { AppDialogHost } from './components/AppDialog.tsx'
 import { startHorizontalResize } from './components/dragResize.ts'
 import { isCodeShellContext } from './shellSetup.ts'
+import { UiIcon } from './components/UiIcon.tsx'
 import { Sidebar } from './components/Sidebar.tsx'
 import { toggleTheme } from './theme.ts'
 import { usePluginPagesSnapshot } from './host/runtime.tsx'
 import { previewFile, type OpenFilePreview, type PreviewFile } from './filePreview.ts'
 import { useAgentWorkspace } from './useAgentWorkspace.ts'
+import { chatItems } from './model.ts'
+import { HubModal } from './components/HubModal.tsx'
+import { draftOf, keepDraft, NEW_CHAT_DRAFT } from './composerDraft.ts'
+import { attachmentsOf } from './composerAttachments.ts'
 import css from './App.module.css'
 
 const limitPanelWidth = (width: number) => Math.min(Math.floor(window.innerWidth * 0.65), 1100, Math.max(300, width))
@@ -238,10 +243,28 @@ export function App() {
   }, [])
 
   const handleToggleCollapse = () => {
-    setSidebarCollapsed(prev => !prev)
+    if (window.matchMedia('(max-width: 768px)').matches) setMobileSidebarOpen(false)
+    else setSidebarCollapsed(prev => !prev)
   }
 
-  const handleNewChat = () => {
+  const [hubOpen, setHubOpen] = useState(false)
+  const [meeting, setMeeting] = useState<{ code: string }>()
+  useEffect(() => {
+    function followMeeting() {
+      const code = /^#meeting=(\d{12})$/.exec(location.hash)?.[1]
+      if (!code) return
+      setMeeting({ code })
+      setMobileSidebarOpen(false)
+      setHubOpen(true)
+      history.replaceState(history.state, '', location.pathname + location.search)
+    }
+    followMeeting()
+    window.addEventListener('hashchange', followMeeting)
+    return () => window.removeEventListener('hashchange', followMeeting)
+  }, [])
+  const [hubUnread, setHubUnread] = useState<number>()
+  const closeHub = useCallback(() => setHubOpen(false), [])
+  const handleNewChat = useCallback(() => {
     setDb(false)
     setWorkbench(false)
     setMobileSidebarOpen(false)
@@ -251,7 +274,19 @@ export function App() {
     setNewChatVersion(version => version + 1)
     setTab('chat')
     workspace.startNewSession()
+  }, [workspace.startNewSession])
+  const quoteHubReply = () => {
+    if (workspace.running || !workspace.taskId) return ''
+    const item = chatItems(workspace.session.events, workspace.task).findLast(row =>
+      row.kind === 'user' || (row.kind === 'assistant' && row.text.trim() !== ''))
+    return item?.kind === 'assistant' && !item.program && !item.streaming ? item.text : ''
   }
+  const stageHubTask = useCallback((text: string) => {
+    if (draftOf(NEW_CHAT_DRAFT) || attachmentsOf(NEW_CHAT_DRAFT).length) return false
+    keepDraft(NEW_CHAT_DRAFT, text)
+    handleNewChat()
+    return true
+  }, [handleNewChat])
 
   const sidebar = <Sidebar {...{
     tasks: workspace.tasks,
@@ -268,14 +303,14 @@ export function App() {
     workspace: workspace.activeWorkspace ?? workspace.info?.workspace ?? '',
     workspaces: workspace.workspaces,
     activeWorkspace: workspace.activeWorkspace,
-    onSelectWorkspace: workspace.selectWorkspace,
+    onSelectWorkspace: path => { setMobileSidebarOpen(false); workspace.selectWorkspace(path) },
     onAddWorkspace: workspace.openFolderDialog,
     dark,
     collapsed: sidebarCollapsed,
     width: sidebarWidth,
     onToggleCollapse: handleToggleCollapse,
     onNew: handleNewChat,
-    onSelect: id => { setTab('chat'); workspace.openTask(id) },
+    onSelect: id => { setMobileSidebarOpen(false); setTab('chat'); workspace.openTask(id) },
     onToggleTheme: () => {
       toggleTheme()
       setDark(document.body.hasAttribute('data-ds-dark-theme'))
@@ -284,7 +319,7 @@ export function App() {
   }} />
 
   const gitWorkspace = workspace.task?.workspace ?? workspace.activeWorkspace ?? workspace.info?.workspace ?? ''
-  const actualSidebarWidth = sidebarCollapsed ? 0 : sidebarWidth
+  const actualSidebarWidth = sidebarCollapsed ? 40 : sidebarWidth
   const openSshChat = useCallback((id: string) => {
     setSsh(false); setSshDraft(undefined); setGit(false); setWorkbench(false); setTab('chat'); workspace.openTask(id)
   }, [workspace.openTask])
@@ -310,13 +345,15 @@ export function App() {
     ...(gitWorkspace ? { diagnose: diagnoseSsh } : {}),
   }), [taskId, openSshChat, aiFocus, followAi, toggleFollowAi, titleForTask, gitWorkspace, diagnoseSsh])
   const isHome = !db && !ssh && !git && !workbench && tab !== 'skill-pages'
-  const showHomeSidebar = !sidebarCollapsed && isHome
 
   return (
     <ReviewProvider task={taskId ? workspace.task?.task_id : undefined} events={workspace.session.events} open={openPreview} onInsert={() => { setTab('chat'); setWorkbench(false); setGit(false); setSsh(false); setDb(false) }}>
     <div className={css.appFrame} data-ds-dark-theme={dark ? '' : undefined}>
       {/* 1. Activity Dock (48px fixed on left on desktop; bottom tab bar on mobile phones) */}
+      <HubModal meeting={meeting} setMeeting={setMeeting} open={hubOpen} onClose={closeHub} onBadge={setHubUnread} onStage={stageHubTask} onQuote={quoteHubReply} />
       <CodexDock
+        hubUnread={hubUnread}
+        onOpenHub={() => { setMobileSidebarOpen(false); setHubOpen(true) }}
         activeTab={db ? 'db' : ssh ? 'ssh' : git ? 'git' : workbench ? 'skills' : tab === 'skill-pages' ? 'plugins' : 'home'}
         onSelectTab={selected => {
           setMobileSidebarOpen(false)
@@ -361,27 +398,20 @@ export function App() {
       )}
 
       {/* 2. Codex Sidebar (collapsible & resizable on desktop; slide-over drawer on phones) */}
-      {!sidebarCollapsed && (
-        <div
-          className={`${css.sidebarCol} ${mobileSidebarOpen ? css.sidebarColMobileOpen : ''}`}
-          style={{ width: actualSidebarWidth, display: showHomeSidebar ? undefined : 'none' }}
-          onClick={e => {
-            if (window.innerWidth <= 768 && (e.target as HTMLElement).closest('button')) {
-              setMobileSidebarOpen(false)
-            }
-          }}
-        >
-          <HiddenFreeze hidden={!showHomeSidebar}>
-            {sidebar}
-          </HiddenFreeze>
-        </div>
-      )}
+      <div
+        className={`${css.sidebarCol} ${mobileSidebarOpen ? css.sidebarColMobileOpen : ''}`}
+        style={{ width: actualSidebarWidth, display: isHome ? undefined : 'none' }}
+      >
+        <HiddenFreeze hidden={!isHome}>
+          {sidebar}
+        </HiddenFreeze>
+      </div>
 
       {/* Drag handle for Sidebar */}
       {!sidebarCollapsed && (
         <div
           className={css.dragHandle}
-          style={{ display: showHomeSidebar ? undefined : 'none' }}
+          style={{ display: isHome ? undefined : 'none' }}
           onPointerDown={(e) => {
             startHorizontalResize({
               event: e,
@@ -403,9 +433,13 @@ export function App() {
             type="button"
             className={css.mobileMenuBtn}
             aria-label="打开会话列表"
-            onClick={() => setMobileSidebarOpen(v => !v)}
+            aria-expanded={mobileSidebarOpen}
+            onClick={() => {
+              setSidebarCollapsed(false)
+              setMobileSidebarOpen(true)
+            }}
           >
-            ☰ 会话
+            <UiIcon name="SidebarToggle" />
           </button>
         )}
         {dbMounted && (
@@ -602,6 +636,7 @@ export function App() {
       />
 
       <WorkspaceModal
+        cloud={hubUnread !== undefined}
         open={workspace.folderDialogOpen}
         onClose={workspace.closeFolderDialog}
         onAddWorkspace={workspace.addWorkspace}

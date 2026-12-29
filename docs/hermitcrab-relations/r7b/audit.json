@@ -1,0 +1,17 @@
+{
+  "unique_pairs": 214400,
+  "transitions": 623440,
+  "used": {
+    "train": 61062,
+    "entity": 6595,
+    "wording": 7041,
+    "cross": 3232
+  },
+  "fresh_pairs": 4800,
+  "fresh_transitions": 40752,
+  "aligned": 83024,
+  "prior": 9,
+  "models": 15,
+  "report": "fd2351a4ba8fa64dfcd4498e38695d9b7dda20d8e722a15095fcdfa452685c0a",
+  "audit": "585a9d3e63c217d582cb6d3ffe2509d7606e6ecc36f72ecb9055323581128afd"
+}

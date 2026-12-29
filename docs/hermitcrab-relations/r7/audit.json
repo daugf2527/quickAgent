@@ -1,0 +1,12 @@
+{
+  "unique_pairs": 214400,
+  "transitions": 623440,
+  "used": {
+    "train": 61062,
+    "entity": 6595,
+    "wording": 7041,
+    "cross": 3232
+  },
+  "replayed": 9,
+  "report": "2ba9c13202e7489b6f840b1f10e854ff79e94036128124c8aa3fb7a13eb23ab4"
+}

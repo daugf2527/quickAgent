@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import generalIcon from '../../../desktop-iced/assets/settings-icons/general.png'
+import modelsIcon from '../../../desktop-iced/assets/settings-icons/models.png'
+import specialModelsIcon from '../../../desktop-iced/assets/settings-icons/special-models.png'
+import pluginsIcon from '../../../desktop-iced/assets/dock-icons/plugins.png'
 import clsx from 'clsx'
 import {
   IconChevronDownOutlineRegular,
   IconCloseOutlineRegular,
-  IconCodeOutlineRegular,
-  IconPluginOutlineRegular,
   IconDarkOutlineRegular,
-  IconDatabaseOutlineRegular,
   IconLightOutlineRegular,
   IconPlusOutlineRegular,
   IconRefreshOutlineRegular,
@@ -548,10 +549,10 @@ export function SettingsModal({
   const pluginProviders = draft?.providers.map(provider => ({ provider, models: parseModels(provider.models_text) })) ?? []
   const allPluginModels = pluginProviders.flatMap(({ provider, models }) => models.map(model => ({ provider: provider.id, model })))
 
-  const navItems: readonly { id: SettingsTab; label: string; icon: JSX.Element }[] = [
-    { id: 'general', label: '通用', icon: <IconSettingsOutlineRegular className={rootCss.navIcon} size={18} /> },
-    { id: 'models', label: '模型与提供商', icon: <IconDatabaseOutlineRegular className={rootCss.navIcon} size={18} /> },
-    { id: 'tools', label: '专用模型', icon: <IconCodeOutlineRegular className={rootCss.navIcon} size={18} /> },
+  const navItems: readonly { id: SettingsTab; label: string; icon: string | JSX.Element }[] = [
+    { id: 'general', label: '通用', icon: generalIcon },
+    { id: 'models', label: '模型与提供商', icon: modelsIcon },
+    { id: 'tools', label: '专用模型', icon: specialModelsIcon },
     {
       id: 'usage',
       label: '用量统计',
@@ -564,7 +565,7 @@ export function SettingsModal({
         </svg>
       ),
     },
-    { id: 'plugins', label: '插件状态', icon: <IconPluginOutlineRegular className={rootCss.navIcon} size={18} /> },
+    { id: 'plugins', label: '插件状态', icon: pluginsIcon },
     { id: 'diagnostics', label: '运行诊断', icon: <IconRefreshOutlineRegular className={rootCss.navIcon} size={18} /> },
   ]
 
@@ -582,7 +583,9 @@ export function SettingsModal({
                 className={clsx(rootCss.navCell, activeTab === item.id && rootCss.active)}
                 onClick={() => { onSelectTab(item.id) }}
               >
-                {item.icon}
+                {typeof item.icon === 'string'
+                  ? <img src={item.icon} width={20} height={20} alt="" className={rootCss.navIcon} />
+                  : item.icon}
                 <span className={rootCss.navLabel}>{item.label}</span>
               </button>
             ))}

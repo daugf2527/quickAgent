@@ -314,3 +314,33 @@ fn task_notifications_cover_background_and_side_sessions_and_skip_hidden_helpers
     assert_eq!(notices[0].1, "对话任务已完成 · 分析月度报表");
     assert_eq!(notices[1].1, "有工具操作等待您的审批 · 帮我润色这段 Word");
 }
+
+#[test]
+fn project_row_menu_opens_floating_overlay_and_copies_path() {
+    let mut app = crate::QuickAgentApp::boot_headless(iced::Size::new(1280.0, 800.0), 1.0);
+    app.state.projects.push(crate::kernel::ProjectItem {
+        path: r"\\?\C:\Users\demo\my-proj".into(),
+        title: "my-proj".into(),
+    });
+    let anchor = iced::Point::new(212.0, 236.0);
+    let _ = app.update(crate::state::Message::PointerPressAnchor(anchor));
+    assert_eq!(app.state.image_menu_anchor, iced::Point::ORIGIN);
+    let _ = app.update(crate::state::Message::ToggleRowMenu(Some(
+        crate::state::RowMenuTarget::Project(r"\\?\C:\Users\demo\my-proj".into()),
+    )));
+    assert_eq!(app.state.row_menu_anchor, anchor);
+    assert!(
+        crate::views::sidebar::view_project_menu_overlay(&app.state, app.state.tone.palette())
+            .is_some()
+    );
+    let _ = app.update(crate::state::Message::CopyProjectPath(
+        r"\\?\C:\Users\demo\my-proj".into(),
+    ));
+    assert!(app.state.open_row_menu.is_none());
+    assert!(
+        app.state
+            .toasts
+            .iter()
+            .any(|t| t.text.contains("已复制项目地址"))
+    );
+}

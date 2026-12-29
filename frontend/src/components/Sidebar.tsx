@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../api.ts'
 import clsx from 'clsx'
-import { Button, Menu, Modal, IconArchiveOutlineMedium, IconPlusOutlineMedium, IconUnarchiveOutlineMedium } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Menu, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { Project, Task, TaskStatus } from '../api.ts'
 import { compactRelativeTime, isChat, projectGroups, taskTitle, visibleTasks } from '../sidebarModel.ts'
 export { taskTitle, workspaceName } from '../sidebarModel.ts'
@@ -9,6 +9,7 @@ import css from './CodexSidebar.module.css'
 import { ProjectNotesDialog } from './ProjectNotesDialog.tsx'
 import { MemoryDialog } from './MemoryDialog.tsx'
 import { BrandMark } from './BrandMark.tsx'
+import { UiIcon } from './UiIcon.tsx'
 import { FolderGlyph } from './FolderGlyph.tsx'
 
 export function dotState(status: TaskStatus): 'done' | 'warning' | 'ongoing' | 'error' | 'idle' {
@@ -45,7 +46,7 @@ type Dialog = {kind: 'rename-task' | 'delete-task'; task: Task} | {kind: 'rename
 function RowMenu({ label, items, onSelect }: {label: string; items: {id: string; label: string; danger?: boolean}[]; onSelect: (id: string) => void}) {
   const [open, setOpen] = useState(false)
   return <Menu open={open} onClose={() => setOpen(false)} items={items} onSelect={id => { setOpen(false); onSelect(id) }} align="end" portal dense
-    anchor={<button type="button" className={clsx(css.sectionActionBtn, css.rowMenu)} aria-label={label} title={label} onClick={() => setOpen(value => !value)}>···</button>} />
+    anchor={<button type="button" className={css.sectionActionBtn} aria-label={label} title={label} onClick={() => setOpen(value => !value)}><UiIcon name="MoreDots" /></button>} />
 }
 
 export function Sidebar({
@@ -134,30 +135,19 @@ export function Sidebar({
     const timeText = compactRelativeTime(task.updated_at || task.created_at)
     const statusText = sessionSubStatus(task)
     const modelTag = shortModel(task.model)
-    return <div key={task.task_id} className={clsx(css.itemRow, nested && css.nestedItemRow, isActive && css.sessionActive)}>
+    return <div key={task.task_id} className={clsx(css.itemRow, isActive && css.sessionActive)}>
       <button type="button" className={nested ? css.sessionRow : css.recentRow} onClick={() => onSelect(task.task_id)} title={taskTitle(task)}>
-        {isActive && <span className={css.paperActiveDot} aria-hidden="true" />}
         <span className={css.sessionTextCol}>
           <span className={css.sessionMainLine}>
             <span className={css.sessionTitle}>{taskTitle(task)}{query.trim() && snippets.has(task.task_id) && <span className={css.searchSnippet}>{snippets.get(task.task_id)}</span>}</span>
-            {task.pinned && <span className={css.pinMark} aria-label="已置顶">⌃</span>}
-            <span className={css.sessionMetaInline}>
-              {task.awaiting_approval
-                ? <span className={css.awaitingMark} title="等你确认是否运行命令">待确认</span>
-                : running
-                  ? <span className={css.runningSpinner} aria-label="执行中">◌</span>
-                  : (isActive || timeText) && (
-                    <span className={css.sessionMeta}>
-                      {isActive && <span className={css.activeDot} aria-hidden="true" />}
-                      {timeText && <span className={css.sessionTime}>{timeText}</span>}
-                    </span>
-                  )}
-            </span>
+            {task.pinned && <span className={css.pinMark} aria-label="已置顶"><UiIcon name="Pin" size={12} /></span>}
           </span>
           <span className={css.sessionSubLine}>
             {(isActive || running) && <span className={css.subDot} aria-hidden="true" />}
-            <span>{running ? '进行中' : timeText || statusText}</span>
-            {!running && timeText && <><span>·</span><span>{modelTag || statusText}</span></>}
+            <span className={task.awaiting_approval ? css.awaitingMark : undefined}>
+              {task.awaiting_approval || running ? statusText : timeText || statusText}
+            </span>
+            {modelTag && <><span>·</span><span>{modelTag}</span></>}
           </span>
         </span>
       </button>
@@ -174,31 +164,31 @@ export function Sidebar({
     </div>
   }
   const renaming = dialog?.kind.startsWith('rename')
-  if (collapsed) return <div className={clsx(css.root, css.collapsedRoot)}><button type="button" className={css.iconBtn} title="展开侧边栏" onClick={onToggleCollapse}>☰</button></div>
+  if (collapsed) return <div className={clsx(css.root, css.collapsedRoot)}><button type="button" className={css.iconBtn} title="展开侧边栏" onClick={onToggleCollapse}><UiIcon name="SidebarToggle" /></button></div>
   return <aside className={css.root} style={{width}} aria-label="会话侧栏">
     <div className={css.header}>
-      <span className={css.brandTitle}><BrandMark size={26} />QuickAgent</span>
+      <span className={css.brandTitle}><BrandMark size={23} />QuickAgent</span>
       <div className={css.headerActions}>
         <button type="button" className={css.iconBtn} title="搜索会话" aria-label="搜索会话" onClick={() => {setSearchOpen(value => !value); window.setTimeout(() => searchRef.current?.focus(),0)}}>
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.75"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></svg>
+          <UiIcon name="Search" size={16} />
         </button>
         <button type="button" className={css.iconBtn} title="折叠侧边栏" aria-label="折叠侧边栏" onClick={onToggleCollapse}>
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.75"><rect x="3.5" y="4" width="17" height="16" rx="3.5"/><path d="M9.5 4v16"/></svg>
+          <UiIcon name="SidebarToggle" size={16} />
         </button>
       </div>
     </div>
     <div className={css.actionStack}>
       <button type="button" className={css.newChatBtn} onClick={onNew}>
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        <UiIcon name="Plus" size={14} />
         <span>{mode === 'chat' ? '新聊天' : '新会话'}</span>
       </button>
       <div className={css.modeSwitch} role="tablist" aria-label="会话类型">
         <button type="button" role="tab" aria-selected={mode === 'code'} className={clsx(css.modeButton, mode === 'code' && css.modeActive)} onClick={() => onModeChange?.('code')}>
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+          <UiIcon name="Code" size={13.5} />
           <span>代码</span>
         </button>
         <button type="button" role="tab" aria-selected={mode === 'chat'} className={clsx(css.modeButton, mode === 'chat' && css.modeActive)} onClick={() => onModeChange?.('chat')}>
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          <UiIcon name="Chat" size={13.5} />
           <span>聊天</span>
         </button>
       </div>
@@ -208,8 +198,8 @@ export function Sidebar({
       <div className={css.sectionHeaderRow}>
         <span className={css.sectionTitleLeft}>{mode === 'code' ? '工作区' : '最近聊天'}{archived ? ' · 已归档' : ''}</span>
         <div className={css.sectionActionsRight}>
-          <button type="button" className={css.sectionActionBtn} title={archived ? '返回未归档会话' : '查看已归档会话'} aria-label={archived ? '返回未归档会话' : '查看已归档会话'} onClick={() => setArchived(value => !value)}>{archived ? <IconUnarchiveOutlineMedium size={14}/> : <IconArchiveOutlineMedium size={14}/>}</button>
-          {mode === 'code' && <button type="button" className={css.sectionActionBtn} title="添加项目" aria-label="添加项目" onClick={onAddWorkspace}><IconPlusOutlineMedium size={14}/></button>}
+          <button type="button" className={css.sectionActionBtn} title={archived ? '返回未归档会话' : '查看已归档会话'} aria-label={archived ? '返回未归档会话' : '查看已归档会话'} onClick={() => setArchived(value => !value)}><UiIcon name={archived ? 'Unarchive' : 'Archive'} size={14} /></button>
+          {mode === 'code' && <button type="button" className={css.sectionActionBtn} title="添加项目" aria-label="添加项目" onClick={onAddWorkspace}><UiIcon name="Plus" size={14} /></button>}
         </div>
       </div>
       {mode === 'code' ? <>

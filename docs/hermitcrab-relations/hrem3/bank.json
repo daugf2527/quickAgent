@@ -1,0 +1,30 @@
+{
+  "encoder": "ee01bfeff07f286f1526faefc6ccb7d6237499ba0d3d110e9025bf64de787443",
+  "splits": {
+    "57013": {
+      "size": 10240,
+      "unique": 3448,
+      "width": 128,
+      "longest": 64,
+      "records": "1f426fa9ffdc050556424852ff635d5fa52bfd59ab32b0470555d88c0b25d2c7",
+      "keys": "a0b502adce011edeeeb2fcff768fe71d7d78f6152141e785c76d2ea7dcc6dde3"
+    },
+    "57037": {
+      "size": 10240,
+      "unique": 3488,
+      "width": 128,
+      "longest": 64,
+      "records": "4a3253f046c9571bcf72af04b594639101a7696cac8f9dd71be3a7af68e25b93",
+      "keys": "65a407f3ca43b70b23d21583861da85ada91b4b5ffa37fbd8062d85415daa3a1"
+    },
+    "57059": {
+      "size": 10240,
+      "unique": 3529,
+      "width": 128,
+      "longest": 64,
+      "records": "3f43cc1eb0f3b4261719d014d7ab001221fab1db485a52686c9af828b33aaf41",
+      "keys": "4d45945281da075008c97bce44868f0fafcc73bbdf81269ad021f9c5b9a93857"
+    }
+  },
+  "device": "cuda"
+}

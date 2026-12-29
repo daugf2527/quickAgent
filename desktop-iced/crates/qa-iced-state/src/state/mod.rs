@@ -14,6 +14,8 @@ mod event_index;
 mod excel_studio;
 mod markdown_studio;
 mod message;
+mod hub;
+pub use hub::*;
 mod pdf_studio;
 mod ppt_studio;
 mod ssh;
@@ -410,6 +412,8 @@ pub struct AppRuntime {
     pub history_selected_date: Option<String>,
     pub lightbox: Option<LightboxState>,
     pub image_menu_anchor: iced::Point,
+    pub last_left_press: iced::Point,
+    pub row_menu_anchor: iced::Point,
     pub image_menu: Option<crate::kernel::DownloadAssetSource>,
     pub memory_diag: MemoryDiagnosticsState,
     pub usage_stats: UsageStatsState,

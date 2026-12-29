@@ -840,7 +840,7 @@ export const api = {
   info: () => request<AgentInfo>('/agent/info'),
   listTasks: async (limit = 50) => (await request<{ tasks: Task[] }>(`/agent/tasks?limit=${limit}`)).tasks,
   projects: async () => (await request<{projects: Project[]}>('/agent/workspaces')).projects,
-  addProject: (path: string, title?: string) => post<Project>('/agent/workspaces', {path, title}),
+  addProject: (path: string, title?: string, createDirectory = false) => post<Project>('/agent/workspaces', { path, title, ...(createDirectory ? { create_directory: true } : {}) }),
   syncWorkspaceManifest: (
     payload: SyncManifestTarget & { readonly files: readonly { readonly relative: string; readonly size: number; readonly sha256: string }[] },
     signal?: AbortSignal,

@@ -1,0 +1,519 @@
+{
+  "scores": {
+    "mixed/cover/3": {
+      "unseen": 0.6597222222222222,
+      "endpoint": 0.2674357096354167,
+      "both": 0.011555989583333334,
+      "exact": 0.22743055555555555,
+      "consecutive": 0.2222222222222222
+    },
+    "mixed/cover/4": {
+      "unseen": 0.7543402777777778,
+      "endpoint": 0.40765380859375,
+      "both": 0.027506510416666668,
+      "exact": 0.3645833333333333,
+      "consecutive": 0.4513888888888889
+    },
+    "mixed/cover/5": {
+      "unseen": 0.7158564814814815,
+      "endpoint": 0.4701334635416667,
+      "both": 0.052408854166666664,
+      "exact": 0.4253472222222222,
+      "consecutive": 0.6128472222222222
+    },
+    "mixed/cover/6": {
+      "unseen": 0.7230902777777778,
+      "endpoint": 0.6008707682291666,
+      "both": 0.11588541666666667,
+      "exact": 0.546875,
+      "consecutive": 0.6961805555555556
+    },
+    "mixed/random_safe/3": {
+      "unseen": 0.6524305555555556,
+      "endpoint": 0.2643025716145833,
+      "both": 0.00634765625,
+      "exact": 0.21354166666666666,
+      "consecutive": 0.2569444444444444
+    },
+    "mixed/random_safe/4": {
+      "unseen": 0.7317708333333334,
+      "endpoint": 0.3874918619791667,
+      "both": 0.020182291666666668,
+      "exact": 0.3090277777777778,
+      "consecutive": 0.4809027777777778
+    },
+    "mixed/random_safe/5": {
+      "unseen": 0.7222222222222222,
+      "endpoint": 0.4827880859375,
+      "both": 0.06005859375,
+      "exact": 0.4253472222222222,
+      "consecutive": 0.6302083333333334
+    },
+    "mixed/random_safe/6": {
+      "unseen": 0.6987847222222222,
+      "endpoint": 0.5964152018229166,
+      "both": 0.11767578125,
+      "exact": 0.5208333333333334,
+      "consecutive": 0.7204861111111112
+    },
+    "mixed/no_memory/3": {
+      "unseen": 0.6288194444444445,
+      "endpoint": 0.2559271918402778,
+      "both": 0.008192274305555556,
+      "exact": 0.12962962962962962,
+      "consecutive": 0.21412037037037038
+    },
+    "mixed/no_memory/4": {
+      "unseen": 0.6989293981481481,
+      "endpoint": 0.3756239149305556,
+      "both": 0.030381944444444444,
+      "exact": 0.3159722222222222,
+      "consecutive": 0.3755787037037037
+    },
+    "mixed/no_memory/5": {
+      "unseen": 0.7197145061728395,
+      "endpoint": 0.4814860026041667,
+      "both": 0.059407552083333336,
+      "exact": 0.4241898148148148,
+      "consecutive": 0.5422453703703703
+    },
+    "mixed/no_memory/6": {
+      "unseen": 0.7022569444444444,
+      "endpoint": 0.5900200737847222,
+      "both": 0.1171875,
+      "exact": 0.5277777777777778,
+      "consecutive": 0.6753472222222222
+    },
+    "mixed/free/3": {
+      "unseen": 0.6350694444444445,
+      "endpoint": 0.2554524739583333,
+      "both": 0.008029513888888888,
+      "exact": 0.13425925925925924,
+      "consecutive": 0.23032407407407407
+    },
+    "mixed/free/4": {
+      "unseen": 0.6931423611111112,
+      "endpoint": 0.3673773871527778,
+      "both": 0.029351128472222224,
+      "exact": 0.3072916666666667,
+      "consecutive": 0.3854166666666667
+    },
+    "mixed/free/5": {
+      "unseen": 0.7197145061728395,
+      "endpoint": 0.48187255859375,
+      "both": 0.05528428819444445,
+      "exact": 0.4184027777777778,
+      "consecutive": 0.5364583333333334
+    },
+    "mixed/free/6": {
+      "unseen": 0.7210648148148148,
+      "endpoint": 0.6009521484375,
+      "both": 0.12608506944444445,
+      "exact": 0.5555555555555556,
+      "consecutive": 0.6770833333333334
+    },
+    "mixed/safe/3": {
+      "unseen": 0.634375,
+      "endpoint": 0.2551066080729167,
+      "both": 0.008572048611111112,
+      "exact": 0.13425925925925924,
+      "consecutive": 0.22511574074074073
+    },
+    "mixed/safe/4": {
+      "unseen": 0.6942997685185185,
+      "endpoint": 0.3662041558159722,
+      "both": 0.029622395833333332,
+      "exact": 0.3159722222222222,
+      "consecutive": 0.38252314814814814
+    },
+    "mixed/safe/5": {
+      "unseen": 0.7141203703703703,
+      "endpoint": 0.4738498263888889,
+      "both": 0.04904513888888889,
+      "exact": 0.4074074074074074,
+      "consecutive": 0.5283564814814815
+    },
+    "mixed/safe/6": {
+      "unseen": 0.7080439814814815,
+      "endpoint": 0.5901828342013888,
+      "both": 0.11555989583333333,
+      "exact": 0.5341435185185185,
+      "consecutive": 0.6759259259259259
+    },
+    "mixed/free_no_memory/3": {
+      "unseen": 0.6306712962962963,
+      "endpoint": 0.2557576497395833,
+      "both": 0.007541232638888889,
+      "exact": 0.12962962962962962,
+      "consecutive": 0.21412037037037038
+    },
+    "mixed/free_no_memory/4": {
+      "unseen": 0.6983506944444444,
+      "endpoint": 0.37213134765625,
+      "both": 0.028428819444444444,
+      "exact": 0.3119212962962963,
+      "consecutive": 0.37210648148148145
+    },
+    "mixed/free_no_memory/5": {
+      "unseen": 0.7268518518518519,
+      "endpoint": 0.4873318142361111,
+      "both": 0.06380208333333333,
+      "exact": 0.4340277777777778,
+      "consecutive": 0.5329861111111112
+    },
+    "mixed/free_no_memory/6": {
+      "unseen": 0.724537037037037,
+      "endpoint": 0.6037258572048612,
+      "both": 0.12163628472222222,
+      "exact": 0.556712962962963,
+      "consecutive": 0.6458333333333334
+    },
+    "correction/cover/repair": {
+      "capped_steps": 4.159722222222222,
+      "stable_two": 0.041666666666666664,
+      "unresolved": 0.4722222222222222
+    },
+    "correction/cover/3": {
+      "unseen": 0.49756944444444445,
+      "endpoint": 0.22552490234375,
+      "both": 0.008626302083333334,
+      "exact": 0.06944444444444445,
+      "consecutive": 0.4982638888888889
+    },
+    "correction/cover/4": {
+      "unseen": 0.7690972222222222,
+      "endpoint": 0.44805908203125,
+      "both": 0.02880859375,
+      "exact": 0.3246527777777778,
+      "consecutive": 0.8125
+    },
+    "correction/cover/5": {
+      "unseen": 0.7141203703703703,
+      "endpoint": 0.4586588541666667,
+      "both": 0.035319010416666664,
+      "exact": 0.4305555555555556,
+      "consecutive": 1.0625
+    },
+    "correction/cover/6": {
+      "unseen": 0.7170138888888888,
+      "endpoint": 0.5789998372395834,
+      "both": 0.07454427083333333,
+      "exact": 0.5277777777777778,
+      "consecutive": 1.1440972222222223
+    },
+    "correction/random_safe/repair": {
+      "capped_steps": 3.998263888888889,
+      "stable_two": 0.12326388888888888,
+      "unresolved": 0.46875
+    },
+    "correction/random_safe/3": {
+      "unseen": 0.4923611111111111,
+      "endpoint": 0.21307373046875,
+      "both": 0.00537109375,
+      "exact": 0.06770833333333333,
+      "consecutive": 0.4861111111111111
+    },
+    "correction/random_safe/4": {
+      "unseen": 0.7799479166666666,
+      "endpoint": 0.4576009114583333,
+      "both": 0.026529947916666668,
+      "exact": 0.3420138888888889,
+      "consecutive": 0.8350694444444444
+    },
+    "correction/random_safe/5": {
+      "unseen": 0.7372685185185185,
+      "endpoint": 0.4814046223958333,
+      "both": 0.03955078125,
+      "exact": 0.4392361111111111,
+      "consecutive": 1.0555555555555556
+    },
+    "correction/random_safe/6": {
+      "unseen": 0.6762152777777778,
+      "endpoint": 0.55194091796875,
+      "both": 0.06917317708333333,
+      "exact": 0.53125,
+      "consecutive": 1.1545138888888888
+    },
+    "correction/no_memory/repair": {
+      "capped_steps": 4.133680555555555,
+      "stable_two": 0.04456018518518518,
+      "unresolved": 0.47858796296296297
+    },
+    "correction/no_memory/3": {
+      "unseen": 0.513425925925926,
+      "endpoint": 0.22630479600694445,
+      "both": 0.007107204861111111,
+      "exact": 0.0798611111111111,
+      "consecutive": 0.49074074074074076
+    },
+    "correction/no_memory/4": {
+      "unseen": 0.7708333333333334,
+      "endpoint": 0.4505683051215278,
+      "both": 0.025227864583333332,
+      "exact": 0.3263888888888889,
+      "consecutive": 0.8067129629629629
+    },
+    "correction/no_memory/5": {
+      "unseen": 0.7559799382716049,
+      "endpoint": 0.5117526584201388,
+      "both": 0.04931640625,
+      "exact": 0.4976851851851852,
+      "consecutive": 1.0792824074074074
+    },
+    "correction/no_memory/6": {
+      "unseen": 0.6756365740740741,
+      "endpoint": 0.5474175347222222,
+      "both": 0.06781684027777778,
+      "exact": 0.5214120370370371,
+      "consecutive": 1.1990740740740742
+    },
+    "correction/free/repair": {
+      "capped_steps": 3.990162037037037,
+      "stable_two": 0.07349537037037036,
+      "unresolved": 0.4166666666666667
+    },
+    "correction/free/3": {
+      "unseen": 0.5415509259259259,
+      "endpoint": 0.23990885416666666,
+      "both": 0.008734809027777778,
+      "exact": 0.06655092592592592,
+      "consecutive": 0.5011574074074074
+    },
+    "correction/free/4": {
+      "unseen": 0.7316261574074074,
+      "endpoint": 0.415283203125,
+      "both": 0.027126736111111112,
+      "exact": 0.23842592592592593,
+      "consecutive": 0.8188657407407407
+    },
+    "correction/free/5": {
+      "unseen": 0.7802854938271605,
+      "endpoint": 0.5434841579861112,
+      "both": 0.06287977430555555,
+      "exact": 0.45428240740740744,
+      "consecutive": 1.0387731481481481
+    },
+    "correction/free/6": {
+      "unseen": 0.7540509259259259,
+      "endpoint": 0.6231418185763888,
+      "both": 0.10487196180555555,
+      "exact": 0.5833333333333334,
+      "consecutive": 1.0740740740740742
+    },
+    "correction/safe/repair": {
+      "capped_steps": 4.104166666666667,
+      "stable_two": 0.05324074074074074,
+      "unresolved": 0.4658564814814815
+    },
+    "correction/safe/3": {
+      "unseen": 0.5261574074074074,
+      "endpoint": 0.23061116536458334,
+      "both": 0.0078125,
+      "exact": 0.08796296296296297,
+      "consecutive": 0.5144675925925926
+    },
+    "correction/safe/4": {
+      "unseen": 0.7758969907407407,
+      "endpoint": 0.4582722981770833,
+      "both": 0.025987413194444444,
+      "exact": 0.33912037037037035,
+      "consecutive": 0.8373842592592593
+    },
+    "correction/safe/5": {
+      "unseen": 0.765625,
+      "endpoint": 0.5268351236979166,
+      "both": 0.060221354166666664,
+      "exact": 0.5063657407407407,
+      "consecutive": 1.089699074074074
+    },
+    "correction/safe/6": {
+      "unseen": 0.6770833333333334,
+      "endpoint": 0.5446573893229166,
+      "both": 0.06646050347222222,
+      "exact": 0.5341435185185185,
+      "consecutive": 1.2019675925925926
+    },
+    "correction/free_no_memory/repair": {
+      "capped_steps": 3.9207175925925926,
+      "stable_two": 0.08391203703703703,
+      "unresolved": 0.4039351851851852
+    },
+    "correction/free_no_memory/3": {
+      "unseen": 0.5291666666666667,
+      "endpoint": 0.23537190755208334,
+      "both": 0.008463541666666666,
+      "exact": 0.06018518518518518,
+      "consecutive": 0.4722222222222222
+    },
+    "correction/free_no_memory/4": {
+      "unseen": 0.7267071759259259,
+      "endpoint": 0.4019639756944444,
+      "both": 0.022732204861111112,
+      "exact": 0.24074074074074073,
+      "consecutive": 0.7766203703703703
+    },
+    "correction/free_no_memory/5": {
+      "unseen": 0.7918595679012346,
+      "endpoint": 0.5628933376736112,
+      "both": 0.0724826388888889,
+      "exact": 0.48032407407407407,
+      "consecutive": 1.0601851851851851
+    },
+    "correction/free_no_memory/6": {
+      "unseen": 0.7502893518518519,
+      "endpoint": 0.6132744683159722,
+      "both": 0.10297309027777778,
+      "exact": 0.5960648148148148,
+      "consecutive": 1.1296296296296295
+    }
+  },
+  "counts": {
+    "mixed/cover": {
+      "cover": 2880
+    },
+    "mixed/random_safe": {
+      "symmetry": 327,
+      "cover": 1377,
+      "counterexample": 378,
+      "commute": 125,
+      "disagree": 338,
+      "isolate": 147,
+      "contrapositive": 132,
+      "converge": 56
+    },
+    "mixed/no_memory": {
+      "cover": 5952,
+      "counterexample": 345,
+      "disagree": 213,
+      "symmetry": 1220,
+      "isolate": 444,
+      "contrapositive": 349,
+      "commute": 51,
+      "converge": 66
+    },
+    "mixed/free": {
+      "symmetry": 1368,
+      "cover": 4737,
+      "commute": 545,
+      "contrapositive": 172,
+      "disagree": 602,
+      "counterexample": 361,
+      "isolate": 632,
+      "converge": 223
+    },
+    "mixed/safe": {
+      "symmetry": 1310,
+      "cover": 5557,
+      "converge": 92,
+      "counterexample": 364,
+      "contrapositive": 354,
+      "disagree": 391,
+      "isolate": 470,
+      "commute": 102
+    },
+    "mixed/free_no_memory": {
+      "cover": 5239,
+      "commute": 343,
+      "counterexample": 429,
+      "isolate": 453,
+      "disagree": 540,
+      "symmetry": 1258,
+      "contrapositive": 227,
+      "converge": 151
+    },
+    "correction/cover": {
+      "cover": 2304
+    },
+    "correction/random_safe": {
+      "disagree": 261,
+      "cover": 1102,
+      "isolate": 130,
+      "symmetry": 210,
+      "contrapositive": 159,
+      "counterexample": 227,
+      "commute": 120,
+      "converge": 95
+    },
+    "correction/no_memory": {
+      "cover": 5605,
+      "isolate": 215,
+      "contrapositive": 193,
+      "counterexample": 292,
+      "symmetry": 236,
+      "disagree": 116,
+      "commute": 133,
+      "converge": 122
+    },
+    "correction/free": {
+      "cover": 4270,
+      "isolate": 250,
+      "counterexample": 477,
+      "converge": 446,
+      "commute": 795,
+      "disagree": 323,
+      "contrapositive": 87,
+      "symmetry": 264
+    },
+    "correction/safe": {
+      "cover": 5274,
+      "isolate": 235,
+      "counterexample": 363,
+      "disagree": 273,
+      "symmetry": 249,
+      "converge": 155,
+      "contrapositive": 184,
+      "commute": 179
+    },
+    "correction/free_no_memory": {
+      "cover": 4233,
+      "isolate": 260,
+      "contrapositive": 122,
+      "counterexample": 453,
+      "converge": 401,
+      "commute": 872,
+      "disagree": 330,
+      "symmetry": 241
+    }
+  },
+  "trials": 1344,
+  "path_pairs": 128,
+  "worlds": [
+    8511,
+    8512,
+    8513,
+    8514,
+    8515,
+    8516,
+    8517,
+    8518,
+    8519,
+    8520,
+    8521,
+    8522,
+    8523,
+    8524,
+    8525,
+    8526
+  ],
+  "margin": 0.1,
+  "features": "38c85a8cd51476cc39f39de93fa4565edca797410a7716e560c2d8f5d256e75a",
+  "weights": "9699317a19f64bf2d8ff2304072d46dbd44dcdc14a34e8ad8aa8da0400e0df29",
+  "code": {
+    "backbone.py": "b47a324af489b95f2672499204d221b17d16a53e8f4ae2bc66aa88481f25507b",
+    "curiosity.py": "1b93f663727b02519dab27a5705fbe21886b6503a91888dca81aa74935ee9720",
+    "world.py": "783f277ad260fc95edaf848caf50e8a59774ac7a9b49c77c771938a1e54ca5ce",
+    "train.py": "16a3511bab26c8c8746ec928da09c910cb12c42cb156ac133e12f1d45c46208c",
+    "hrem.py": "1cbde5fa27bee7faddea27f2313a1f5465eec7cb5930ada88bf29745daa9d23b",
+    "hrem_tasks.py": "b99d206594c515e31a25df3ec993f590b217899c70f2e97be30a86d16d6b2c08",
+    "fit_hrem.py": "dcb5b1f41f846c2a0de80b15af2a35cc9782186e78f3bbbc17a763e310ce5698",
+    "r2.py": "240bff6563f6292b65bc7ddfc2ac007c68c5f26ca00fc48842ee6ec9ff3f73d3",
+    "r4.py": "db0dbfffa2ef7332b181b89e88cff5986e22574a39fbfea545f8073d926483a9",
+    "method_memory.py": "a238a8bc1782edea89dfea460497436c27edae549cd34b888c8c754d74d9aace",
+    "fit_methods.py": "f3c2e5840ccd05f2482b8a1438517aa72db9aab4aec8e73445a27dca958c711a",
+    "r5.py": "845b2afee8df7804928b293bad6314252c2a2e9b1f1f2f8f4159d2c42ec86272",
+    "audit_methods.py": "4b5c44b8d9ce76aaed5abfb7013cdac86663ee6d1544bd120b1086ae3759089a"
+  },
+  "example": "198f0dbed8824c163d22a2a3564597b10c8314654181dc4a40a412e9a846ca72",
+  "ledger": "2fa6e3064627f1eb971efe02eb9cadc3d7f8ca5edc611a6e4a844e37291a108f",
+  "runs": "b879293481f9d462664942ee015257793c29ced2a6d48cce8607101bb8846d1e"
+}

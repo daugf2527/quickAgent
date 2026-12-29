@@ -1,0 +1,39 @@
+{
+  "reference_cases": 6,
+  "max_abs": 5.5730342864990234e-06,
+  "unknown_chars": [],
+  "hce1": "ee01bfeff07f286f1526faefc6ccb7d6237499ba0d3d110e9025bf64de787443",
+  "hcom1": "5d1137a0a3e4ed6a6ad1d6ec2fbd7e904b585e364ece326a7e5100c22baca293",
+  "texts": 98713,
+  "vectors": 309885,
+  "prior": "8b44b57a78c0a7e3e04a23cf78939274162a1bd13c1b3bce9760b8925446e8b2",
+  "sizes": {
+    "train/A": 100000,
+    "train/C": 100000,
+    "entity/A": 2400,
+    "entity/C": 2400,
+    "wording/A": 2400,
+    "wording/C": 2400,
+    "cross/A": 2400,
+    "cross/C": 2400,
+    "fresh/A": 2400,
+    "fresh/C": 2400,
+    "reverse/A": 2281,
+    "reverse/C": 2312,
+    "fused/A": 2281,
+    "fused/C": 2312,
+    "repeat/A": 2281,
+    "repeat/C": 2312
+  },
+  "source": {
+    "r7d_candidates.py": "29ba41fb1a4c1dc8f2825212d1c89ab61d6f93c0932320c30654b90882fe018e",
+    "r7d_data.py": "b948d239841d79113776034347a237c9cae317479e24e5a59be1bb37a48c82b4",
+    "r7_encode.py": "97e9523905c4ae0e32e367cbbbdf7f74e4eda041e60932a11840a0a178b90130",
+    "r7_tasks.py": "be26fe3b72b4b7d38048eda10e3458ad55c80bced80032156a82cc52279fb19c",
+    "r7b_spans.py": "b832162d8a305101a6c612cfa1754fd0e49629ae7ab46f969b58a56257b935b2",
+    "backbone.py": "b47a324af489b95f2672499204d221b17d16a53e8f4ae2bc66aa88481f25507b",
+    "r7b_encode.py": "14d2d42737eba345a90ba6e7c1f015c3125300700bed937ed2f1062428db964d"
+  },
+  "corpus": "6553839ae3ea33f41b118b4ad5c29e8e49712ab96d766a70c2acc635057dcb09",
+  "features": "a1cccf94f3e1eaac59002cc5aba476bbb78f581ad069e972a2965cc0da22f04b"
+}

@@ -157,6 +157,9 @@ fn local_output_schema(name: &str) -> Option<Value> {
         | "sys_host_status" => {
             return crate::tools::sys_info::definitions().into_iter().find(|tool| tool["name"] == name).map(|tool| tool["outputSchema"].clone());
         }
+        "hub_inbox_list" | "hub_inbox_update" | "hub_reply_room" => {
+            return crate::tools::hub_inbox::definitions().into_iter().find(|tool| tool["name"] == name).map(|tool| tool["outputSchema"].clone());
+        }
         "delete_path" => json!({"type":"object","required":["path","deleted","kind"],"properties":{
             "path":{"type":"string"},
             "deleted":{"type":"boolean"},

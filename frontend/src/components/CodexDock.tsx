@@ -1,11 +1,27 @@
 import clsx from 'clsx'
+import home from '../../../desktop-iced/assets/dock-icons/home.png'
+import workbench from '../../../desktop-iced/assets/dock-icons/workbench.png'
+import git from '../../../desktop-iced/assets/dock-icons/git.png'
+import ssh from '../../../desktop-iced/assets/dock-icons/ssh.png'
+import plugins from '../../../desktop-iced/assets/dock-icons/plugins.png'
+import database from '../../../desktop-iced/assets/studio-icons/database.png'
 import css from './CodexDock.module.css'
-import { ParchmentQuillIcon } from './ParchmentQuillIcon.tsx'
 
-/** The rail's icons: a 2px round stroke on a 24px grid, like the workbench's. */
-const STROKE = { width: 20, height: 20, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', style: { display: 'block' } } as const
+const STROKE = {
+  width: 19, height: 19, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+  strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round',
+} as const
 
-export type DockTab = 'home' | 'skills' | 'git' | 'ssh' | 'db' | 'plugins'
+const tabs = [
+  { id: 'home', title: '首页 / 新会话', icon: home },
+  { id: 'skills', title: '流程与蓝图工作台', icon: workbench },
+  { id: 'git', title: 'Git', icon: git },
+  { id: 'ssh', title: '远程终端 (SSH)', icon: ssh },
+  { id: 'db', title: '数据库工作台（表浏览 / SQL 查询 / 库-码诊治图）', icon: database },
+  { id: 'plugins', title: '插件工具与技能页面', icon: plugins },
+] as const
+
+export type DockTab = typeof tabs[number]['id']
 
 interface CodexDockProps {
   activeTab?: DockTab
@@ -13,6 +29,8 @@ interface CodexDockProps {
   onNewChat?: () => void
   onOpenSettings?: () => void
   onToggleTheme?: () => void
+  hubUnread?: number | undefined
+  onOpenHub?: () => void
   dark?: boolean
 }
 
@@ -22,84 +40,40 @@ export function CodexDock({
   onNewChat,
   onOpenSettings,
   onToggleTheme,
+  hubUnread,
+  onOpenHub,
   dark,
 }: CodexDockProps) {
   return (
     <aside className={css.dock} aria-label="应用主导航">
       <div className={css.topGroup}>
-        {/* 1. App Logo / Home */}
-        <button
-          type="button"
-          className={clsx(css.dockBtn, css.homeBtn, activeTab === 'home' && css.active)}
-          title="首页 / 新会话"
-          onClick={() => {
-            onSelectTab?.('home')
-            if (activeTab === 'home') onNewChat?.()
-          }}
-        >
-          <svg {...STROKE} aria-hidden="true">
-            <path d="M4 10.4a2 2 0 0 1 .7-1.5l6-5.2a2 2 0 0 1 2.6 0l6 5.2a2 2 0 0 1 .7 1.5V18a2.5 2.5 0 0 1-2.5 2.5H6.5A2.5 2.5 0 0 1 4 18z" />
-            <path d="M9.5 20.5v-5a1.5 1.5 0 0 1 1.5-1.5h2a1.5 1.5 0 0 1 1.5 1.5v5" />
-          </svg>
-        </button>
-
-        <button
-          type="button"
-          className={clsx(css.dockBtn, activeTab === 'skills' && css.active)}
-          title="流程与蓝图工作台"
-          aria-label="流程与蓝图工作台"
-          onClick={() => onSelectTab?.('skills')}
-        >
-          <ParchmentQuillIcon size={20} variant="line" />
-        </button>
-
-        <button
-          type="button"
-          className={clsx(css.dockBtn, activeTab === 'git' && css.active)}
-          title="Git"
-          aria-label="Git"
-          onClick={() => onSelectTab?.('git')}
-        >
-          <svg {...STROKE} aria-hidden="true">
-            <circle cx="6.5" cy="5.5" r="2.5" /><circle cx="6.5" cy="18.5" r="2.5" /><circle cx="17.5" cy="7.5" r="2.5" />
-            <path d="M6.5 8v8M17.5 10c0 4-5 4-9.5 6.5" />
-          </svg>
-        </button>
-
-        <button type="button" className={clsx(css.dockBtn, activeTab === 'ssh' && css.active)}
-          title="远程终端 (SSH)" aria-label="远程终端" onClick={() => onSelectTab?.('ssh')}>
-          <svg {...STROKE} aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="2" /><path d="m7 9 3 3-3 3m6 0h4" /></svg>
-        </button>
-
-        <button
-          type="button"
-          className={clsx(css.dockBtn, activeTab === 'db' && css.active)}
-          title="数据库工作台（表浏览 / SQL 查询 / 库-码诊治图）"
-          aria-label="数据库工作台"
-          onClick={() => onSelectTab?.('db')}
-        >
-          <svg {...STROKE} aria-hidden="true">
-            <ellipse cx="12" cy="5.5" rx="7.5" ry="3" />
-            <path d="M4.5 5.5v6.5c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3V5.5" />
-            <path d="M4.5 12v6.5c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3V12" />
-          </svg>
-        </button>
-
-        <button
-          type="button"
-          className={clsx(css.dockBtn, activeTab === 'plugins' && css.active)}
-          title="插件工具与技能页面"
-          aria-label="插件工具"
-          onClick={() => onSelectTab?.('plugins')}
-        >
-          <svg {...STROKE} aria-hidden="true">
-            <path d="M12 3.5 4.5 7.75v8.5L12 20.5l7.5-4.25v-8.5L12 3.5Z" />
-            <path d="M12 12 4.5 7.75M12 12l7.5-4.25M12 12v8.5" />
-          </svg>
-        </button>
+        {tabs.map(({ id, title, icon }) => (
+          <button
+            key={id}
+            type="button"
+            className={clsx(css.dockBtn, activeTab === id && css.active)}
+            title={title}
+            aria-label={id === 'db' ? '数据库工作台' : id === 'plugins' ? '插件工具' : title}
+            aria-current={activeTab === id ? 'page' : undefined}
+            onClick={() => {
+              onSelectTab?.(id)
+              if (id === 'home' && activeTab === 'home') onNewChat?.()
+            }}
+          >
+            <img src={icon} width={24} height={24} alt="" draggable={false} />
+          </button>
+        ))}
       </div>
 
       <div className={css.bottomGroup}>
+        {hubUnread !== undefined && <button type="button" className={css.dockBtn} data-testid="hub-open"
+          aria-label="Hub" aria-haspopup="dialog" title={hubUnread ? `Hub · ${hubUnread} 未读` : 'Hub'} onClick={onOpenHub}>
+          <svg {...STROKE} aria-hidden="true">
+            <circle cx="12" cy="5" r="3" /><circle cx="5" cy="18" r="3" /><circle cx="19" cy="18" r="3" />
+            <path d="M10.5 8 6.5 15M13.5 8l4 7M8 18h8" />
+          </svg>
+          {hubUnread > 0 && <span className={css.badge} data-testid="hub-unread">{hubUnread > 99 ? '99+' : hubUnread}</span>}
+        </button>}
         {/* Settings / Sliders */}
         <button
           type="button"

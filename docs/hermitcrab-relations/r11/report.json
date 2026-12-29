@@ -1,0 +1,445 @@
+{
+  "scores": {
+    "held/old": {
+      "counts": {
+        "batches": 48,
+        "oracle": 517,
+        "total": 576,
+        "pending": 389
+      },
+      "wins": {
+        "raw": {
+          "success": 235,
+          "cost": 1834,
+          "extra": 0,
+          "lost": 26,
+          "restored": 57
+        },
+        "same": {
+          "success": 261,
+          "cost": 1782,
+          "extra": 0,
+          "lost": 0,
+          "restored": 74
+        },
+        "random": {
+          "success": 367,
+          "cost": 1688,
+          "extra": 107,
+          "lost": 1,
+          "restored": 180
+        },
+        "frequency": {
+          "success": 517,
+          "cost": 1525,
+          "extra": 256,
+          "lost": 0,
+          "restored": 330
+        },
+        "overlap": {
+          "success": 517,
+          "cost": 1525,
+          "extra": 256,
+          "lost": 0,
+          "restored": 330
+        },
+        "seed0": {
+          "success": 517,
+          "cost": 1525,
+          "extra": 256,
+          "lost": 0,
+          "restored": 330
+        },
+        "seed1": {
+          "success": 517,
+          "cost": 1525,
+          "extra": 256,
+          "lost": 0,
+          "restored": 330
+        },
+        "seed2": {
+          "success": 517,
+          "cost": 1525,
+          "extra": 256,
+          "lost": 0,
+          "restored": 330
+        },
+        "learned": {
+          "success": 517,
+          "cost": 1525,
+          "extra": 256,
+          "lost": 0,
+          "restored": 330
+        }
+      }
+    },
+    "held/new": {
+      "counts": {
+        "batches": 48,
+        "oracle": 530,
+        "total": 576,
+        "pending": 387
+      },
+      "wins": {
+        "raw": {
+          "success": 238,
+          "cost": 1854,
+          "extra": 2,
+          "lost": 47,
+          "restored": 70
+        },
+        "same": {
+          "success": 283,
+          "cost": 1784,
+          "extra": 0,
+          "lost": 0,
+          "restored": 94
+        },
+        "random": {
+          "success": 394,
+          "cost": 1681,
+          "extra": 114,
+          "lost": 3,
+          "restored": 205
+        },
+        "frequency": {
+          "success": 530,
+          "cost": 1536,
+          "extra": 247,
+          "lost": 0,
+          "restored": 341
+        },
+        "overlap": {
+          "success": 530,
+          "cost": 1536,
+          "extra": 247,
+          "lost": 0,
+          "restored": 341
+        },
+        "seed0": {
+          "success": 530,
+          "cost": 1536,
+          "extra": 247,
+          "lost": 0,
+          "restored": 341
+        },
+        "seed1": {
+          "success": 530,
+          "cost": 1536,
+          "extra": 247,
+          "lost": 0,
+          "restored": 341
+        },
+        "seed2": {
+          "success": 530,
+          "cost": 1536,
+          "extra": 247,
+          "lost": 0,
+          "restored": 341
+        },
+        "learned": {
+          "success": 530,
+          "cost": 1536,
+          "extra": 247,
+          "lost": 0,
+          "restored": 341
+        }
+      }
+    },
+    "deep/old": {
+      "counts": {
+        "batches": 48,
+        "oracle": 216,
+        "total": 576,
+        "pending": 512
+      },
+      "wins": {
+        "raw": {
+          "success": 99,
+          "cost": 2123,
+          "extra": 0,
+          "lost": 12,
+          "restored": 38
+        },
+        "same": {
+          "success": 111,
+          "cost": 2108,
+          "extra": 0,
+          "lost": 0,
+          "restored": 47
+        },
+        "random": {
+          "success": 153,
+          "cost": 2079,
+          "extra": 46,
+          "lost": 4,
+          "restored": 89
+        },
+        "frequency": {
+          "success": 213,
+          "cost": 2034,
+          "extra": 105,
+          "lost": 3,
+          "restored": 149
+        },
+        "overlap": {
+          "success": 213,
+          "cost": 2034,
+          "extra": 105,
+          "lost": 3,
+          "restored": 149
+        },
+        "seed0": {
+          "success": 213,
+          "cost": 2034,
+          "extra": 105,
+          "lost": 3,
+          "restored": 149
+        },
+        "seed1": {
+          "success": 213,
+          "cost": 2034,
+          "extra": 105,
+          "lost": 3,
+          "restored": 149
+        },
+        "seed2": {
+          "success": 213,
+          "cost": 2034,
+          "extra": 105,
+          "lost": 3,
+          "restored": 149
+        },
+        "learned": {
+          "success": 213,
+          "cost": 2034,
+          "extra": 105,
+          "lost": 3,
+          "restored": 149
+        }
+      }
+    },
+    "deep/new": {
+      "counts": {
+        "batches": 48,
+        "oracle": 202,
+        "total": 576,
+        "pending": 511
+      },
+      "wins": {
+        "raw": {
+          "success": 96,
+          "cost": 2134,
+          "extra": 0,
+          "lost": 9,
+          "restored": 33
+        },
+        "same": {
+          "success": 105,
+          "cost": 2119,
+          "extra": 0,
+          "lost": 0,
+          "restored": 40
+        },
+        "random": {
+          "success": 135,
+          "cost": 2093,
+          "extra": 33,
+          "lost": 3,
+          "restored": 70
+        },
+        "frequency": {
+          "success": 199,
+          "cost": 2045,
+          "extra": 97,
+          "lost": 3,
+          "restored": 134
+        },
+        "overlap": {
+          "success": 199,
+          "cost": 2045,
+          "extra": 97,
+          "lost": 3,
+          "restored": 134
+        },
+        "seed0": {
+          "success": 199,
+          "cost": 2045,
+          "extra": 97,
+          "lost": 3,
+          "restored": 134
+        },
+        "seed1": {
+          "success": 199,
+          "cost": 2045,
+          "extra": 97,
+          "lost": 3,
+          "restored": 134
+        },
+        "seed2": {
+          "success": 199,
+          "cost": 2045,
+          "extra": 97,
+          "lost": 3,
+          "restored": 134
+        },
+        "learned": {
+          "success": 199,
+          "cost": 2045,
+          "extra": 97,
+          "lost": 3,
+          "restored": 134
+        }
+      }
+    },
+    "shift/old": {
+      "counts": {
+        "batches": 48,
+        "oracle": 360,
+        "total": 576,
+        "pending": 457
+      },
+      "wins": {
+        "raw": {
+          "success": 154,
+          "cost": 2010,
+          "extra": 0,
+          "lost": 17,
+          "restored": 41
+        },
+        "same": {
+          "success": 171,
+          "cost": 1984,
+          "extra": 0,
+          "lost": 0,
+          "restored": 52
+        },
+        "random": {
+          "success": 225,
+          "cost": 1938,
+          "extra": 59,
+          "lost": 5,
+          "restored": 106
+        },
+        "frequency": {
+          "success": 360,
+          "cost": 1830,
+          "extra": 193,
+          "lost": 4,
+          "restored": 241
+        },
+        "overlap": {
+          "success": 360,
+          "cost": 1830,
+          "extra": 193,
+          "lost": 4,
+          "restored": 241
+        },
+        "seed0": {
+          "success": 360,
+          "cost": 1830,
+          "extra": 193,
+          "lost": 4,
+          "restored": 241
+        },
+        "seed1": {
+          "success": 360,
+          "cost": 1830,
+          "extra": 193,
+          "lost": 4,
+          "restored": 241
+        },
+        "seed2": {
+          "success": 360,
+          "cost": 1830,
+          "extra": 193,
+          "lost": 4,
+          "restored": 241
+        },
+        "learned": {
+          "success": 360,
+          "cost": 1830,
+          "extra": 193,
+          "lost": 4,
+          "restored": 241
+        }
+      }
+    },
+    "shift/new": {
+      "counts": {
+        "batches": 48,
+        "oracle": 374,
+        "total": 576,
+        "pending": 451
+      },
+      "wins": {
+        "raw": {
+          "success": 165,
+          "cost": 1986,
+          "extra": 1,
+          "lost": 20,
+          "restored": 47
+        },
+        "same": {
+          "success": 184,
+          "cost": 1953,
+          "extra": 0,
+          "lost": 0,
+          "restored": 59
+        },
+        "random": {
+          "success": 231,
+          "cost": 1918,
+          "extra": 52,
+          "lost": 5,
+          "restored": 106
+        },
+        "frequency": {
+          "success": 185,
+          "cost": 1943,
+          "extra": 12,
+          "lost": 11,
+          "restored": 60
+        },
+        "overlap": {
+          "success": 185,
+          "cost": 1943,
+          "extra": 12,
+          "lost": 11,
+          "restored": 60
+        },
+        "seed0": {
+          "success": 185,
+          "cost": 1943,
+          "extra": 12,
+          "lost": 11,
+          "restored": 60
+        },
+        "seed1": {
+          "success": 185,
+          "cost": 1943,
+          "extra": 12,
+          "lost": 11,
+          "restored": 60
+        },
+        "seed2": {
+          "success": 185,
+          "cost": 1943,
+          "extra": 12,
+          "lost": 11,
+          "restored": 60
+        },
+        "learned": {
+          "success": 185,
+          "cost": 1943,
+          "extra": 12,
+          "lost": 11,
+          "restored": 60
+        }
+      }
+    }
+  },
+  "fit": "31e8247bca7e4751992590a16be65f10e0b05f42c5e2069a4b536f5206aa7eb0",
+  "source": "df1c1966646942641851ad4c7d28c0687de4bcac835995f13d95e5a44fbf3000",
+  "ledger": "bd33dd3dd019b07f3cd563fee2f108476fe1f4ef449a946d444de18904d3c732"
+}

@@ -1049,6 +1049,9 @@ pub async fn call_tool(workspace: &Workspace, params: Value) -> anyhow::Result<V
         | "sys_listening_ports"
         | "sys_processes"
         | "sys_host_status" => crate::tools::sys_info::execute(name, &arguments)?,
+        "hub_inbox_list" | "hub_inbox_update" | "hub_reply_room" => {
+            crate::tools::hub_inbox::execute(name, &arguments).await?
+        }
         "workspace_info" => serde_json::to_value(
             workspace.workspace_info(serde_json::from_value::<WorkspaceInfoRequest>(arguments)?)?,
         )?,
@@ -1666,6 +1669,7 @@ pub fn tool_definitions() -> Value {
     ]);
     definitions.as_array_mut().unwrap().extend(io_metadata_definitions());
     definitions.as_array_mut().unwrap().extend(crate::tools::sys_info::definitions());
+    definitions.as_array_mut().unwrap().extend(crate::tools::hub_inbox::definitions());
     definitions
         .as_array_mut()
         .unwrap()

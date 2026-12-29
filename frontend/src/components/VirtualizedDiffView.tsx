@@ -7,7 +7,7 @@ import css from './FilePreviewPane.module.css'
 const ROW_HEIGHT = 20
 const OVERSCAN = 28
 
-function renderCodeSpans(spans: readonly HighlightSpan[] | undefined, fallback: string) {
+export function renderCodeSpans(spans: readonly HighlightSpan[] | undefined, fallback: string) {
   if (!spans || spans.length === 0) return fallback || ' '
   return spans.map((span, idx) => <span key={idx} style={span.style}>{span.text}</span>)
 }

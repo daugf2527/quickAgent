@@ -2,15 +2,12 @@
    Codex Desktop Design System & Theme Tokens
    ========================================================================== */
 
-/* Load Inter font with full optical sizing & weights for buttery-smooth rendering */
-@import url('https://fonts.googleapis.com/css2?family=Inter:ital,opsz,wght@0,14..32,100..900;1,14..32,100..900&display=swap');
-
 :root {
   /* QuickAgent emerald geometric emblem: crisp teal-green on light, bright mint on dark. */
   --brand-mark: #1d9e75;
 
   /* Ultra-smooth font stack */
-  --codex-font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Text',
+  --codex-font-sans: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Text',
     'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', 'Microsoft YaHei',
     'Source Han Sans CN', sans-serif;
   --dsw-font-family: var(--codex-font-sans);
@@ -57,18 +54,8 @@
   --theme-ring-mid: #5dcaa5;
   --theme-ring-high: #b87400;
 
-  /* Harmonize DSH tokens with QuickAgent Pure-Flat paper hierarchy */
-  --dsw-alias-bg-base: #ffffff;
-  --dsw-specific-sidebar-fill: #f3f7f5;
-  --dsw-specific-bubble: #e7f5ee;
-  --dsw-alias-border-l2: rgba(179, 189, 186, 0.48);
-  --dsw-alias-border-l3: rgba(179, 189, 186, 0.30);
-  --dsw-alias-label-primary: #141b19;
-  --dsw-alias-label-secondary: #4b5754;
-  --dsw-alias-label-tertiary: #7d8985;
-  --dsw-alias-interactive-bg-hover: #e8f0ec;
-  --dsw-alias-state-business-primary: #1d9e75;
-
+  --codex-brand-ink: #ffffff;
+  --codex-user-bubble: #e7f5ee;
   /* Summary file links read as links, not as body text: the brand ramp here is
      emerald, so a file link keeps a Codex-grade reading blue of its own. */
   --dsh-file-link-color: #1f6feb;
@@ -88,13 +75,10 @@ body[data-ui-style='paper']:not([data-ds-dark-theme]) {
   --codex-active-pill: #dceee5;
   --codex-blue-primary: #1b936d;
   --codex-blue-hover: #0e6348;
-  --dsw-alias-bg-base: #faf8f3;
-  --dsw-specific-sidebar-fill: #f1eee5;
-  --dsw-specific-bubble: #e4f1ea;
-  --dsw-alias-label-primary: #1b1d1a;
-  --dsw-alias-label-secondary: #52564e;
-  --dsw-alias-label-tertiary: #83877e;
-  --dsw-alias-interactive-bg-hover: #e7e2d7;
+  --sprout-soft: #dceee5;
+  --sprout-strong: #0e6348;
+  --codex-brand-ink: #faf8f3;
+  --codex-user-bubble: #e4f1ea;
 }
 
 body[data-ds-dark-theme] {
@@ -129,16 +113,10 @@ body[data-ds-dark-theme] {
   --theme-on-soft: #e1f5ee;
   --theme-soft-border: #2d5a47;
 
-  --dsw-alias-bg-base: #121716;
-  --dsw-specific-sidebar-fill: #161d1b;
-  --dsw-specific-bubble: #1b2f29;
-  --dsw-alias-border-l2: rgba(140, 165, 156, 0.24);
-  --dsw-alias-border-l3: rgba(140, 165, 156, 0.16);
-  --dsw-alias-label-primary: #eef4f1;
-  --dsw-alias-label-secondary: #b6c4be;
-  --dsw-alias-label-tertiary: #7d8f88;
-  --dsw-alias-interactive-bg-hover: #222e2b;
-  --dsw-alias-state-business-primary: #1d9e75;
+  --codex-brand-ink: #0c1412;
+  --codex-user-bubble: #1a372e;
+  --codex-diff-del: #f08265;
+  --codex-diff-del-bg: #311f1b;
 }
 
 /* ==========================================================================
@@ -180,81 +158,19 @@ html body[data-ds-dark-theme] {
   --dsw-static-deepseek-800: #1d3a2e;
   --dsw-static-deepseek-900: #14261f;
 }
-html body:not([data-ds-dark-theme]) {
-  --dsw-specific-bubble: #f5f6f7;
-  --dsw-specific-sidebar-nav-item-active-accent: #f3f5f5;
-}
-html body[data-ds-dark-theme] {
-  --dsw-specific-bubble: #1c2b25;
-  --dsw-specific-bubble-highlight: #24493a;
-  --dsw-specific-sidebar-nav-item-active-accent: #163329;
-}
-
-/* ==========================================================================
-   Optional UI Style: Borderless Paper (Light snow paper & Dark warm ink paper)
-   Toggled via body[data-ui-style="paper"]; default remains crisp 1px hairlines.
-   ========================================================================== */
-body[data-ui-style='paper'] {
-  --codex-bg-main: #fafafb;
-  --codex-dock-bg: #ffffff;
-  --codex-sidebar-bg: #f6f7f9;
-  --codex-panel-bg: #f6f7f9;
-  --codex-card-bg: #ffffff;
-  --codex-text-primary: #18181b;
-  --codex-text-secondary: #3f3f46;
-  --codex-text-muted: #71717a;
-  --codex-border-subtle: rgba(15, 23, 42, 0.06);
-  --codex-card-border: rgba(15, 23, 42, 0.09);
-  --codex-accent-border: rgba(29, 158, 117, 0.24);
-  --codex-hover-bg: #eef0f3;
-  --codex-active-pill: #e6f4ee;
-  --codex-active-hover: #d8eee4;
-  --sprout-soft: #e6f4ee;
-  --dsw-alias-bg-base: #fafafb;
-  --dsw-specific-sidebar-fill: #f6f7f9;
-  --dsw-alias-border-l2: rgba(15, 23, 42, 0.09);
-  --dsw-alias-border-l3: rgba(15, 23, 42, 0.06);
-  --dsw-alias-interactive-bg-hover: #eef0f3;
-}
-
-html body[data-ui-style='paper']:not([data-ds-dark-theme]) {
-  --dsw-specific-bubble: #f1f3f6;
-  --dsw-specific-sidebar-nav-item-active-accent: #e6f4ee;
-}
-
-body[data-ds-dark-theme][data-ui-style='paper'] {
-  --brand-mark: #4cb894;
-  --codex-bg-main: #1b1a18;
-  --codex-dock-bg: #151412;
-  --codex-sidebar-bg: #161513;
-  --codex-panel-bg: #181715;
-  --codex-card-bg: #23221f;
-  --codex-text-primary: #ece9e2;
-  --codex-text-secondary: #d5d1c8;
-  --codex-text-muted: #8a867e;
-  --codex-border-subtle: rgba(255, 250, 240, 0.05);
-  --codex-card-border: rgba(255, 250, 240, 0.08);
-  --codex-accent-border: rgba(76, 184, 148, 0.30);
-  --codex-hover-bg: #242320;
-  --codex-active-pill: #202d27;
-  --codex-active-hover: #273730;
-  --codex-blue-primary: #2b8a6b;
-  --codex-blue-hover: #35a27e;
-  --sprout-strong: #64cca8;
-  --sprout-soft: #202d27;
-  --dsw-alias-bg-base: #1b1a18;
-  --dsw-specific-sidebar-fill: #161513;
-  --dsw-alias-border-l2: rgba(255, 250, 240, 0.08);
-  --dsw-alias-border-l3: rgba(255, 250, 240, 0.05);
-  --dsw-alias-label-primary: #ece9e2;
-  --dsw-alias-label-secondary: #d5d1c8;
-  --dsw-alias-label-tertiary: #8a867e;
-  --dsw-alias-interactive-bg-hover: #242320;
-  --dsw-alias-state-business-primary: #2b8a6b;
-}
-
-html body[data-ds-dark-theme][data-ui-style='paper'] {
-  --dsw-specific-bubble: #242320;
-  --dsw-specific-bubble-highlight: #2a2925;
-  --dsw-specific-sidebar-nav-item-active-accent: #202d27;
+/* Set DSH aliases on the body, where the platform defines them, not just :root. */
+html body, html body[data-ds-dark-theme] {
+  --dsw-alias-bg-base: var(--codex-bg-main);
+  --dsw-specific-sidebar-fill: var(--codex-sidebar-bg);
+  --dsw-specific-bubble: var(--codex-user-bubble);
+  --dsw-specific-sidebar-nav-item-active: var(--codex-active-pill);
+  --dsw-specific-sidebar-nav-item-active-accent: var(--codex-active-pill);
+  --dsw-specific-sidebar-nav-item-hover: var(--codex-hover-bg);
+  --dsw-alias-border-l2: var(--codex-card-border);
+  --dsw-alias-border-l3: var(--codex-border-subtle);
+  --dsw-alias-label-primary: var(--codex-text-primary);
+  --dsw-alias-label-secondary: var(--codex-text-secondary);
+  --dsw-alias-label-tertiary: var(--codex-text-muted);
+  --dsw-alias-interactive-bg-hover: var(--codex-hover-bg);
+  --dsw-alias-state-business-primary: var(--codex-blue-primary);
 }

@@ -938,7 +938,8 @@ pub(super) fn view_plugins_and_mcp_tab<'a>(
                 continue;
             }
             for pg in &pkg.pages {
-                if pg.id == "studio-iced" || pg.renderer == "iced" {
+                let is_native_iced = pg.renderer == "iced";
+                if is_native_iced && !pg.available {
                     continue;
                 }
                 let title = if pg.title.is_empty() || pg.title == pkg.title {
@@ -948,6 +949,8 @@ pub(super) fn view_plugins_and_mcp_tab<'a>(
                 };
                 let subtitle = if !pkg.description.trim().is_empty() {
                     pkg.description.clone()
+                } else if is_native_iced {
+                    format!("原生桌面扩展 · {} / {}", pkg.id, pg.id)
                 } else {
                     format!("外部插件页 · {} / {}", pkg.id, pg.id)
                 };
@@ -957,10 +960,28 @@ pub(super) fn view_plugins_and_mcp_tab<'a>(
                 {
                     continue;
                 }
+                let open_label = if is_native_iced { "原生窗口 ↗" } else { "打开 ↗" };
+                let on_press_msg = if is_native_iced {
+                    Message::OpenPluginNativeUi {
+                        owner: pkg.id.clone(),
+                        page: pg.id.clone(),
+                        file: None,
+                    }
+                } else {
+                    Message::OpenPluginWebPage {
+                        owner: pkg.id.clone(),
+                        page: pg.id.clone(),
+                    }
+                };
                 page_cards.push(
                     button(
                         row![
-                            icon_stamp(UiIcon::Doc, p.bg_tint_solid, ink2, 38.0),
+                            icon_stamp(
+                                if is_native_iced { UiIcon::Bolt } else { UiIcon::Doc },
+                                if is_native_iced { p.brand_soft } else { p.bg_tint_solid },
+                                if is_native_iced { brand_deep } else { ink2 },
+                                38.0,
+                            ),
                             column![
                                 row![
                                     container(
@@ -973,7 +994,7 @@ pub(super) fn view_plugins_and_mcp_tab<'a>(
                                     )
                                     .width(Length::Fill)
                                     .clip(true),
-                                    text("打开 ↗")
+                                    text(open_label)
                                         .size(11.5)
                                         .font(semibold_font())
                                         .wrapping(text::Wrapping::None)
@@ -1017,10 +1038,7 @@ pub(super) fn view_plugins_and_mcp_tab<'a>(
                             ..button::Style::default()
                         }
                     })
-                    .on_press(Message::OpenPluginWebPage {
-                        owner: pkg.id.clone(),
-                        page: pg.id.clone(),
-                    })
+                    .on_press(on_press_msg)
                     .into(),
                 );
             }

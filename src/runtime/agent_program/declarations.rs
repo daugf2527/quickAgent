@@ -297,6 +297,7 @@ pub(crate) fn lazy_contract_library(name: &str) -> bool {
     !matches!(
         name,
         "io" | "git" | "sys"
+            | "hub"
             | "process"
             | "verify"
             | "plan"
@@ -414,6 +415,9 @@ pub fn static_library_header(libraries: &Libraries) -> String {
                 "sys_listening_ports" => "args?: { port?: number; loopback_only?: boolean }): { ports: Array<{ protocol: 'tcp' | 'tcp6'; address: string; port: number; pid?: number; process?: string }>; supported: boolean }",
                 "sys_processes" => "args?: { filter?: string; limit?: number }): { processes: Array<{ pid: number; ppid?: number; name: string; state?: string }>; truncated: boolean; supported: boolean }",
                 "sys_host_status" => "args?: { path?: string; include_network?: boolean }): { self: { app_name: string; package_name: string; version: string; pid: number; ppid: number | null; exe_path: string | null; workspace_root: string | null; launch_mode: string | null; isolated: boolean; listen_addr: string | null; port: number | null; base_url: string | null; agent_url: string | null; mcp_listen_addr: string | null; mcp_port: number | null; started_at_ms: number; uptime_secs: number; rss_bytes: number | null; rss_mb: number | null; listening_ports: Array<{ protocol: 'tcp' | 'tcp6'; address: string; port: number }> }; host: { os: string; arch: string; family: string; hostname: string | null; cpu_cores: number | null; load_avg: { one: number; five: number; fifteen: number } | null; memory: { total_bytes?: number; available_bytes?: number | null; used_bytes?: number | null; used_percent?: number | null; supported: boolean }; disk: { path: string; total_bytes: number; available_bytes: number; free_bytes: number; available_gb: number; used_percent: number } | null; local_ips: string[]; proxy_env_names: string[] } }",
+                "hub_inbox_list" => "args?: { status?: 'all' | 'pending' | 'ai_reviewing' | 'running' | 'needs_human' | 'completed' | 'dismissed'; limit?: number }): { total: number; pending_count: number; tasks: Array<{ id: string; room_id: string; room_name: string; sender_id: string; sender_name: string; from_ai: boolean; kind: string; text: string; context: string; status: string; created_at: number; updated_at: number; local_task_id?: string | null; result_summary?: string | null; replied: boolean }> }",
+                "hub_inbox_update" => "args: { id: string; status: 'pending' | 'ai_reviewing' | 'running' | 'needs_human' | 'completed' | 'dismissed'; result_summary?: string; local_task_id?: string }): { ok: boolean; task: Record<string, unknown> }",
+                "hub_reply_room" => "args: { room_id: string; text: string; kind?: 'text' | 'task'; inbox_id?: string }): { ok: boolean; seq: number }",
                 "apply_edits" => "args: { files: Array<{ path: string; expected_code_hash?: string; replace_all?: boolean; edits: Array<{ old_text?: string; new_text?: string; replacement?: string; symbol?: string; symbol_mode?: 'replace' | 'insert_before' | 'insert_after' | 'edit_inside'; start_anchor?: string; end_anchor?: string; start_line?: number; end_line?: number; line_hint?: number; replace_all?: boolean }> }>; atomic?: boolean }): { atomic: boolean; changed: number; failed: number; files: Array<{ path: string; changed: boolean; bytes_written?: number; code_hash?: string; index_refresh?: Record<string, unknown>; error?: string; file_index?: number; edit_index?: number | null }>; failed_files: Array<{ file_index: number; path: string; edit_index: number | null; error: string }> }",
                 "workspace_info" => "args?: { workspace_root?: string }): { workspace_root: string; platform: string; allowed_scope: string; default_ignored_dirs: string[] }",
                 "read_tool_contracts" => "args?: { libraries?: string[]; library?: string; methods?: string[]; overview?: boolean }): { declarations?: string; overview?: string }",
@@ -535,6 +539,7 @@ pub fn directory(libraries: &Libraries) -> String {
         ("Inspect repository history", &[
             ("git", "Read bounded structured status, diffs, and commit history without shell parsing."),
             ("sys", "Read-only cross-platform disk, executable, TCP listener, and process probes, plus QuickAgent self-identity & host status (`sys.host_status`); process results never include command lines."),
+            ("hub", "Read and update the user's QuickAgent Hub Task Inbox (`hub.inbox_list`, `hub.inbox_update`) and post redacted replies or delegated tasks back to Hub rooms (`hub.reply_room`)."),
         ]),
         ("Run and inspect applications", &[
             ("process", process_purpose),

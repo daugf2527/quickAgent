@@ -1,0 +1,83 @@
+{
+  "counts": {
+    "macros": 8480,
+    "plans": 9600,
+    "choices": 37488,
+    "conditions": 800,
+    "legal_sets": 16366
+  },
+  "weights": 6,
+  "paired": {
+    "mixed": {
+      "frequency_win": 220,
+      "density_tie": 393,
+      "immediate_tie": 253,
+      "plan_tie": 406,
+      "frequency_loss": 54,
+      "plan_loss": 36,
+      "frequency_tie": 206,
+      "density_win": 54,
+      "immediate_win": 174,
+      "plan_win": 38,
+      "density_loss": 33,
+      "immediate_loss": 53
+    },
+    "diamond": {
+      "frequency_tie": 415,
+      "density_tie": 395,
+      "immediate_win": 426,
+      "plan_tie": 450,
+      "frequency_win": 39,
+      "immediate_tie": 37,
+      "density_win": 75,
+      "frequency_loss": 26,
+      "plan_loss": 29,
+      "density_loss": 10,
+      "immediate_loss": 17,
+      "plan_win": 1
+    },
+    "short": {
+      "frequency_win": 477,
+      "density_tie": 380,
+      "immediate_tie": 337,
+      "plan_win": 33,
+      "density_loss": 45,
+      "immediate_loss": 63,
+      "plan_tie": 381,
+      "immediate_win": 80,
+      "plan_loss": 66,
+      "density_win": 55,
+      "frequency_tie": 3
+    },
+    "long": {
+      "frequency_loss": 87,
+      "density_win": 90,
+      "immediate_win": 314,
+      "plan_tie": 360,
+      "frequency_win": 87,
+      "density_tie": 327,
+      "immediate_tie": 116,
+      "plan_loss": 101,
+      "frequency_tie": 306,
+      "density_loss": 63,
+      "immediate_loss": 50,
+      "plan_win": 19
+    },
+    "shift": {
+      "frequency_tie": 415,
+      "density_tie": 395,
+      "immediate_loss": 422,
+      "plan_tie": 450,
+      "frequency_win": 62,
+      "immediate_tie": 38,
+      "density_loss": 74,
+      "plan_win": 27,
+      "density_win": 11,
+      "frequency_loss": 3,
+      "immediate_win": 20,
+      "plan_loss": 3
+    }
+  },
+  "report": "7c2c4047fac67512fc36500f7a9b31a455e67716e9f7a8cb53d9f688522d8311",
+  "source": "d0bd320298d145e3761af04c2caa77028c19d5dccf557eb218c488b0ce914ca7"
+}

@@ -1,6 +1,6 @@
 [package]
 name = "codex-workspace-mcp"
-version = "0.2.5"
+version = "0.2.6"
 edition = "2024"
 authors = ["hahaliangchen"]
 license = "AGPL-3.0-only"
@@ -84,6 +84,7 @@ futures = "0.3"
 toml = "0.8.23"
 rusqlite = { version = "0.33.0", features = ["bundled"] }
 base64 = "0.22.1"
+ring = "0.17.14"
 # Internal daily-report login envelope only (see the feature above).
 aes = { version = "0.9", optional = true }
 rand = { version = "0.10", optional = true }

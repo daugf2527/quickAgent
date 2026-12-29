@@ -1,0 +1,69 @@
+{
+  "source": "c0481faccef70414ecdb22a11a40e4209747d6daeda23d60420fdc4daaffa437",
+  "ledger": "6a62cb443bfe45e80bd87fc32aaead0e48577cd4b1d88822b6b7736acecd90f7",
+  "scores": {
+    "burst/8": {
+      "n": 192,
+      "gain12": -0.08479817708333333,
+      "remaining": -0.21375868055555555,
+      "selected": 0,
+      "sign_flip": 0
+    },
+    "burst/12": {
+      "n": 192,
+      "gain12": -0.1194118923611111,
+      "remaining": -0.14873046875,
+      "selected": 0,
+      "sign_flip": 0
+    },
+    "burst/16": {
+      "n": 192,
+      "gain12": -0.1820746527777778,
+      "remaining": -0.19205729166666666,
+      "selected": 0,
+      "sign_flip": 0
+    },
+    "irregular/8": {
+      "n": 192,
+      "gain12": 0.019585503472222224,
+      "remaining": 0.043402777777777776,
+      "selected": 0,
+      "sign_flip": 0.265625
+    },
+    "irregular/12": {
+      "n": 192,
+      "gain12": 0.03407118055555555,
+      "remaining": 0.0314453125,
+      "selected": 0.005208333333333333,
+      "sign_flip": 0.140625
+    },
+    "irregular/16": {
+      "n": 192,
+      "gain12": 0.03483072916666667,
+      "remaining": 0.03404405381944444,
+      "selected": 0.3125,
+      "sign_flip": 0.08333333333333333
+    },
+    "rapid/8": {
+      "n": 192,
+      "gain12": -0.021484375,
+      "remaining": 0.10780164930555555,
+      "selected": 0,
+      "sign_flip": 0.6875
+    },
+    "rapid/12": {
+      "n": 192,
+      "gain12": 0.012044270833333336,
+      "remaining": 0.12688802083333334,
+      "selected": 0,
+      "sign_flip": 0.46875
+    },
+    "rapid/16": {
+      "n": 192,
+      "gain12": 0.11393229166666667,
+      "remaining": 0.10860188802083334,
+      "selected": 0,
+      "sign_flip": 0
+    }
+  }
+}

@@ -1542,6 +1542,363 @@
       "source_port": "",
       "target_entity": "js:code.qa_plugin_nes.training_observation.NesTrainingObservation",
       "target_port": ""
+    },
+    {
+      "id": "rel-7e249076",
+      "invariant": null,
+      "label": "r8_train.py、r8_search.py 与 r8_audit.py 直接导入 r8_expr 的分支配方、poly 判题与 pair_features/valid_features 特征构造；独立审计仅用自带的 words/key 词展开判题而不复用 poly",
+      "provenance": [
+        {
+          "note": "archivist update",
+          "seq": 24034,
+          "task_id": "task_a473b8fd95c5e32cc96ed6125bfcd031",
+          "turn": 27,
+          "updated_at": "2026-12-28T13:54:56.238123500+00:00"
+        }
+      ],
+      "relation": "relates_to",
+      "severity": "info",
+      "source": null,
+      "source_entity": "js:code.hermitcrab_relations.r8_pipeline.R8SearchPolicyPipeline",
+      "source_port": "",
+      "target_entity": "js:code.hermitcrab_relations.r8_expression.R8ExpressionAlgebra",
+      "target_port": ""
+    },
+    {
+      "id": "rel-16d42b2d",
+      "invariant": null,
+      "label": "R9 冻结复用 R8 训练好的 global 排序器：r9_memory.generate 先校验 prior/global-8101.pt 的 sha256 等于 PIN 常量再用 r8_search.fetch 载入打分，R9 自身只训练独立的 stop 与 wake 两个头",
+      "provenance": [
+        {
+          "note": "archivist update",
+          "seq": 25969,
+          "task_id": "task_a473b8fd95c5e32cc96ed6125bfcd031",
+          "turn": 29,
+          "updated_at": "2026-12-28T14:09:03.495364600+00:00"
+        }
+      ],
+      "relation": "relates_to",
+      "severity": "info",
+      "source": null,
+      "source_entity": "js:code.hermitcrab_relations.r9_pipeline.R9PendingMemoryPipeline",
+      "source_port": "",
+      "target_entity": "js:code.hermitcrab_relations.r8_pipeline.R8SearchPolicyPipeline",
+      "target_port": ""
+    },
+    {
+      "id": "rel-38a8d63a",
+      "invariant": null,
+      "label": "r9_memory 直接导入 r8_expr 的 sample/expression/exact_actions/pair_features/poly/reveal 构造题目、展开与特征；独立审计 r9_audit.py 复用 r8_audit.key 的有序词展开判题而不调用 r9_memory.check",
+      "provenance": [
+        {
+          "note": "archivist update",
+          "seq": 25969,
+          "task_id": "task_a473b8fd95c5e32cc96ed6125bfcd031",
+          "turn": 29,
+          "updated_at": "2026-12-28T14:09:03.495370200+00:00"
+        }
+      ],
+      "relation": "relates_to",
+      "severity": "info",
+      "source": null,
+      "source_entity": "js:code.hermitcrab_relations.r9_pipeline.R9PendingMemoryPipeline",
+      "source_port": "",
+      "target_entity": "js:code.hermitcrab_relations.r8_expression.R8ExpressionAlgebra",
+      "target_port": ""
+    },
+    {
+      "id": "rel-afe4e456",
+      "invariant": null,
+      "label": "R10 冻结并复用 R9 的停止/唤醒头与 pause_state 序列化，在暂停窗口之后追加 continue/review/wait 三态调度与一次保底复查",
+      "provenance": [
+        {
+          "note": "archivist update",
+          "seq": 27026,
+          "task_id": "task_a473b8fd95c5e32cc96ed6125bfcd031",
+          "turn": 30,
+          "updated_at": "2026-12-28T14:17:25.103060800+00:00"
+        }
+      ],
+      "relation": "relates_to",
+      "severity": "info",
+      "source": null,
+      "source_entity": "js:code.hermitcrab_relations.r10_pipeline.R10DeferWakePipeline",
+      "source_port": "",
+      "target_entity": "js:code.hermitcrab_relations.r9_pipeline.R9PendingMemoryPipeline",
+      "target_port": ""
+    },
+    {
+      "id": "rel-43f9ee60",
+      "invariant": null,
+      "label": "R10 复用 R8 global 排序器做重排与不泄漏答案的视图探针，并复用 r8_audit 的有序多项式判题做独立复核",
+      "provenance": [
+        {
+          "note": "archivist update",
+          "seq": 27026,
+          "task_id": "task_a473b8fd95c5e32cc96ed6125bfcd031",
+          "turn": 30,
+          "updated_at": "2026-12-28T14:17:25.103063900+00:00"
+        }
+      ],
+      "relation": "relates_to",
+      "severity": "info",
+      "source": null,
+      "source_entity": "js:code.hermitcrab_relations.r10_pipeline.R10DeferWakePipeline",
+      "source_port": "",
+      "target_entity": "js:code.hermitcrab_relations.r8_pipeline.R8SearchPolicyPipeline",
+      "target_port": ""
+    },
+    {
+      "id": "rel-aa69a467",
+      "invariant": null,
+      "label": "R11 冻结复用 R8 global 排序器（r11_train 要求 prior/global-8101.pt 摘要等于 r9_memory.PIN，r11_cases/r11_train/r11_replay/r11_audit 经 r10_cases.ranker 载入），并复用 r8_train.actions/digest 与 r8_audit.key/verify 做独立复核",
+      "provenance": [
+        {
+          "note": "archivist update",
+          "seq": 28404,
+          "task_id": "task_a473b8fd95c5e32cc96ed6125bfcd031",
+          "turn": 31,
+          "updated_at": "2026-12-28T14:36:04.910187700+00:00"
+        }
+      ],
+      "relation": "relates_to",
+      "severity": "info",
+      "source": null,
+      "source_entity": "js:code.hermitcrab_relations.r11_pipeline.R11LessonPurchasePipeline",
+      "source_port": "",
+      "target_entity": "js:code.hermitcrab_relations.r8_pipeline.R8SearchPolicyPipeline",
+      "target_port": ""
+    },
+    {
+      "id": "rel-db019507",
+      "invariant": null,
+      "label": "r11_cases/r11_train/r11_replay/r11_audit 复用 r10_cases.ranker 载入 R8 排序器，在 R10 的暂停调度之上接入教师基础知识库与收益选课",
+      "provenance": [
+        {
+          "note": "archivist update",
+          "seq": 28404,
+          "task_id": "task_a473b8fd95c5e32cc96ed6125bfcd031",
+          "turn": 31,
+          "updated_at": "2026-12-28T14:36:04.910191200+00:00"
+        }
+      ],
+      "relation": "relates_to",
+      "severity": "info",
+      "source": null,
+      "source_entity": "js:code.hermitcrab_relations.r11_pipeline.R11LessonPurchasePipeline",
+      "source_port": "",
+      "target_entity": "js:code.hermitcrab_relations.r10_pipeline.R10DeferWakePipeline",
+      "target_port": ""
+    },
+    {
+      "id": "rel-d056fd09",
+      "invariant": null,
+      "label": "r11_cases.make_case 以 r9_memory.make_puzzle 生成基础题，r11_train 用 r9_memory.PIN 校验 prior 权重",
+      "provenance": [
+        {
+          "note": "archivist update",
+          "seq": 28404,
+          "task_id": "task_a473b8fd95c5e32cc96ed6125bfcd031",
+          "turn": 31,
+          "updated_at": "2026-12-28T14:36:04.910192200+00:00"
+        }
+      ],
+      "relation": "relates_to",
+      "severity": "info",
+      "source": null,
+      "source_entity": "js:code.hermitcrab_relations.r11_pipeline.R11LessonPurchasePipeline",
+      "source_port": "",
+      "target_entity": "js:code.hermitcrab_relations.r9_pipeline.R9PendingMemoryPipeline",
+      "target_port": ""
+    },
+    {
+      "id": "rel-08c7f56b",
+      "invariant": null,
+      "label": "r11_teacher 用 r8_expr.poly 验证有序恒等式，r11_cases 用 pair_features/mul/walk/exact_actions，r11_audit 用 reveal/walk/expression",
+      "provenance": [
+        {
+          "note": "archivist update",
+          "seq": 28404,
+          "task_id": "task_a473b8fd95c5e32cc96ed6125bfcd031",
+          "turn": 31,
+          "updated_at": "2026-12-28T14:36:04.910193+00:00"
+        }
+      ],
+      "relation": "relates_to",
+      "severity": "info",
+      "source": null,
+      "source_entity": "js:code.hermitcrab_relations.r11_pipeline.R11LessonPurchasePipeline",
+      "source_port": "",
+      "target_entity": "js:code.hermitcrab_relations.r8_expression.R8ExpressionAlgebra",
+      "target_port": ""
+    },
+    {
+      "id": "rel-d7a27a27",
+      "invariant": null,
+      "label": "r13_stream 导入 r12_graph 的 available/bits/closure/histogram 复用 R12 依赖图机制，r13_train.main 与 r13_replay.load 用 r11_teacher.library 载入 R11 已在教师日志中核实的知识库，并校验教师权重文件 digest 等于 r12_train.TEACHER；R13 只做流式选课，不重新调用教师",
+      "provenance": [
+        {
+          "note": "archivist update",
+          "seq": 30722,
+          "task_id": "task_a473b8fd95c5e32cc96ed6125bfcd031",
+          "turn": 33,
+          "updated_at": "2026-12-28T14:56:22.969104200+00:00"
+        }
+      ],
+      "relation": "relates_to",
+      "severity": "info",
+      "source": null,
+      "source_entity": "js:code.hermitcrab_relations.r13_pipeline.R13StreamingExplorationPipeline",
+      "source_port": "",
+      "target_entity": "js:code.hermitcrab_relations.r11_pipeline.R11LessonPurchasePipeline",
+      "target_port": ""
+    },
+    {
+      "id": "rel-a9652305",
+      "invariant": null,
+      "label": "R13 的 fit.json 把 r8_expr.py 摘要纳入来源校验；r13_audit.certify 用 r12_graph.instantiate 生成宏后由独立实现的 algebra() 有序多项式展开复核，不调用 r8_expr.poly",
+      "provenance": [
+        {
+          "note": "archivist update",
+          "seq": 30722,
+          "task_id": "task_a473b8fd95c5e32cc96ed6125bfcd031",
+          "turn": 33,
+          "updated_at": "2026-12-28T14:56:22.969107900+00:00"
+        }
+      ],
+      "relation": "relates_to",
+      "severity": "info",
+      "source": null,
+      "source_entity": "js:code.hermitcrab_relations.r13_pipeline.R13StreamingExplorationPipeline",
+      "source_port": "",
+      "target_entity": "js:code.hermitcrab_relations.r8_expression.R8ExpressionAlgebra",
+      "target_port": ""
+    },
+    {
+      "id": "rel-337dbf90",
+      "invariant": null,
+      "label": "R14 直接复用 R13 的流与评估：r14_affect 导入 r13_stream 的 World/ROUNDS/SIZE/downstream/observe/stream，r14_replay 复用 r13_replay.play/load/stats 与 r13_guard.replay 做基线臂，r14_train.main 用 r13_replay.load 校验并复用 R13 权重而不是重训",
+      "provenance": [
+        {
+          "note": "archivist update",
+          "seq": 31928,
+          "task_id": "task_a473b8fd95c5e32cc96ed6125bfcd031",
+          "turn": 34,
+          "updated_at": "2026-12-28T15:06:32.804462500+00:00"
+        }
+      ],
+      "relation": "relates_to",
+      "severity": "info",
+      "source": null,
+      "source_entity": "js:code.hermitcrab_relations.r14_pipeline.R14AffectDecayPipeline",
+      "source_port": "",
+      "target_entity": "js:code.hermitcrab_relations.r13_pipeline.R13StreamingExplorationPipeline",
+      "target_port": ""
+    },
+    {
+      "id": "rel-7a854ad8",
+      "invariant": null,
+      "label": "r14_train.main 与 r14_replay.restore 经 r13_replay.load 核对教师缓存与 prior 权重摘要后复用 R11 教师资源，不重新调用教师",
+      "provenance": [
+        {
+          "note": "archivist update",
+          "seq": 31928,
+          "task_id": "task_a473b8fd95c5e32cc96ed6125bfcd031",
+          "turn": 34,
+          "updated_at": "2026-12-28T15:06:32.804465500+00:00"
+        }
+      ],
+      "relation": "relates_to",
+      "severity": "info",
+      "source": null,
+      "source_entity": "js:code.hermitcrab_relations.r14_pipeline.R14AffectDecayPipeline",
+      "source_port": "",
+      "target_entity": "js:code.hermitcrab_relations.r11_pipeline.R11LessonPurchasePipeline",
+      "target_port": ""
+    },
+    {
+      "id": "rel-44a36759",
+      "invariant": null,
+      "label": "R15 通过 r14_replay.restore 读取 R14 memory 权重的 8 维衰减系数并复用同一 EMA 状态更新，no_state 臂充当情绪屏蔽对照。",
+      "provenance": [
+        {
+          "note": "archivist update",
+          "seq": 33216,
+          "task_id": "task_a473b8fd95c5e32cc96ed6125bfcd031",
+          "turn": 35,
+          "updated_at": "2026-12-28T15:13:33.873998900+00:00"
+        }
+      ],
+      "relation": "depends_on",
+      "severity": "info",
+      "source": null,
+      "source_entity": "js:code.hermitcrab_relations.r15_pipeline.R15CuriosityDiscoveryPipeline",
+      "source_port": "",
+      "target_entity": "js:code.hermitcrab_relations.r14_pipeline.R14AffectDecayPipeline",
+      "target_port": ""
+    },
+    {
+      "id": "rel-ee2c1905",
+      "invariant": null,
+      "label": "R15 的 lab 复用 r13_stream.stream 生成主题流并按图 ID 区间与 R13 训练/测试流隔离，再把前若干轮目标抹空形成无外部任务阶段。",
+      "provenance": [
+        {
+          "note": "archivist update",
+          "seq": 33216,
+          "task_id": "task_a473b8fd95c5e32cc96ed6125bfcd031",
+          "turn": 35,
+          "updated_at": "2026-12-28T15:13:33.874001800+00:00"
+        }
+      ],
+      "relation": "depends_on",
+      "severity": "info",
+      "source": null,
+      "source_entity": "js:code.hermitcrab_relations.r15_pipeline.R15CuriosityDiscoveryPipeline",
+      "source_port": "",
+      "target_entity": "js:code.hermitcrab_relations.r13_pipeline.R13StreamingExplorationPipeline",
+      "target_port": ""
+    },
+    {
+      "id": "rel-c80be6c5",
+      "invariant": null,
+      "label": "R16 直接在 R15 隐藏规律实验室之上做对象级兴趣：r16_interest 导入 r15_lab 的 lab/Model/features/signals/update，r16_replay 复用 r15_replay.credit 判分，r16_audit 用 r15_lab.RULES 独立判题，r16_train 校验并沿用 prior(R15) fit.json 的 8 维 decay 作为全局情绪衰减系数，不重新学习 R15 的规律发现基线。",
+      "provenance": [
+        {
+          "note": "archivist update",
+          "seq": 34537,
+          "task_id": "task_a473b8fd95c5e32cc96ed6125bfcd031",
+          "turn": 36,
+          "updated_at": "2026-12-28T15:27:52.627726700+00:00"
+        }
+      ],
+      "relation": "depends_on",
+      "severity": "info",
+      "source": null,
+      "source_entity": "js:code.hermitcrab_relations.r16_pipeline.R16ObjectInterestPipeline",
+      "source_port": "",
+      "target_entity": "js:code.hermitcrab_relations.r15_pipeline.R15CuriosityDiscoveryPipeline",
+      "target_port": ""
+    },
+    {
+      "id": "rel-16a9c35f",
+      "invariant": null,
+      "label": "R16 把从 R14 memory 臂继承（经 R15 fit.json 的 decay 字段）的 8 维衰减系数只用于全局情绪 context，而对象兴趣痕迹改用固定的 6 维 DECAY 常量，形成时间驱动情绪与经历驱动对象兴趣两套时钟。",
+      "provenance": [
+        {
+          "note": "archivist update",
+          "seq": 34537,
+          "task_id": "task_a473b8fd95c5e32cc96ed6125bfcd031",
+          "turn": 36,
+          "updated_at": "2026-12-28T15:27:52.627729900+00:00"
+        }
+      ],
+      "relation": "relates_to",
+      "severity": "info",
+      "source": null,
+      "source_entity": "js:code.hermitcrab_relations.r16_pipeline.R16ObjectInterestPipeline",
+      "source_port": "",
+      "target_entity": "js:code.hermitcrab_relations.r14_pipeline.R14AffectDecayPipeline",
+      "target_port": ""
     }
   ]
 }

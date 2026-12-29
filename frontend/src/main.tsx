@@ -10,9 +10,11 @@ import './codex-theme.css'
 import { createRoot } from 'react-dom/client'
 import { App } from './App.tsx'
 import { HostRuntimeProvider, createHostRuntime } from './host/runtime.tsx'
-import { applyStoredTheme } from './theme.ts'
+import { applyStoredTheme, brandIcon } from './theme.ts'
 
 applyStoredTheme()
+const favicon = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
+if (favicon) favicon.href = brandIcon()
 
 // Desktop WebView (Tauri/WebKitGTK) does not bind Ctrl+R / F5 by default; wire
 // a safe page reload shortcut while leaving Ctrl+R free inside SSH terminals.

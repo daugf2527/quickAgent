@@ -751,6 +751,9 @@ impl QuickAgentApp {
                 Task::none()
             }
             Message::ToggleRowMenu(target) => {
+                if target.is_some() {
+                    self.state.row_menu_anchor = self.state.last_left_press;
+                }
                 self.state.open_row_menu = target;
                 Task::none()
             }
@@ -760,6 +763,13 @@ impl QuickAgentApp {
                     return self.notify_toast(format!("无法定位项目：{error}"), true);
                 }
                 Task::none()
+            }
+            Message::CopyProjectPath(path) => {
+                self.state.open_row_menu = None;
+                let clean = strip_verbatim_prefix(&path);
+                let copy = clipboard::write::<Message>(clean);
+                let toast = self.notify_toast("已复制项目地址", false);
+                Task::batch([copy, toast])
             }
             Message::OpenRenameDialog(target, current) => {
                 let title = match target {
@@ -1087,6 +1097,7 @@ impl QuickAgentApp {
                 Task::none()
             }
             Message::RequestConfirm(dlg) => {
+                self.state.open_row_menu = None;
                 if matches!(&dlg.action, ConfirmAction::SwitchProject(_)) {
                     self.state.workspace_menu_open = false;
                 }
@@ -1687,6 +1698,10 @@ impl QuickAgentApp {
             }
             Message::ImageMenuAnchor(point) => {
                 self.state.image_menu_anchor = point;
+                Task::none()
+            }
+            Message::PointerPressAnchor(point) => {
+                self.state.last_left_press = point;
                 Task::none()
             }
             Message::ImageMenu(source) => {

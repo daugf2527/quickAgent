@@ -111,6 +111,14 @@ fn derive_mask(payload: &[u8]) -> [u8; 32] {
 fn emit_bundled_provider(out: &Path) {
     const ENV_FILE: &str = ".release-bundled-model.env";
     println!("cargo:rerun-if-changed={ENV_FILE}");
+    println!("cargo:rerun-if-env-changed=QA_SKIP_BUNDLED_PROVIDER");
+    if env::var("QA_SKIP_BUNDLED_PROVIDER")
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+    {
+        fs::write(out.join("bundled_provider.rs"), "None\n").unwrap();
+        return;
+    }
     let keys = [
         "QA_BUNDLED_PROVIDER_ID",
         "QA_BUNDLED_PROVIDER_NAME",

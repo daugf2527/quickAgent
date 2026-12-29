@@ -1,0 +1,94 @@
+[
+  {
+    "index": 0,
+    "model": "qwen4-35b-a3b",
+    "messages": [
+      {
+        "role": "system",
+        "content": "Return just a single algebra expression like X*Y+X*Z, nothing else."
+      },
+      {
+        "role": "user",
+        "content": "Expand X*(Y+Z) using distributivity."
+      },
+      {
+        "role": "assistant",
+        "content": "X*Y+X*Z"
+      },
+      {
+        "role": "user",
+        "content": "For noncommuting matrices: Rewrite A+B using commutativity of addition. Output only RHS in ASCII using ABC+-*()."
+      }
+    ],
+    "answer": "B+A"
+  },
+  {
+    "index": 1,
+    "model": "qwen4-35b-a3b",
+    "messages": [
+      {
+        "role": "system",
+        "content": "Return just a single algebra expression like X*Y+X*Z, nothing else."
+      },
+      {
+        "role": "user",
+        "content": "Expand X*(Y+Z) using distributivity."
+      },
+      {
+        "role": "assistant",
+        "content": "X*Y+X*Z"
+      },
+      {
+        "role": "user",
+        "content": "For noncommuting matrices: Expand A*(B+C) by distribution. Output only RHS in ASCII using ABC+-*()."
+      }
+    ],
+    "answer": "A*B+A*C"
+  },
+  {
+    "index": 2,
+    "model": "qwen4-35b-a3b",
+    "messages": [
+      {
+        "role": "system",
+        "content": "Return just a single algebra expression like X*Y+X*Z, nothing else."
+      },
+      {
+        "role": "user",
+        "content": "Expand X*(Y+Z) using distributivity."
+      },
+      {
+        "role": "assistant",
+        "content": "X*Y+X*Z"
+      },
+      {
+        "role": "user",
+        "content": "For noncommuting matrices: Expand (A+B)*C by distribution. Output only RHS in ASCII using ABC+-*()."
+      }
+    ],
+    "answer": "A*C+B*C"
+  },
+  {
+    "index": 3,
+    "model": "qwen4-35b-a3b",
+    "messages": [
+      {
+        "role": "system",
+        "content": "Return just a single algebra expression like X*Y+X*Z, nothing else."
+      },
+      {
+        "role": "user",
+        "content": "Expand X*(Y+Z) using distributivity."
+      },
+      {
+        "role": "assistant",
+        "content": "X*Y+X*Z"
+      },
+      {
+        "role": "user",
+        "content": "For noncommuting matrices: Expand A-(B+C) by distributing the minus sign. Output only RHS in ASCII using ABC+-*()."
+      }
+    ],
+    "answer": "A-B-C"
+  }
+]

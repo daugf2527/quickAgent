@@ -19,13 +19,16 @@ import {
   filesFromDirectoryInput, formatBytesCompact, PROJECT_MAX_FILE_BYTES,
   syncLocalFolder, type FolderSyncProgress, type LocalFolderEntry,
 } from '../localFolderSync.ts'
-export function WorkspaceModal({ open, onClose, onAddWorkspace }: {
+export function WorkspaceModal({ open, onClose, onAddWorkspace, cloud = false }: {
+  cloud?: boolean
   open: boolean
   onClose: () => void
-  onAddWorkspace: (path: string, title?: string, upload?: (project: string) => Promise<void>, resume?: string) => Promise<void>
+  onAddWorkspace: (path: string, title?: string, upload?: (project: string) => Promise<void>, resume?: string, createDirectory?: boolean) => Promise<void>
 }) {
   const [name, setName] = useState('')
   const [path, setPath] = useState('')
+  const [createDirectory, setCreateDirectory] = useState(false)
+  const [folder, setFolder] = useState('')
   const [typing, setTyping] = useState(false)
   const [picking, setPicking] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -34,7 +37,6 @@ export function WorkspaceModal({ open, onClose, onAddWorkspace }: {
   const web = systemFolderPicker() === undefined
   const chooser = useRef<HTMLInputElement | null>(null)
   const [entries, setEntries] = useState<LocalFolderEntry[]>([])
-  const [folder, setFolder] = useState('')
   const [skippedCount, setSkippedCount] = useState(0)
   const [resume,setResume] = useState<string>()
   const [syncProgress, setSyncProgress] = useState<FolderSyncProgress | undefined>()
@@ -61,7 +63,7 @@ export function WorkspaceModal({ open, onClose, onAddWorkspace }: {
   }
 
   useEffect(() => {
-    if (open) { setEntries([]); setFolder(''); setSkippedCount(0); setSyncProgress(undefined); setResume(undefined); setName(''); setPath(''); setTyping(false); setPicking(false); setError(null); nameEdited.current = false }
+    if (open) { setEntries([]); setFolder(''); setSkippedCount(0); setSyncProgress(undefined); setResume(undefined); setName(''); setPath(''); setTyping(false); setCreateDirectory(false); setPicking(false); setError(null); nameEdited.current = false }
   }, [open])
 
   // The folder's name stands in as the project name until the user types their own.
@@ -84,23 +86,30 @@ export function WorkspaceModal({ open, onClose, onAddWorkspace }: {
   const removeFolder = () => { setEntries([]); setFolder(''); setSkippedCount(0); setSyncProgress(undefined); setPath(''); suggestName(''); setError(null) }
 
   const confirm = async () => {
-    if (!name.trim()) { setError('请输入项目名称'); return }
-    if ((!web || typing) && !path.trim()) { setError('请添加源文件夹'); return }
+    if (busy || picking) return
+    if (createDirectory && !folder.trim()) { setError('请输入新文件夹名称'); return }
+    const title = name.trim() || (createDirectory && !nameEdited.current ? folder.trim() : '')
+    if (!title) { setError('请输入项目名称'); return }
+    if (!createDirectory && (!web || typing) && !path.trim()) { setError('请添加源文件夹'); return }
     const controller = new AbortController()
     control.current = controller
     setBusy(true)
     setError(null)
     try {
-      await onAddWorkspace(path.trim(), name.trim(), entries.length ? async project => {
-        setResume(project)
-        await syncLocalFolder({
-          target: { path: project },
-          folderName: folder || name.trim(),
-          entries,
-          signal: controller.signal,
-          onProgress: setSyncProgress,
-        })
-      } : undefined, resume)
+      if (createDirectory) {
+        await onAddWorkspace(folder, title, undefined, undefined, true)
+      } else {
+        await onAddWorkspace(path.trim(), title, entries.length ? async project => {
+          setResume(project)
+          await syncLocalFolder({
+            target: { path: project },
+            folderName: folder || title,
+            entries,
+            signal: controller.signal,
+            onProgress: setSyncProgress,
+          })
+        } : undefined, resume, false)
+      }
       onClose()
     }
     catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)) }
@@ -119,12 +128,24 @@ export function WorkspaceModal({ open, onClose, onAddWorkspace }: {
         <input autoFocus disabled={locked || !!resume} aria-label="项目名称" placeholder="项目名称" value={name} onChange={event => { nameEdited.current = true; setName(event.target.value); setError(null) }} />
       </label>
       <div className={css.sourceLabel}>{web ? '项目资料（可选）' : '源文件夹'}
-        {web && !locked && !resume && <button type="button" className={css.change} onClick={() => { removeFolder(); setTyping(!typing) }}>{typing ? '从电脑上传' : '使用服务器目录'}</button>}
+        {web && !locked && !resume && <button type="button" className={css.change} onClick={() => { removeFolder(); setCreateDirectory(false); setTyping(!typing) }}>{typing ? '从电脑上传' : '使用服务器目录'}</button>}
       </div>
+      {cloud && typing && <label className={css.newFolder}>
+        <input type="checkbox" checked={createDirectory} disabled={locked} onChange={event => {
+          setCreateDirectory(event.target.checked)
+          suggestName(event.target.checked ? folder : path)
+          setError(null)
+        }} />
+        在服务器工作区下新建文件夹
+      </label>}
       {web && <input type="file" hidden multiple aria-label="选择项目文件夹" ref={el => { chooser.current = el; el?.setAttribute('webkitdirectory','') }}
         onChange={event => { choose(event.currentTarget.files); event.currentTarget.value = '' }}/>}
       <div className={css.sourceBox}>
-        {entries.length ? <div className={css.picked}>
+        {createDirectory ? <div className={css.pathArea}>
+          <label htmlFor="project-folder-name">新文件夹名称（仅填写名称，不含路径）</label>
+          <input id="project-folder-name" autoFocus placeholder="例如 my-project" value={folder} disabled={locked}
+            onChange={event => { setFolder(event.target.value); suggestName(event.target.value); setError(null) }} />
+        </div> : entries.length ? <div className={css.picked}>
           <span className={css.pickedIcon}><IconFolderOpenRegular size={20} /></span>
           <span className={css.pickedText}>
             <strong>{folder}</strong>

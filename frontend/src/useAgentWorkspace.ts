@@ -99,8 +99,8 @@ export function useAgentWorkspace() {
     try { localStorage.setItem('codex_active_workspace', ws) } catch {}
     openTask(undefined)
   }, [changeSidebarMode])
-  const addWorkspace = useCallback(async (path: string, title?: string, upload?: (project: string) => Promise<void>, resume?: string) => {
-    const project = resume ? { path: resume } : await api.addProject(path.trim(), title?.trim())
+  const addWorkspace = useCallback(async (path: string, title?: string, upload?: (project: string) => Promise<void>, resume?: string, createDirectory = false) => {
+    const project = resume ? { path: resume } : await api.addProject(createDirectory ? path : path.trim(), title?.trim(), createDirectory)
     let uploadError: unknown
     let failed = false
     try {

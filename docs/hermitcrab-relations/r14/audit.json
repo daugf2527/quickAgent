@@ -1,0 +1,97 @@
+{
+  "counts": {
+    "paths": 8960,
+    "actions": 286720,
+    "batch_checks": 86016
+  },
+  "modes": {
+    "stable": {
+      "memory/foundation": 2099,
+      "memory/immediate": 167,
+      "memory/explore": 806,
+      "instant/foundation": 2150,
+      "instant/immediate": 922,
+      "masked/foundation": 2263,
+      "masked/immediate": 809,
+      "fixed/foundation": 2087,
+      "fixed/immediate": 401,
+      "fixed/explore": 584
+    },
+    "switch": {
+      "memory/foundation": 3015,
+      "instant/foundation": 3012,
+      "instant/immediate": 60,
+      "masked/foundation": 3038,
+      "masked/immediate": 34,
+      "fixed/foundation": 3026,
+      "memory/immediate": 57,
+      "fixed/immediate": 46
+    },
+    "shared": {
+      "memory/foundation": 3010,
+      "instant/foundation": 3019,
+      "masked/foundation": 3037,
+      "fixed/foundation": 3024,
+      "memory/immediate": 62,
+      "instant/immediate": 53,
+      "masked/immediate": 35,
+      "fixed/immediate": 48
+    },
+    "rapid": {
+      "memory/foundation": 2634,
+      "memory/immediate": 191,
+      "memory/explore": 247,
+      "instant/foundation": 2675,
+      "instant/immediate": 143,
+      "instant/explore": 254,
+      "masked/foundation": 2777,
+      "masked/explore": 156,
+      "masked/immediate": 139,
+      "fixed/foundation": 2683,
+      "fixed/immediate": 161,
+      "fixed/explore": 228
+    },
+    "return": {
+      "memory/foundation": 2824,
+      "memory/immediate": 248,
+      "instant/foundation": 2741,
+      "instant/immediate": 286,
+      "masked/foundation": 2810,
+      "masked/immediate": 262,
+      "fixed/foundation": 2900,
+      "fixed/immediate": 172,
+      "instant/explore": 45
+    },
+    "burst": {
+      "memory/foundation": 2827,
+      "memory/explore": 217,
+      "instant/foundation": 2712,
+      "instant/immediate": 320,
+      "masked/foundation": 2729,
+      "masked/immediate": 343,
+      "fixed/foundation": 2800,
+      "fixed/explore": 254,
+      "fixed/immediate": 18,
+      "instant/explore": 40,
+      "memory/immediate": 28
+    },
+    "irregular": {
+      "memory/foundation": 1521,
+      "memory/immediate": 352,
+      "memory/explore": 1199,
+      "instant/foundation": 1641,
+      "instant/immediate": 303,
+      "instant/explore": 1128,
+      "masked/foundation": 1735,
+      "masked/immediate": 206,
+      "masked/explore": 1131,
+      "fixed/foundation": 1488,
+      "fixed/immediate": 385,
+      "fixed/explore": 1199
+    }
+  },
+  "graphs": 64,
+  "weights": 12,
+  "source": "23745a562afbf63a76a21102e1b8077dcec96fb8eae61c40547764d606b86e56",
+  "report": "ad95fbe54c6ac975eb380195e98eb53793691b62a2e616c49990686c5f87820a"
+}

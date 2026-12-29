@@ -33,6 +33,7 @@ pub enum SideTranscriptAction {
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    Hub(HubAction),
     EventTree(TreeAction),
     // Kernel bootstrap & sync
     KernelConnected(Result<Arc<KernelClient>, String>),
@@ -92,6 +93,7 @@ pub enum Message {
     ToggleRowMenu(Option<RowMenuTarget>),
     OpenRenameDialog(RenameTarget, String),
     RevealProject(String),
+    CopyProjectPath(String),
     RenameDraftChanged(String),
     SubmitRenameDialog,
     CloseRenameDialog,
@@ -693,6 +695,7 @@ pub enum Message {
     SettingsToggleAutoCheckUpdates,
     SettingsResetUpdateSource,
     ImageMenuAnchor(iced::Point),
+    PointerPressAnchor(iced::Point),
     ImageMenu(Option<crate::kernel::DownloadAssetSource>),
     ImageMenuAction(ImageMenuAction),
     ImageCopied(Result<(), String>),

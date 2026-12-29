@@ -139,7 +139,132 @@ impl ShellEnvironment {
             "PATH",
             env::join_paths(unique).context("could not construct shell tool PATH")?,
         );
+        apply_inherited_build_env(command);
         Ok(())
+    }
+}
+
+/// Safe allowlist of build/compiler acceleration and registry mirror env vars
+/// that GUI desktop launches miss when invoking non-login shells (`--noprofile --norc`).
+/// Strictly excludes credentials, API keys, and tokens.
+const BUILD_ACCELERATOR_ENV_ALLOWLIST: &[&str] = &[
+    "RUSTC_WRAPPER",
+    "RUSTC_WORKSPACE_WRAPPER",
+    "RUSTFLAGS",
+    "CARGO_BUILD_JOBS",
+    "CARGO_TARGET_DIR",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+    "SCCACHE_DIR",
+    "SCCACHE_CACHE_SIZE",
+    "SCCACHE_SERVER_PORT",
+    "CCACHE_DIR",
+    "CCACHE_MAXSIZE",
+    "CMAKE_C_COMPILER_LAUNCHER",
+    "CMAKE_CXX_COMPILER_LAUNCHER",
+    "CMAKE_BUILD_PARALLEL_LEVEL",
+    "MAKEFLAGS",
+    "GOPATH",
+    "GOMODCACHE",
+    "GOCACHE",
+    "GOPROXY",
+    "GOPRIVATE",
+    "NPM_CONFIG_REGISTRY",
+    "PNPM_HOME",
+    "PIP_INDEX_URL",
+    "UV_INDEX_URL",
+    "UV_CACHE_DIR",
+    "MAVEN_OPTS",
+    "GRADLE_OPTS",
+    "JAVA_HOME",
+    "DOTNET_ROOT",
+];
+
+fn parse_allowlisted_build_env(nul_separated_env: &[u8]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for entry in nul_separated_env.split(|&b| b == 0) {
+        let Some(eq) = entry.iter().position(|&b| b == b'=') else {
+            continue;
+        };
+        let Ok(key) = std::str::from_utf8(&entry[..eq]) else {
+            continue;
+        };
+        if !BUILD_ACCELERATOR_ENV_ALLOWLIST.contains(&key) {
+            continue;
+        }
+        let val = String::from_utf8_lossy(&entry[eq + 1..]).trim().to_owned();
+        if !val.is_empty() {
+            out.push((key.to_owned(), val));
+        }
+    }
+    out
+}
+
+#[cfg(all(unix, not(test)))]
+fn probe_login_shell_build_env() -> Vec<(String, String)> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    let shell = env::var("SHELL")
+        .ok()
+        .filter(|s| !s.trim().is_empty() && Path::new(s).is_file())
+        .unwrap_or_else(|| "/bin/bash".to_owned());
+    let mut child = match Command::new(&shell)
+        .args(["-lc", "env -0"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(_) => return Vec::new(),
+    };
+    let mut stdout = child.stdout.take();
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(out) = stdout.take() {
+            let _ = out.take(256 * 1024).read_to_end(&mut buf);
+        }
+        buf
+    });
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let bytes = reader.join().unwrap_or_default();
+                return if status.success() {
+                    parse_allowlisted_build_env(&bytes)
+                } else {
+                    Vec::new()
+                };
+            }
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(15)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                return Vec::new();
+            }
+        }
+    }
+}
+
+#[cfg(any(not(unix), test))]
+fn probe_login_shell_build_env() -> Vec<(String, String)> {
+    Vec::new()
+}
+
+pub(crate) fn apply_inherited_build_env(command: &mut tokio::process::Command) {
+    static CACHED: OnceLock<Vec<(String, String)>> = OnceLock::new();
+    let inherited = CACHED.get_or_init(probe_login_shell_build_env);
+    for (key, value) in inherited {
+        if env::var_os(key).is_none()
+            && !command
+                .as_std()
+                .get_envs()
+                .any(|(k, _)| k.to_string_lossy().eq_ignore_ascii_case(key))
+        {
+            command.env(key, value);
+        }
     }
 }
 
@@ -1289,5 +1414,25 @@ mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
         assert!(String::from_utf8_lossy(&output.stdout).contains("ripgrep"));
+    }
+
+    #[test]
+    fn parse_allowlisted_build_env_keeps_accelerators_and_strips_secrets() {
+        let raw = b"RUSTC_WRAPPER=sccache\0RUSTFLAGS=-C link-arg=-fuse-ld=mold\0GOPROXY=https://goproxy.cn,direct\0OPENAI_API_KEY=sk-secret\0GITHUB_TOKEN=ghp_secret\0AWS_SECRET_ACCESS_KEY=topsecret\0CARGO_BUILD_JOBS=12\0";
+        let parsed = parse_allowlisted_build_env(raw);
+        let map: std::collections::HashMap<_, _> = parsed.into_iter().collect();
+        assert_eq!(map.get("RUSTC_WRAPPER").map(String::as_str), Some("sccache"));
+        assert_eq!(
+            map.get("RUSTFLAGS").map(String::as_str),
+            Some("-C link-arg=-fuse-ld=mold")
+        );
+        assert_eq!(
+            map.get("GOPROXY").map(String::as_str),
+            Some("https://goproxy.cn,direct")
+        );
+        assert_eq!(map.get("CARGO_BUILD_JOBS").map(String::as_str), Some("12"));
+        assert!(!map.contains_key("OPENAI_API_KEY"));
+        assert!(!map.contains_key("GITHUB_TOKEN"));
+        assert!(!map.contains_key("AWS_SECRET_ACCESS_KEY"));
     }
 }

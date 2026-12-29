@@ -18,8 +18,8 @@ use crate::{server::agent_service::AgentServiceState, tools::process_sandbox::Ex
 
 pub const TOOLS: &[&str] = &["exec_command", "write_stdin", "kill_session"];
 pub const PROGRAM_OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
-const DEFAULT_YIELD_MS: u64 = 25_000;
-const MAX_YIELD_MS: u64 = 60_000;
+const DEFAULT_YIELD_MS: u64 = 60_000;
+const MAX_YIELD_MS: u64 = 300_000;
 const DEFAULT_IDLE_POLL_LIMIT_MS: u64 = 180_000;
 const DEFAULT_IDLE_POLL_LIMIT_COUNT: usize = 12;
 #[derive(Debug)]
@@ -545,16 +545,40 @@ async fn pump(
     mut reader: impl tokio::io::AsyncRead + Unpin, s: Arc<Session>,
     record: Arc<crate::tools::project_process::ShellRecord>, stream: &'static str,
 ) -> Result<()> {
-    let mut file = tokio::fs::OpenOptions::new().append(true).open(s.dir.join(stream)).await?;
+    let raw_file = tokio::fs::OpenOptions::new().append(true).open(s.dir.join(stream)).await?;
+    let mut file = tokio::io::BufWriter::with_capacity(64 * 1024, raw_file);
     let mut decoder = Decoder::default();
     let mut buffer = [0u8; 16_384];
+    let mut last_flush = Instant::now();
+    let mut dirty = false;
     loop {
-        let count = reader.read(&mut buffer).await?;
+        let count = if dirty {
+            tokio::select! {
+                res = reader.read(&mut buffer) => res?,
+                _ = tokio::time::sleep(Duration::from_millis(20)) => {
+                    file.flush().await?;
+                    last_flush = Instant::now();
+                    dirty = false;
+                    s.changed.notify_waiters();
+                    continue;
+                }
+            }
+        } else {
+            reader.read(&mut buffer).await?
+        };
         if count == 0 { break; }
         file.write_all(&buffer[..count]).await?;
-        file.flush().await?;
+        dirty = true;
+        if last_flush.elapsed() >= Duration::from_millis(80) {
+            file.flush().await?;
+            last_flush = Instant::now();
+            dirty = false;
+        }
         record.push(stream, decoder.decode(&buffer[..count], false)).await;
         s.changed.notify_waiters();
+    }
+    if dirty {
+        file.flush().await?;
     }
     record.push(stream, decoder.decode(&[], true)).await;
     Ok(())
@@ -933,9 +957,9 @@ pub fn definitions() -> Vec<Value> {
     };
     vec![
         tool("exec_command", if cfg!(windows) {
-            "Run PowerShell 7 with pipes, no profile or PTY. Use PowerShell syntax; each call starts a fresh shell. Host auto-injects discovered Node (PATH/fnm/nvm/volta/mise) when available; if a specific Node version is needed, try `fnm list` / `fnm exec --using=<ver>` or `nvm` before concluding Node is absent. Module code receives full stdout/stderr (LF normalized) and exit_code, up to the combined program-memory budget per delivery. Excess output fails with SHELL_OUTPUT_OVER_CAPACITY and a saved-output reference; no partial prefix is returned to code. max_output_tokens limits external MCP previews only. The command gets no standard input unless started with stdin:true. Waits up to 25,000 ms by default (max 60,000 ms); commands still running return session_id. Same-task/turn commands may overlap in one change interval. Oversized output is fully saved as an asset and can be paged. In Grow, this method is for module deterministic code only."
+            "Run PowerShell 7 with pipes, no profile or PTY. Use PowerShell syntax; each call starts a fresh shell. Host auto-injects discovered Node (PATH/fnm/nvm/volta/mise) when available; if a specific Node version is needed, try `fnm list` / `fnm exec --using=<ver>` or `nvm` before concluding Node is absent. Module code receives full stdout/stderr (LF normalized) and exit_code, up to the combined program-memory budget per delivery. Excess output fails with SHELL_OUTPUT_OVER_CAPACITY and a saved-output reference; no partial prefix is returned to code. max_output_tokens limits external MCP previews only. The command gets no standard input unless started with stdin:true. Waits up to 60,000 ms by default (max 300,000 ms); commands still running return session_id. Same-task/turn commands may overlap in one change interval. Oversized output is fully saved as an asset and can be paged. In Grow, this method is for module deterministic code only."
         } else {
-            "Run Bash with pipes, no profile or PTY. Use Bash syntax; each call starts a fresh shell. Host auto-injects discovered Node (PATH/fnm/nvm/volta/mise) when available; if a specific Node version is needed, try `fnm` / `nvm` / `volta` before concluding Node is absent. Module code receives full stdout/stderr and exit_code, up to the combined program-memory budget per delivery. Excess output fails with SHELL_OUTPUT_OVER_CAPACITY and a saved-output reference; no partial prefix is returned to code. max_output_tokens limits external MCP previews only. The command gets no standard input unless started with stdin:true. Waits up to 25,000 ms by default (max 60,000 ms); commands still running return session_id. Same-task/turn commands may overlap in one change interval. Oversized output is fully saved as an asset and can be paged. In Grow, this method is for module deterministic code only."
+            "Run Bash with pipes, no profile or PTY. Use Bash syntax; each call starts a fresh shell. Host auto-injects discovered Node (PATH/fnm/nvm/volta/mise) when available; if a specific Node version is needed, try `fnm` / `nvm` / `volta` before concluding Node is absent. Module code receives full stdout/stderr and exit_code, up to the combined program-memory budget per delivery. Excess output fails with SHELL_OUTPUT_OVER_CAPACITY and a saved-output reference; no partial prefix is returned to code. max_output_tokens limits external MCP previews only. The command gets no standard input unless started with stdin:true. Waits up to 60,000 ms by default (max 300,000 ms); commands still running return session_id. Same-task/turn commands may overlap in one change interval. Oversized output is fully saved as an asset and can be paged. In Grow, this method is for module deterministic code only."
         },
             json!({"cmd":{"type":"string","minLength":1},"workdir":{"type":"string","default":"."},"yield_time_ms":wait,"max_output_tokens":limit,
                 "stdin":{"type":"boolean","default":false,"description":"Keep standard input open so write_stdin can send chars to this command. Off by default: the command reads end-of-input at once, so tools that fall back to stdin when given no file do not wait."}}),json!(["cmd"])),
