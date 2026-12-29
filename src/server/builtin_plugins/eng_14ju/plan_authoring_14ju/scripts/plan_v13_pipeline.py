@@ -218,6 +218,7 @@ def _run_dual_section(
     model: str,
     out_dir: Path,
     resume: bool,
+    extra_context_budget: int = 9000,
 ) -> Dict[str, Any]:
     sid = sec["id"]
     raw_p = out_dir / f"{sid}_raw.json"
@@ -269,7 +270,7 @@ def _run_dual_section(
         f"所属章节：{chapter_title}｜本节标题：**{sec['heading']}**\n"
         f"本节重点：{sec['instruction']}\n\n"
         f"## 跨小节共享事实锁（全书唯一口径）\n{shared_facts_brief}\n\n"
-        f"## 前序锁定与专项核验输入\n{extra_context[:9000]}\n\n"
+        f"## 前序锁定与专项核验输入\n{extra_context[:extra_context_budget]}\n\n"
         f"## 新旧图覆盖与未附引用文档\n{vc_brief}\n\n"
         f"## 一手原件内容\n{excerpts_txt[:excerpts_budget]}\n\n"
         f"## 写前规范台账（现行/替代唯一口径）\n{pre_ledger_txt[:4500]}\n\n"
@@ -400,7 +401,8 @@ def _assemble_chapter(
             ledger = base_runner.rag_check_batch(rag_url, cited_codes[:80], as_of_date)
         except Exception as exc:
             print(f"[WARN] ch{ch_no} check-batch failed: {exc}", flush=True)
-    if ledger:
+    if ledger and ch_no != 9:
+        # Never auto-rewrite verbatim mandatory clause text inside Ch9 (old inner refs use formal parenthetical notes)
         formal_up, up_f = prose_polish.replace_superseded_standards(formal_text, ledger)
         if up_f:
             review_up, _ = prose_polish.replace_superseded_standards(review_text, ledger)
@@ -983,6 +985,7 @@ def main() -> int:
             extract_digest_fn=_extract_ch_digest,
             schedule_json=sched_json_path if sched_json_path and sched_json_path.is_file() else None,
             calcs_receipt_path=Path(args.calcs_receipt) if args.calcs_receipt else None,
+            industry=args.industry,
         )
         summary["chapters"].update(ch5_10_res["chapters"])
         summary["ch5_10_validation"] = ch5_10_res["validation"]
@@ -1003,6 +1006,9 @@ def main() -> int:
     table_renum_stats: Dict[str, Any] = {}
     geom_errors_all: Dict[str, Any] = {}
     for cno in active_ch_nos:
+        if cno == 9:
+            # Ch9 owns deterministic 表9.1-1 / 表9.2-1 / (表9.2-2) / 表9.3-1 / 表9.3-2 numbering; never rename 表9.3-2
+            continue
         cfn, _ = CH_FILES[cno]
         for base_d, is_formal in ((ch_dir, True), (run_dir / "chapters_review", False)):
             cp = base_d / cfn
@@ -1084,6 +1090,7 @@ def main() -> int:
             "--out", str(rl_out),
             "--rag-url", args.rag_url,
             "--as-of-date", args.as_of_date,
+            "--industry", args.industry,
             "--strict",
         ]
         rl_res = subprocess.run(rl_cmd, capture_output=True, text=True, check=False)

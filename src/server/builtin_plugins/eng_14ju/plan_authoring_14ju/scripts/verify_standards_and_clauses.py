@@ -19,11 +19,41 @@ import os
 import pathlib
 import re
 import urllib.request
+from typing import Any, Dict, List, Optional, Pattern, Set, Tuple
 
 DEFAULT_CONTROLLED_LIBS = ["现行规范库", "红线安全库"]
 COMMENT_RE = re.compile(r"〖\s*批注\s*[｜|:：]\s*[^〗]*〗|【\s*批注\s*[｜|:：]\s*[^】]*】")
 CLAUSE_NO_RE = re.compile(r"^\d+(?:\.\d+){1,4}$")
 NON_BODY_SECTION_KEYWORDS = ("条文说明", "条文解释", "起草说明", "目次", "目录", "前言", "废止的")
+NON_MANDATORY_TABLE_MARKERS = ("非强条", "内控参照", "推荐性", "参照条文")
+TABLE_CAPTION_LINE_RE = re.compile(r"^\s*(?:#{2,4}\s+|[-*]\s+|\*\*)?表\s*\d")
+ANNOUNCEMENT_OR_COVER_RE = re.compile(
+    r"(?:住房和城乡建设部公告|国家标准化管理委员会公告|关于发布国家标准|废止的现行工程建设标准|UDC\s*\d)"
+)
+COMMENTARY_BODY_RE = re.compile(
+    r"(?:这两条是对|本条是对|本条规定了|本条系|本条明确了|条文说明|条文解释|系对原标准|原规范第\s*\d+(?:\.\d+)*\s*条)"
+)
+COMMENTARY_ROLE_MARKERS = ("commentary", "explanation", "toc", "preface", "catalog")
+
+
+def is_commentary_chunk(snippet: str, section_path: str = "", text_role: str = "") -> bool:
+    """Detect commentary/TOC/cover/announcement/repeal-list chunks (SSOT helper)."""
+    sec_p = str(section_path or "")
+    if any(nb in sec_p for nb in NON_BODY_SECTION_KEYWORDS):
+        return True
+    role = str(text_role or "").strip().lower()
+    if role and any(mk in role for mk in COMMENTARY_ROLE_MARKERS):
+        return True
+    txt = str(snippet or "").strip()
+    if not txt:
+        return False
+    head = txt[:220]
+    return bool(COMMENTARY_BODY_RE.search(head) or ANNOUNCEMENT_OR_COVER_RE.search(head))
+
+
+def normalize_base_clause_no(raw: str) -> str:
+    """Strip sub-item parentheticals like `7.2.4（2）` -> `7.2.4`."""
+    return re.split(r"[（(]", str(raw or "").strip(), maxsplit=1)[0].strip()
 
 INDUSTRY_TO_SECTOR = {
     "pumped_storage_power": "水电",
@@ -54,17 +84,17 @@ def norm_std_title(s: str) -> str:
     return "".join(ch.lower() for ch in str(s or "") if (not ch.isspace()) and (ch not in drop))
 
 
-def split_title_edition_year(norm_t: str) -> tuple[str, str]:
+def split_title_edition_year(norm_t: str) -> Tuple[str, str]:
     if norm_t.endswith("年版") and len(norm_t) >= 6 and norm_t[-6:-2].isdigit():
         return norm_t[:-6], norm_t[-6:-2]
     return norm_t, ""
 
 
-def chunk_texts_for_batch(text: str, max_chunk_chars: int = 12000) -> list[str]:
+def chunk_texts_for_batch(text: str, max_chunk_chars: int = 12000) -> List[str]:
     if not text:
         return []
-    out: list[str] = []
-    cur: list[str] = []
+    out: List[str] = []
+    cur: List[str] = []
     cur_len = 0
     for ln in text.splitlines(True):
         if cur_len + len(ln) > max_chunk_chars and cur:
@@ -106,7 +136,7 @@ def http_get_json(url: str, timeout: int = 10) -> dict:
         return json.loads(resp.read().decode("utf-8"))
 
 
-def get_controlled_libraries(rag_url: str) -> list[str]:
+def get_controlled_libraries(rag_url: str) -> List[str]:
     try:
         data = http_get_json(f"{rag_url.rstrip('/')}/api/v1/libraries", timeout=10)
         libs = data.get("controlled_libraries")
@@ -123,21 +153,21 @@ def strip_comments(text: str) -> str:
 
 def call_check_batch(
     rag_url: str,
-    texts: list[str],
+    texts: List[str],
     eval_day: str,
     sector: str = "",
     timeout: int = 30,
-) -> dict:
-    clean_chunks: list[str] = []
+) -> Dict[str, Any]:
+    clean_chunks: List[str] = []
     for t in texts:
         clean_chunks.extend(chunk_texts_for_batch(t))
     if not clean_chunks:
         return {"ok": True, "extracted_codes": [], "lifecycle_records": []}
     # Keep total payload well below rag-go 4MB body limit
-    agg: dict = {}
-    cur_batch: list[str] = []
+    agg: Dict[str, Any] = {}
+    cur_batch: List[str] = []
     cur_bytes = 0
-    batches: list[list[str]] = []
+    batches: List[List[str]] = []
     for ch in clean_chunks:
         cb = len(ch.encode("utf-8"))
         if cur_bytes + cb > 900_000 and cur_batch:
@@ -185,16 +215,16 @@ def call_check_batch(
     return agg
 
 
-def extract_codes_via_rag(rag_url: str, text: str, eval_day: str, sector: str = "") -> set[str]:
+def extract_codes_via_rag(rag_url: str, text: str, eval_day: str, sector: str = "") -> Set[str]:
     if not text or not text.strip():
         return set()
     resp = call_check_batch(rag_url, [text], eval_day, sector=sector, timeout=25)
     return {norm_code(c) for c in (resp.get("extracted_codes") or []) if str(c).strip()}
 
 
-def parse_markdown_tables(md_text: str) -> list[list[list[str]]]:
+def parse_markdown_tables_with_caption(md_text: str) -> List[Tuple[str, List[List[str]]]]:
     lines = strip_comments(md_text).splitlines()
-    tables: list[list[list[str]]] = []
+    tables: List[Tuple[str, List[List[str]]]] = []
     i = 0
     while i < len(lines):
         if (
@@ -202,20 +232,41 @@ def parse_markdown_tables(md_text: str) -> list[list[list[str]]]:
             and i + 1 < len(lines)
             and re.match(r"^\|\s*:?-{2,}", lines[i + 1].strip())
         ):
-            rows: list[list[str]] = []
+            caption = ""
+            j = i - 1
+            while j >= 0:
+                prev = lines[j].strip()
+                if prev:
+                    caption = prev
+                    break
+                j -= 1
+            rows: List[List[str]] = []
             while i < len(lines) and lines[i].strip().startswith("|"):
                 s = lines[i].strip()
                 if not re.match(r"^\|\s*:?-{2,}", s):
                     rows.append([c.strip() for c in s.strip("|").split("|")])
                 i += 1
             if len(rows) >= 2:
-                tables.append(rows)
+                tables.append((caption, rows))
             continue
         i += 1
     return tables
 
 
-def _match_code_in_cell(cell_text: str, known_codes: set[str]) -> str:
+def parse_markdown_tables(md_text: str) -> List[List[List[str]]]:
+    return [rows for _, rows in parse_markdown_tables_with_caption(md_text)]
+
+
+def _is_non_mandatory_table(caption: str, hdr: List[str]) -> bool:
+    # Only trust caption markers on actual table-caption lines (never match prose 导语 mentioning "非强条/推荐性")
+    cap_clean = (caption or "").strip()
+    if TABLE_CAPTION_LINE_RE.match(cap_clean) and any(mk in cap_clean for mk in NON_MANDATORY_TABLE_MARKERS):
+        return True
+    hdr_blob = " ".join(hdr or [])
+    return "强制性条文" not in hdr_blob and any(mk in hdr_blob for mk in NON_MANDATORY_TABLE_MARKERS)
+
+
+def _match_code_in_cell(cell_text: str, known_codes: Set[str]) -> str:
     """Resolve standard code in a table cell strictly against rag-go's extracted_codes set (no local code regex)."""
     cell_norm = norm_code(cell_text)
     if not cell_norm:
@@ -226,10 +277,12 @@ def _match_code_in_cell(cell_text: str, known_codes: set[str]) -> str:
     return ""
 
 
-def parse_mandatory_rows_from_md(mand_md: str, known_codes: set[str]) -> list[dict]:
-    out: list[dict] = []
-    for rows in parse_markdown_tables(mand_md):
+def parse_mandatory_rows_from_md(mand_md: str, known_codes: Set[str]) -> List[Dict[str, str]]:
+    out: List[Dict[str, str]] = []
+    for caption, rows in parse_markdown_tables_with_caption(mand_md):
         hdr = rows[0]
+        if _is_non_mandatory_table(caption, hdr):
+            continue
         if not any("条文号" in h for h in hdr):
             continue
         if any("检查结论" in h or "执行情况" in h for h in hdr):
@@ -256,10 +309,12 @@ def parse_mandatory_rows_from_md(mand_md: str, known_codes: set[str]) -> list[di
     return out
 
 
-def parse_mandatory_check_rows_from_md(mand_md: str, known_codes: set[str]) -> list[dict]:
-    out: list[dict] = []
-    for rows in parse_markdown_tables(mand_md):
+def parse_mandatory_check_rows_from_md(mand_md: str, known_codes: Set[str]) -> List[Dict[str, str]]:
+    out: List[Dict[str, str]] = []
+    for caption, rows in parse_markdown_tables_with_caption(mand_md):
         hdr = rows[0]
+        if _is_non_mandatory_table(caption, hdr):
+            continue
         if not any("检查结论" in h or "执行情况" in h for h in hdr):
             continue
         i_std = next((idx for idx, h in enumerate(hdr) if any(k in h for k in ("规范", "标准"))), None)
@@ -284,11 +339,11 @@ def parse_mandatory_check_rows_from_md(mand_md: str, known_codes: set[str]) -> l
 def _check_exact_title_matches(
     ch2_text: str,
     mand_text: str,
-    lifecycle_records: list[dict],
-    known_codes: set[str],
-) -> list[tuple[str, str, str]]:
+    lifecycle_records: List[Dict[str, Any]],
+    known_codes: Set[str],
+) -> List[Tuple[str, str, str]]:
     """Zero-magic-number exact normalized title verification matching eng_14ju/mod.rs SSOT logic."""
-    official_names: dict[str, tuple[str, str]] = {}
+    official_names: Dict[str, Tuple[str, str]] = {}
     for rec in lifecycle_records or []:
         if not isinstance(rec, dict):
             continue
@@ -299,8 +354,8 @@ def _check_exact_title_matches(
     if not official_names:
         return []
 
-    hits: list[tuple[str, str, str]] = []
-    seen: set[tuple[str, str]] = set()
+    hits: List[Tuple[str, str, str]] = []
+    seen: Set[Tuple[str, str]] = set()
     for fname, txt in (("02-basis.md", ch2_text), ("09-mandatory.md", mand_text)):
         if not txt:
             continue
@@ -309,16 +364,19 @@ def _check_exact_title_matches(
             hdr = rows[0]
             i_nm = next((i for i, h in enumerate(hdr) if "名称" in h and "编号" not in h), None)
             i_cd = next((i for i, h in enumerate(hdr) if "编号" in h or "标准号" in h), None)
-            if i_nm is None or i_cd is None:
-                continue
+            i_combined = next((i for i, h in enumerate(hdr) if "名称" in h and "编号" in h), None)
             for r in rows[1:]:
-                if max(i_nm, i_cd) >= len(r):
+                if i_nm is not None and i_cd is not None and max(i_nm, i_cd) < len(r):
+                    nc = _match_code_in_cell(r[i_cd], known_codes)
+                    raw_written = r[i_nm].strip().strip("《》")
+                elif i_combined is not None and i_combined < len(r):
+                    cell = r[i_combined].strip()
+                    nc = _match_code_in_cell(cell, known_codes)
+                    m_bt = re.search(r"《([^》]+)》", cell)
+                    raw_written = m_bt.group(1).strip() if m_bt else ""
+                else:
                     continue
-                nc = _match_code_in_cell(r[i_cd], known_codes)
-                if not nc or nc not in official_names or (fname, nc) in seen:
-                    continue
-                raw_written = r[i_nm].strip().strip("《》")
-                if not raw_written:
+                if not nc or nc not in official_names or (fname, nc) in seen or not raw_written:
                     continue
                 canon_code, off_name = official_names[nc]
                 base_act, yr_act = split_title_edition_year(norm_std_title(raw_written))
@@ -336,26 +394,26 @@ def _check_exact_title_matches(
     return hits
 
 
-def extract_cjk_bigrams(text: str) -> set[str]:
+def extract_cjk_bigrams(text: str) -> Set[str]:
     clean = re.sub(r"[^\u4e00-\u9fff]+", "", text or "")
     if len(clean) < 2:
         return set()
     return {clean[i : i + 2] for i in range(len(clean) - 1)}
 
 
-def clause_number_regex(clause_no: str) -> re.Pattern[str]:
+def clause_number_regex(clause_no: str) -> Pattern[str]:
     esc = re.escape(clause_no.strip())
     return re.compile(rf"(?<!\d){esc}(?!\d|\.\d)")
 
 
 def verify_single_clause_online(
     rag_url: str,
-    libs: list[str],
+    libs: List[str],
     std_code: str,
     clause_no: str,
     clause_text: str,
     timeout: int = 20,
-) -> dict:
+) -> Dict[str, Any]:
     """Verify a mandatory clause against live rag-go /api/v1/retriever (strict non-commentary + bigram >= 0.25)."""
     nc = norm_code(std_code)
     kw_hint = "".join(re.findall(r"[\u4e00-\u9fff]+", clause_text or ""))[:10]
@@ -383,14 +441,20 @@ def verify_single_clause_online(
 
         c_pat = clause_number_regex(clause_no)
         exact_hits = []
+        saw_commentary = False
         for m in same_std_matches:
             sec_p = str(m.get("section_path") or "")
-            if any(nb in sec_p for nb in NON_BODY_SECTION_KEYWORDS):
+            snip = str(m.get("snippet") or "")
+            role = str(m.get("text_role") or "")
+            if is_commentary_chunk(snip, sec_p, role):
+                saw_commentary = True
                 continue
-            blob = f"{m.get('snippet') or ''}\n{m.get('prev_snippet') or ''}\n{m.get('next_snippet') or ''}"
+            blob = f"{snip}\n{m.get('prev_snippet') or ''}\n{m.get('next_snippet') or ''}"
             if c_pat.search(blob):
                 exact_hits.append(m)
         if not exact_hits:
+            if saw_commentary and query.endswith(clause_no):
+                return {"status": "commentary_only", "matched_chunk": None}
             continue
 
         claim_bg = extract_cjk_bigrams(clause_text)
@@ -430,17 +494,18 @@ def verify_single_clause_online(
 
 
 def run_verification(
-    chapters_dir: pathlib.Path | None = None,
-    basis_md_path: pathlib.Path | None = None,
-    rag_url: str | None = None,
-    as_of_date: str | None = None,
+    chapters_dir: Optional[pathlib.Path] = None,
+    basis_md_path: Optional[pathlib.Path] = None,
+    rag_url: Optional[str] = None,
+    as_of_date: Optional[str] = None,
     industry: str = "",
     skip_online_clauses: bool = False,
-) -> dict:
+    strict_rag: bool = False,
+) -> Dict[str, Any]:
     base_url = (rag_url or os.environ.get("RAG_V2_BASE_URL") or "http://127.0.0.1:8082").rstrip("/")
     eval_day = as_of_date or datetime.date.today().strftime("%Y-%m-%d")
     sector = INDUSTRY_TO_SECTOR.get((industry or "").strip().lower(), "")
-    findings: list[dict] = []
+    findings: List[Dict[str, str]] = []
 
     def add(rule_id: str, severity: str, target: str, match: str, msg: str) -> None:
         findings.append({
@@ -454,8 +519,8 @@ def run_verification(
     ch2_text = ""
     mand_text = ""
     mand_fname = "09-mandatory.md"
-    all_clean_texts: list[str] = []
-    ch4_8_texts: list[tuple[str, str]] = []
+    all_clean_texts: List[str] = []
+    ch4_8_texts: List[Tuple[str, str]] = []
 
     if chapters_dir and chapters_dir.is_dir():
         for p in sorted(chapters_dir.glob("*.md")):
@@ -463,7 +528,7 @@ def run_verification(
             all_clean_texts.append(strip_comments(txt))
             if p.name.startswith("02-"):
                 ch2_text = txt
-            if re.match(r"^(?:0[13-8]|10)-", p.name):
+            if re.match(r"^(?:0[13-9]|10)-", p.name):
                 ch4_8_texts.append((p.name, txt))
             if p.name.startswith("10-mandatory") or (p.name.startswith("09-mandatory") and not mand_text):
                 mand_text = txt
@@ -475,8 +540,8 @@ def run_verification(
 
     # 1. Single source of truth: full-text check-batch via rag-go std_code_grammar.go
     rag_available = True
-    batch_resp: dict = {}
-    all_extracted_codes: set[str] = set()
+    batch_resp: Dict[str, Any] = {}
+    all_extracted_codes: Set[str] = set()
     try:
         batch_resp = call_check_batch(base_url, all_clean_texts, eval_day, sector=sector, timeout=35)
         all_extracted_codes = {norm_code(x) for x in (batch_resp.get("extracted_codes") or [])}
@@ -496,9 +561,17 @@ def run_verification(
                 add(rid, "HARD_FAIL", "all", match_txt, f"{label}（基准日 {eval_day}）：{json.dumps(al, ensure_ascii=False)[:220]}")
     except Exception as exc:
         rag_available = False
-        add("RL-RAG-UNREACHABLE", "WARN", "rag-go", base_url, f"无法连接 rag-go ({base_url}) 进行实时台账核验：{type(exc).__name__}: {exc}")
+        add(
+            "RL-RAG-UNREACHABLE",
+            "HARD_FAIL" if strict_rag else "WARN",
+            "rag-go",
+            base_url,
+            f"无法连接 rag-go ({base_url}) 进行实时台账核验：{type(exc).__name__}: {exc}",
+        )
 
     mand_rows = parse_mandatory_rows_from_md(mand_text, all_extracted_codes) if mand_text else []
+    if mand_text and not mand_rows:
+        add("RL-CH9-EMPTY-TABLE", "HARD_FAIL", mand_fname, "表9.2-1(0行)", "存在强制性条文专章但未能解析到任何法定强条行（表9.2-1为空或格式被误改）！")
 
     if rag_available:
         for fn_h, match_h, msg_h in _check_exact_title_matches(
@@ -506,17 +579,25 @@ def run_verification(
         ):
             add("RL-STD-TITLE-HALLUCINATION", "HARD_FAIL", fn_h, match_h, msg_h)
 
-        # Check SIGNED_CLAUSE_REPEAL overrides emitted by rag-go (zero hardcoded standard codes)
-        repealed_map: dict[str, set[str]] = {}
+        # Check SIGNED_CLAUSE_REPEAL overrides emitted by rag-go (normalize parenthesized sub-clauses like 7.2.4（2）)
+        repealed_map: Dict[str, Set[str]] = {}
         for ov in (batch_resp.get("redline_override_notices") or []):
             if isinstance(ov, dict) and ov.get("risk_class") == "SIGNED_CLAUSE_REPEAL":
                 onc = norm_code(ov.get("standard_code") or "")
-                rcs = {str(x).strip() for x in (ov.get("repealed_clauses") or []) if str(x).strip()}
+                rcs: Set[str] = set()
+                for x in (ov.get("repealed_clauses") or []):
+                    sx = str(x).strip()
+                    if sx:
+                        rcs.add(sx)
+                        base_sx = normalize_base_clause_no(sx)
+                        if base_sx:
+                            rcs.add(base_sx)
                 if onc and rcs:
                     repealed_map.setdefault(onc, set()).update(rcs)
         for r_ov in mand_rows:
             r_set = repealed_map.get(r_ov["normCode"])
-            if r_set and r_ov["clauseNo"] in r_set:
+            c_base = normalize_base_clause_no(r_ov["clauseNo"])
+            if r_set and (r_ov["clauseNo"] in r_set or c_base in r_set):
                 add(
                     "RL-CH9-REPEALED-CLAUSE",
                     "HARD_FAIL",
@@ -557,8 +638,8 @@ def run_verification(
             if ch9_codes and unmapped_gb55:
                 add("RL-CH2-MANDATORY-UNMAPPED", "HARD_FAIL", mand_fname, ", ".join(unmapped_gb55), f"第2章已列全文强制通用规范但强条表未覆盖：{', '.join(unmapped_gb55)}")
             if ch4_8_texts:
-                orphan_by_file: dict[str, list[str]] = {}
-                all_body_orphans: set[str] = set()
+                orphan_by_file: Dict[str, List[str]] = {}
+                all_body_orphans: Set[str] = set()
                 for fn_b, txt_b in ch4_8_texts:
                     b_codes = extract_codes_via_rag(base_url, txt_b, eval_day, sector=sector)
                     miss_b = sorted(b_codes - ch2_codes)
@@ -586,7 +667,7 @@ def run_verification(
 
     # 4. Recommended standards falsely listed as mandatory + live clause verification
     libs = get_controlled_libraries(base_url) if (rag_available and not skip_online_clauses) else []
-    clause_results: list[dict] = []
+    clause_results: List[Dict[str, Any]] = []
     for idx, r in enumerate(mand_rows, 1):
         sc = r["standardCode"]
         cno = r["clauseNo"]
@@ -604,12 +685,15 @@ def run_verification(
             vr["standardCode"] = sc
             vr["clauseNo"] = cno
             clause_results.append(vr)
-            if vr["status"] == "clause_not_found":
-                add("RL-CH9-FAKE-CLAUSE", "HARD_FAIL", mand_fname, f"{sc} {cno}", f"rag-go 原件核验失败：未找到 {sc} 正文第 {cno} 条！")
+            if vr["status"] in ("clause_not_found", "commentary_only"):
+                reason = "仅命中条文说明/目次/公告页，未取得正文条文" if vr["status"] == "commentary_only" else f"未找到 {sc} 正文第 {cno} 条"
+                add("RL-CH9-FAKE-CLAUSE", "HARD_FAIL", mand_fname, f"{sc} {cno}", f"rag-go 原件核验失败：{reason}！")
             elif vr["status"] == "clause_text_mismatch":
                 add("RL-CH9-FAKE-CLAUSE", "HARD_FAIL", mand_fname, f"{sc} {cno}", f"rag-go 原件内容不匹配：{sc} 第 {cno} 条重合度仅 {vr.get('overlap')}（<0.25）！原文：{vr.get('kb_excerpt')}")
             elif vr["status"] == "std_not_in_kb":
                 add("RL-CH9-UNVERIFIED-STD", "WARN", mand_fname, f"{sc} {cno}", f"知识库受控分库尚未收录 {sc} 原件，待人工复核")
+            elif vr["status"] == "rag_error":
+                add("RL-CH9-RAG-ERROR", "HARD_FAIL", mand_fname, f"{sc} {cno}", f"rag-go 条文核验请求失败（禁止静默放行）：{vr.get('error')}")
 
     hard_fails = [f for f in findings if f["severity"] == "HARD_FAIL"]
     return {
@@ -647,6 +731,7 @@ def main() -> int:
         as_of_date=args.as_of_date or None,
         industry=args.industry,
         skip_online_clauses=args.skip_online_clauses,
+        strict_rag=args.strict,
     )
     if args.out:
         out_p = pathlib.Path(args.out)

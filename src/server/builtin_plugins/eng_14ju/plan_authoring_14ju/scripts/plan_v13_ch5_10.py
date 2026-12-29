@@ -23,9 +23,11 @@ import concurrent.futures
 import json
 import re
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 import run_ch4_v11_ab as base_runner
+import run_ch4_v13_proto as v13_ch4
+import verify_standards_and_clauses as std_verify
 
 CH5_10_FILES: Dict[int, Tuple[str, str]] = {
     5: ("05-guarantee.md", "# 第五章 施工安全保证措施"),
@@ -36,10 +38,22 @@ CH5_10_FILES: Dict[int, Tuple[str, str]] = {
     10: ("10-drawings-calcs.md", "# 第十章 计算书及相关施工图纸"),
 }
 
-_FORBIDDEN_PREFILL_RE = re.compile(r"(?:检查合格|签认合格|已合格|验收合格|全部合格)")
+_FORBIDDEN_PREFILL_RE = re.compile(r"(?:检查合格|签认合格|已合格|验收合格|全部合格|已落实合格)")
 _GOV_BUREAU_RE = re.compile(r"(?:应急管理局|安监局|住建局|水利局|交通局|政府办|区政府|县政府|市政府)")
 _DEPT_NAME_RE = re.compile(r"(?:项目部|工程部|安全部|质量部|物资部|综合部|办公室|工区|班组|救援队)$")
 _HAZWASTE_BAD_RE = re.compile(r"(?:危险废物|危废)[^。\n]{0,24}(?:掩埋|填埋|就地焚烧)")
+_CH9_CLAUSE_NO_RE = re.compile(r"^\d+(?:\.\d+){1,4}$")
+_CH9_BAD_SEP_RE = re.compile(r"[/、～~,，]")
+_CH9_SEC_REF_RE = re.compile(r"\b([4-8]\.\d+(?:\.\d+){0,2})\b")
+_CH9_DEFAULT_ELEMENT = "待开工前技术交底明确现场核查要点"
+_CH9_DEFAULT_EVIDENCE = "过程检查记录及影像资料"
+_CH9_SYNC_CONCLUSION = "施工过程逐项检查签认"
+_CH9_HAS_CLAUSE_BODY_RE = re.compile(r"(?<!\d)\d+\.\d+\.\d+\s*[\u4e00-\u9fff]")
+_CH9_TBL922_SPLIT_RE = re.compile(r"(?m)^(?:#{2,4}\s+|[-*]\s+|\*\*)?表\s*9\.2-2\b")
+_CH9_TBL921_CAP_RE = r"^(?:#{2,4}\s+|[-*]\s+|\*\*)?表\s*9\.2-1[^\n]*"
+_CH9_TBL932_CAP_RE = r"^(?:#{2,4}\s+|[-*]\s+|\*\*)?表\s*9\.3-2[^\n]*"
+_CH9_TBL911_CAP_RE = r"^(?:#{2,4}\s+|[-*]\s+|\*\*)?表\s*9\.1-1[^\n]*"
+_CH9_INDIVIDUAL_ROLE_RE = re.compile(r"(?:项目经理|项目总工|总工程师|安全总监|负责人|队长|专工)$")
 
 
 def _build_ch5_blueprint(project_profile: Dict[str, Any]) -> List[Dict[str, str]]:
@@ -223,65 +237,312 @@ def _extract_ch4_8_headings(ch_dir: Path) -> List[str]:
     return out
 
 
+def _extract_ch4_8_heading_numbers(ch_dir: Path) -> Set[str]:
+    nums: Set[str] = set()
+    for h in _extract_ch4_8_headings(ch_dir):
+        m = re.match(r"^([4-8]\.\d+(?:\.\d+){0,2})\b", h.strip())
+        if m:
+            nums.add(m.group(1))
+    return nums
+
+
+def _build_ch9_scope_guard(project_profile: Dict[str, Any]) -> str:
+    """Build scope guard purely from structured project_profile booleans (zero hardcoding)."""
+    guards: List[str] = []
+    if not project_profile.get("is_underground"):
+        guards.append("当前为地面工程：严禁收入地下洞室围岩变形、喷护面、爆破散烟、掌子面限员等无关条款。")
+    if not project_profile.get("has_blasting"):
+        guards.append("当前无爆破作业：9.1 与 9.2 严禁写入预裂孔、钻爆、盲炮、爆破振速、雷管或炸药库等无关内容或放样限差。")
+    if not project_profile.get("needs_dismantling"):
+        guards.append("当前无临建/拌合站拆除复垦工程：不收入无关拆除复垦条款。")
+    if not project_profile.get("needs_scaffolding"):
+        guards.append("当前无专项脚手架工程：不强塞无关脚手架或载人吊笼条款。")
+    if not project_profile.get("needs_lifting"):
+        guards.append("当前无起重吊装作业：不强塞无关起重吊装条款。")
+    guards.append("严禁收入与本工程无关的料堆起拱、载人吊笼、生活区弃渣场滑塌或群体性食物中毒等跨场景模板条款。")
+    return "\n".join(f"- {g}" for g in guards)
+
+
+def _extract_table_by_caption(text: str, caption_re: str) -> Tuple[Optional[Tuple[int, int]], List[str], List[List[str]]]:
+    """Locate a markdown table immediately following a matching caption line (tolerates trailing bubble comments)."""
+    m_cap = re.search(caption_re, text, re.MULTILINE)
+    if not m_cap:
+        return None, [], []
+    nl_pos = text.find("\n", m_cap.end())
+    pos = len(text) if nl_pos == -1 else nl_pos + 1
+    lines = text[pos:].splitlines(True)
+    off = pos
+    tbl_start: Optional[int] = None
+    tbl_end: Optional[int] = None
+    raw_rows: List[str] = []
+    for ln in lines:
+        st = ln.strip()
+        if tbl_start is None:
+            if not st:
+                off += len(ln)
+                continue
+            if st.startswith("|"):
+                tbl_start = off
+                raw_rows.append(st)
+                off += len(ln)
+                continue
+            return None, [], []
+        if st.startswith("|"):
+            raw_rows.append(st)
+            off += len(ln)
+            tbl_end = off
+        else:
+            break
+    if tbl_start is None or not raw_rows:
+        return None, [], []
+    if tbl_end is None:
+        tbl_end = off
+    hdr: List[str] = []
+    data_rows: List[List[str]] = []
+    for r_i, st in enumerate(raw_rows):
+        cells = [c.strip() for c in st.strip("|").split("|")]
+        if any("-" in c for c in cells) and set("".join(cells)) <= set("-: "):
+            continue
+        if r_i == 0 or not hdr:
+            hdr = cells
+        else:
+            data_rows.append(cells)
+    return (m_cap.start(), tbl_end), hdr, data_rows
+
+
+def _norm_key_pair(std_cell: str, clause_cell: str) -> Tuple[str, str]:
+    sc = re.sub(r"\s+", "", str(std_cell or "").upper()).replace("－", "-").replace("—", "-").replace("–", "-")
+    m_code = base_runner.STD_CODE_RE.search(str(std_cell or ""))
+    if m_code:
+        sc = std_verify.norm_code(m_code.group(0))
+    return (sc, re.sub(r"\s+", "", str(clause_cell or "")))
+
+
+def _sanitize_field_cell(val: str, fallback: str) -> str:
+    s = re.sub(r"\s+", " ", str(val or "").strip())
+    if not s or s == _CH9_SYNC_CONCLUSION or _FORBIDDEN_PREFILL_RE.search(s):
+        return fallback
+    return s
+
+
 def _build_ch9_deterministic_check_table(md_text: str) -> Tuple[str, int, int]:
-    """Deterministically build/sync `表9.3-2 强制性条文执行检查表` 1:1 from `表9.2-1` (strictly inside `## 9.2`)."""
+    """Deterministically build/sync 8-col `表9.3-2` 1:1 from `表9.2-1` (strictly inside `## 9.2`).
+
+    Uses header-driven column resolution (never hardcodes `cells[1..4]`), anchors `表9.2-2` split
+    to line start, preserves LLM-supplied `执行要素` and `相关资料`, deduplicates `(norm_code, clause_no)`,
+    strips blank rows, and forces `执行情况/检查结论 = 施工过程逐项检查签认`.
+    """
     parts = re.split(r"^##\s+9\.2\b", md_text, maxsplit=1, flags=re.MULTILINE)
     if len(parts) < 2:
         return md_text, 0, 0
     seg92_full = re.split(r"^##\s+9\.3\b", parts[1], maxsplit=1, flags=re.MULTILINE)[0]
-    parsed_rows: List[Tuple[str, str, str, str, str]] = []
-    in_tbl = False
-    for ln in seg92_full.splitlines():
-        st = ln.strip()
-        if not st.startswith("|"):
-            if in_tbl and parsed_rows:
+    seg92_stat = _CH9_TBL922_SPLIT_RE.split(seg92_full, maxsplit=1)[0]
+    _, h92, r92 = _extract_table_by_caption(seg92_stat, _CH9_TBL921_CAP_RE)
+    if not h92:
+        for _cap, rows in std_verify.parse_markdown_tables_with_caption(seg92_stat):
+            hdr_j = "".join(rows[0])
+            if "条文号" in hdr_j and ("规范" in hdr_j or "标准" in hdr_j):
+                h92, r92 = rows[0], rows[1:]
                 break
-            in_tbl = False
+    if not h92 or not r92:
+        return md_text, 0, 0
+
+    i_std = next((i for i, h in enumerate(h92) if "规范" in h or "标准" in h), -1)
+    i_code = next((i for i, h in enumerate(h92) if ("编号" in h or "标准号" in h) and i != i_std), -1)
+    i_cls = next((i for i, h in enumerate(h92) if "条文号" in h), -1)
+    i_txt = next((i for i, h in enumerate(h92) if any(k in h for k in ("内容", "要求", "强条"))), -1)
+    i_loc = next((i for i, h in enumerate(h92) if any(k in h for k in ("落实", "章节"))), -1)
+    if i_std < 0 or i_cls < 0:
+        return md_text, 0, 0
+
+    parsed_rows: List[Tuple[str, str, str, str]] = []
+    seen_keys: Set[Tuple[str, str]] = set()
+    for cells in r92:
+        std_name = cells[i_std].strip() if i_std < len(cells) else ""
+        std_code = cells[i_code].strip() if 0 <= i_code < len(cells) else ""
+        std = f"{std_name} {std_code}".strip() if std_code and std_code not in std_name else (std_name or std_code)
+        clause = cells[i_cls].strip() if i_cls < len(cells) else ""
+        content = cells[i_txt].strip() if 0 <= i_txt < len(cells) else ""
+        loc = cells[i_loc].strip() if (0 <= i_loc < len(cells) and cells[i_loc].strip()) else "待核"
+        if not (std or clause or content):
             continue
-        cells = [c.strip() for c in st.strip("|").split("|")]
-        if not in_tbl:
-            hdr = "".join(cells)
-            if "条文号" in hdr and ("规范" in hdr or "标准" in hdr) and len(cells) >= 4:
-                in_tbl = True
+        key = _norm_key_pair(std, clause)
+        if key in seen_keys:
             continue
-        if set("".join(cells)) <= set("-: "):
-            continue
-        if len(cells) >= 4:
-            seq = cells[0]
-            std = cells[1]
-            clause = cells[2]
-            content = cells[3]
-            loc = cells[4] if len(cells) >= 5 else "待核"
-            parsed_rows.append((seq, std, clause, content, loc))
+        seen_keys.add(key)
+        parsed_rows.append((std, clause, content, loc))
 
     if not parsed_rows:
         return md_text, 0, 0
 
+    existing_span, ex_hdr, ex_rows = _extract_table_by_caption(md_text, _CH9_TBL932_CAP_RE)
+    extra_map: Dict[Tuple[str, str], Tuple[str, str]] = {}
+    if ex_hdr and ex_rows:
+        j_std = next((i for i, h in enumerate(ex_hdr) if "规范" in h or "标准" in h), -1)
+        j_code = next((i for i, h in enumerate(ex_hdr) if ("编号" in h or "标准号" in h) and i != j_std), -1)
+        j_cls = next((i for i, h in enumerate(ex_hdr) if "条文号" in h), -1)
+        j_elem = next((i for i, h in enumerate(ex_hdr) if "执行要素" in h or "核查要点" in h), -1)
+        j_evid = next((i for i, h in enumerate(ex_hdr) if "相关资料" in h or "留痕" in h or "凭证" in h), -1)
+        if j_std >= 0 and j_cls >= 0:
+            for r in ex_rows:
+                if max(j_std, j_cls) >= len(r):
+                    continue
+                sc_raw = r[j_std] + (" " + r[j_code] if 0 <= j_code < len(r) else "")
+                k = _norm_key_pair(sc_raw, r[j_cls])
+                elem = _sanitize_field_cell(r[j_elem], _CH9_DEFAULT_ELEMENT) if 0 <= j_elem < len(r) else _CH9_DEFAULT_ELEMENT
+                evid = _sanitize_field_cell(r[j_evid], _CH9_DEFAULT_EVIDENCE) if 0 <= j_evid < len(r) else _CH9_DEFAULT_EVIDENCE
+                extra_map[k] = (elem, evid)
+
     new_tbl_lines = [
         "**表9.3-2 强制性条文执行检查表**",
         "",
-        "| 序号 | 规范名称及编号 | 条文号 | 强制性条文要求 | 对应章节 | 执行情况/检查结论 |",
-        "|---:|---|---|---|---|---|",
+        "| 序号 | 规范名称及编号 | 条文号 | 强制性条文要求 | 对应章节 | 执行要素 | 执行情况/检查结论 | 相关资料 |",
+        "|---:|---|---|---|---|---|---|---|",
     ]
-    for idx, (_seq, std, clause, content, loc) in enumerate(parsed_rows, 1):
-        new_tbl_lines.append(f"| {idx} | {std} | {clause} | {content} | {loc} | 施工过程逐项检查签认 |")
-    new_tbl_block = "\n".join(new_tbl_lines)
+    for idx, (std, clause, content, loc) in enumerate(parsed_rows, 1):
+        key = _norm_key_pair(std, clause)
+        elem, evid = extra_map.get(key, (_CH9_DEFAULT_ELEMENT, _CH9_DEFAULT_EVIDENCE))
+        new_tbl_lines.append(
+            f"| {idx} | {std} | {clause} | {content} | {loc} | {elem} | {_CH9_SYNC_CONCLUSION} | {evid} |"
+        )
+    new_tbl_block = "\n".join(new_tbl_lines) + "\n"
 
-    # Replace any existing 表9.3-2 block cleanly so it is ALWAYS 1:1 synced and never pre-filled 合格
+    if existing_span is not None:
+        s_idx, e_idx = existing_span
+        updated = md_text[:s_idx] + new_tbl_block + "\n" + md_text[e_idx:].lstrip("\n")
+        return updated, len(parsed_rows), len(parsed_rows)
     pat = re.compile(
-        r"(?:\*\*表\s*9\.3-2[^*\n]*\*\*\s*\n+)?\|[^\n]*强制性条文[^\n]*执行[^\n]*\|\s*\n(?:\|[^\n]*\|\s*\n)+",
+        r"(?:\*\*表\s*9\.3-2[^*\n]*\*\*[^\n]*\n+)?\|[^\n]*强制性条文[^\n]*(?:执行|检查结论)[^\n]*\|\s*\n(?:\|[^\n]*\|\s*\n?)+",
         re.MULTILINE,
     )
     if pat.search(md_text):
         updated = pat.sub(new_tbl_block + "\n", md_text, count=1)
         return updated, len(parsed_rows), len(parsed_rows)
-    # Insert before ### 9.3.2 if present, otherwise append at end
     m_932 = re.search(r"^###\s+9\.3\.2\b", md_text, re.MULTILINE)
     if m_932:
-        updated = md_text[: m_932.start()].rstrip() + "\n\n" + new_tbl_block + "\n\n" + md_text[m_932.start() :]
+        updated = md_text[: m_932.start()].rstrip() + "\n\n" + new_tbl_block + "\n" + md_text[m_932.start() :]
     else:
-        updated = md_text.rstrip() + "\n\n" + new_tbl_block + "\n"
+        updated = md_text.rstrip() + "\n\n" + new_tbl_block
     return updated, len(parsed_rows), len(parsed_rows)
+
+
+_INDUSTRY_ALLOWED_PREFIXES: Dict[str, Tuple[str, ...]] = {
+    "pumped_storage_power": ("GB", "GBZ", "DL", "NB", "AQ", "XF", "HJ"),
+    "hydropower": ("GB", "GBZ", "DL", "NB", "AQ", "XF", "HJ"),
+    "water_conservancy": ("GB", "GBZ", "SL", "DL", "NB", "AQ", "XF", "HJ"),
+    "transport": ("GB", "GBZ", "JTG", "JT", "AQ", "XF", "HJ"),
+    "highway": ("GB", "GBZ", "JTG", "JT", "AQ", "XF", "HJ"),
+    "municipal": ("GB", "GBZ", "CJJ", "JGJ", "AQ", "XF", "HJ"),
+    "construction": ("GB", "GBZ", "JGJ", "CJJ", "AQ", "XF", "HJ"),
+}
+_INDUSTRY_OTHER_LIB_TOKENS: Dict[str, Tuple[str, ...]] = {
+    "pumped_storage_power": ("公路", "铁路", "桥梁", "机场", "海港"),
+    "hydropower": ("公路", "铁路", "桥梁", "机场", "海港"),
+    "highway": ("水电", "水利", "核电", "机场"),
+    "transport": ("水电", "水利", "核电", "机场"),
+}
+
+
+def _select_ch9_libraries(rag_url: str, active_libs: List[str], industry: str = "") -> List[str]:
+    """Keep controlled statutory libraries INCLUDING `红线安全库` (all GB 55xxx live there!).
+
+    Non-standard docs (enterprise redlines, regulatory notices) are filtered at chunk level via
+    `standard_category in ("national", "industry")`, NOT by blacklisting library names.
+    """
+    controlled = std_verify.get_controlled_libraries(rag_url)
+    base_libs = [lb for lb in active_libs if lb in controlled] if active_libs else list(controlled)
+    if not base_libs:
+        base_libs = controlled or list(active_libs)
+    bad_tokens = _INDUSTRY_OTHER_LIB_TOKENS.get((industry or "").strip().lower(), ())
+    stat_libs = [
+        lb for lb in base_libs
+        if ("工法" not in lb and "图纸" not in lb and "模板" not in lb and not any(tok in lb for tok in bad_tokens))
+    ]
+    return stat_libs or base_libs
+
+
+def _is_industry_allowed_std(
+    std_code: str,
+    industry: str,
+    blocked_res: List[re.Pattern],
+) -> bool:
+    """Strictly enforce SSOT blockedPatterns and industry prefixes (no cited_codes backdoor)."""
+    if not std_code:
+        return False
+    for rx in blocked_res:
+        if rx.search(std_code):
+            return False
+    nc = std_verify.norm_code(std_code)
+    allowed = _INDUSTRY_ALLOWED_PREFIXES.get((industry or "").strip().lower())
+    if not allowed:
+        return True
+    m_pref = re.match(r"^([A-Z]+)", nc)
+    pref = m_pref.group(1) if m_pref else ""
+    return pref in allowed
+
+
+def _std_priority_tier(
+    nc: str,
+    meta: Dict[str, Any],
+    cited_in_core: Set[str],
+    partially_repealed_ncs: Set[str],
+    industry: str,
+) -> Tuple[int, str]:
+    """Rank purely by rag-go structured metadata (zero hardcoded standard codes)."""
+    bf = str(meta.get("binding_force") or "").strip().lower()
+    auth = str(meta.get("authority_tier") or "").strip().upper()
+    if bf == "mandatory_full" or auth == "L0_REDLINE":
+        return (0, nc)
+    if nc in partially_repealed_ncs:
+        return (3, nc)
+    cat = str(meta.get("standard_category") or "").strip().lower()
+    m_pref = re.match(r"^([A-Z]+)", nc)
+    pref = m_pref.group(1) if m_pref else ""
+    ind_prefs = set(_INDUSTRY_ALLOWED_PREFIXES.get((industry or "").strip().lower(), ())) - {"GB", "GBZ", "AQ", "XF", "HJ"}
+    if cat == "industry" and pref in ind_prefs:
+        return (1, nc)
+    if nc in cited_in_core:
+        return (1, nc)
+    return (2, nc)
+
+
+def _rag_keyword_search(
+    rag_url: str,
+    query: str,
+    libs: List[str],
+    top_k: int = 8,
+    timeout: int = 20,
+) -> List[Dict[str, Any]]:
+    try:
+        res = std_verify.http_post_json(
+            f"{rag_url.rstrip('/')}/api/v1/retriever",
+            {
+                "message": query,
+                "selected_libraries": libs,
+                "search_mode": "keyword",
+                "enable_rerank": False,
+                "text_top_k": top_k,
+            },
+            timeout=timeout,
+        )
+        return list(res.get("text_matches") or [])
+    except Exception as exc:
+        print(f"[CH9_RAG_QUERY_ERR] q={query[:32]} err={type(exc).__name__}: {exc}", flush=True)
+        return []
+
+
+def _format_ch9_snippet_line(m: Dict[str, Any], tag: str, warn_prefix: str = "", max_len: int = 620) -> str:
+    sc = str(m.get("standard_code") or "").strip()
+    lib = str(m.get("library_name") or "").strip()
+    pg_raw = m.get("page_start")
+    if not pg_raw:
+        pref = m.get("page_ref")
+        pg_raw = pref.get("page") if isinstance(pref, dict) else pref
+    fl = str(m.get("binding_force_label") or m.get("binding_force") or "").strip()
+    sec_p = str(m.get("section_path") or "").strip()
+    snip = re.sub(r"\s+", " ", str(m.get("snippet") or "").strip())
+    meta = " | ".join(x for x in (tag, sc, fl, lib, f"p.{pg_raw}" if pg_raw else "", sec_p[:40]) if x)
+    return f"- [{meta}]{warn_prefix} {snip[:max_len]}"
 
 
 def _fetch_mandatory_rag_clauses(
@@ -290,25 +551,339 @@ def _fetch_mandatory_rag_clauses(
     as_of_date: str,
     active_libs: List[str],
     ch4_h2_list: List[str],
-) -> Tuple[str, List[str]]:
-    """Query live `rag-go` for mandatory clauses relevant to active cited standards & Ch4 crafts."""
-    cited: set = set()
-    for fn in ("01-overview.md", "03-construction-plan.md", "04-process.md", "05-guarantee.md", "07-acceptance.md"):
+    project_profile: Optional[Dict[str, Any]] = None,
+    industry: str = "",
+) -> Dict[str, Any]:
+    """Build balanced, live `rag-go`-verified mandatory & industry-control clause packets (zero hardcoding)."""
+    prof = project_profile or {}
+    sector = std_verify.INDUSTRY_TO_SECTOR.get((industry or "").strip().lower(), "")
+    libs = _select_ch9_libraries(rag_url, active_libs, industry=industry)
+    blocked_res = [
+        re.compile(bp["pattern"], re.IGNORECASE)
+        for bp in v13_ch4.load_industry_blocked_patterns(industry or "pumped_storage_power")
+    ]
+
+    ch_texts: List[str] = []
+    core_texts: List[str] = []
+    for fn in (
+        "01-overview.md",
+        "03-construction-plan.md",
+        "04-process.md",
+        "05-guarantee.md",
+        "06-management.md",
+        "07-acceptance.md",
+        "08-emergency.md",
+    ):
         p = ch_dir / fn
         if p.is_file():
-            for m in base_runner.STD_CODE_RE.finditer(p.read_text(encoding="utf-8", errors="ignore")):
-                cited.add(re.sub(r"\s+", " ", m.group(0)).strip())
-    queries = ["强制性条文 施工安全 脚手架 起重 临时用电", "GB 55 通用规范 强制性工程建设规范"]
+            clean = std_verify.strip_comments(p.read_text(encoding="utf-8", errors="ignore"))
+            ch_texts.append(clean)
+            if fn in ("04-process.md", "05-guarantee.md", "07-acceptance.md"):
+                core_texts.append(clean)
+
+    mandatory_stds: Dict[str, Dict[str, Any]] = {}
+    recommended_stds: Dict[str, Dict[str, Any]] = {}
+    repealed_map: Dict[str, Set[str]] = {}
+    fully_overridden_codes: Set[str] = set()
+    blocked_codes: Set[str] = set()
+    abolished_subrefs: List[str] = []
+    cited_codes: Set[str] = set()
+    cited_in_core: Set[str] = set()
+    override_targets: Set[str] = set()
+    batch_resp: Dict[str, Any] = {}
+
+    if ch_texts:
+        try:
+            batch_resp = std_verify.call_check_batch(rag_url, ch_texts, as_of_date, sector=sector, timeout=35)
+            cited_codes = {std_verify.norm_code(x) for x in (batch_resp.get("extracted_codes") or []) if str(x).strip()}
+        except Exception as exc:
+            print(f"[CH9_CHECK_BATCH_WARN] {exc}", flush=True)
+    if core_texts:
+        try:
+            core_resp = std_verify.call_check_batch(rag_url, core_texts, as_of_date, sector=sector, timeout=25)
+            cited_in_core = {std_verify.norm_code(x) for x in (core_resp.get("extracted_codes") or []) if str(x).strip()}
+        except Exception:
+            cited_in_core = set(cited_codes)
+
+    for key in ("abolished_alerts", "scope_mismatch_alerts"):
+        for al in batch_resp.get(key) or []:
+            if isinstance(al, dict):
+                ac = std_verify.norm_code(al.get("standard_code") or al.get("code") or "")
+                if ac:
+                    blocked_codes.add(ac)
+                msg = str(al.get("alert") or al.get("message") or "").strip()
+                if key == "abolished_alerts" and msg and msg not in abolished_subrefs:
+                    abolished_subrefs.append(msg[:180])
+
+    for ov in batch_resp.get("redline_override_notices") or []:
+        if not isinstance(ov, dict):
+            continue
+        rc_kind = str(ov.get("risk_class") or "")
+        onc = std_verify.norm_code(ov.get("standard_code") or "")
+        if rc_kind == "C3_AGING_ACTIVE_REDLINE_OVERRIDE":
+            if onc:
+                fully_overridden_codes.add(onc)
+            for tc in ov.get("override_redline_codes") or []:
+                tnc = std_verify.norm_code(tc)
+                if tnc:
+                    override_targets.add(tnc)
+        elif rc_kind == "SIGNED_CLAUSE_REPEAL":
+            rcs: Set[str] = set()
+            for x in ov.get("repealed_clauses") or []:
+                bx = std_verify.normalize_base_clause_no(x)
+                if bx:
+                    rcs.add(bx)
+            if onc and rcs:
+                repealed_map.setdefault(onc, set()).update(rcs)
+            for mp_txt in ov.get("candidate_clause_mappings") or []:
+                for gm in re.findall(r"GB\s*55\d{3}-\d{4}", str(mp_txt)):
+                    override_targets.add(std_verify.norm_code(gm))
+
+    for rec in batch_resp.get("lifecycle_records") or []:
+        if not isinstance(rec, dict):
+            continue
+        code = str(rec.get("standard_code") or "").strip()
+        nc = std_verify.norm_code(code)
+        if not nc or nc in blocked_codes or nc in fully_overridden_codes:
+            continue
+        if (nc not in cited_codes) and (nc not in override_targets):
+            continue
+        if not _is_industry_allowed_std(code, industry, blocked_res):
+            continue
+        if str(rec.get("norm_status") or "").strip().lower() != "active":
+            continue
+        if str(rec.get("superseded_by") or "").strip():
+            continue
+        bforce = str(rec.get("binding_force") or "").strip().lower()
+        name = str(rec.get("standard_name") or "").strip()
+        meta = {
+            "code": code,
+            "name": name,
+            "binding_force": bforce,
+            "authority_tier": str(rec.get("authority_tier") or ("L0_REDLINE" if bforce == "mandatory_full" else "")),
+            "standard_category": str(rec.get("standard_category") or ""),
+        }
+        if bforce in ("mandatory", "mandatory_full") and not std_verify.is_recommended_code(code):
+            mandatory_stds.setdefault(nc, meta)
+        elif bforce == "recommended" and not std_verify.is_full_mandatory_gb55(code):
+            recommended_stds.setdefault(nc, meta)
+
+    for tnc in sorted(override_targets):
+        if tnc in blocked_codes or tnc in mandatory_stds:
+            continue
+        m_fmt = re.match(r"^(GB)(\d{5}-\d{4})$", tnc)
+        disp = f"{m_fmt.group(1)} {m_fmt.group(2)}" if m_fmt else tnc
+        if std_verify.is_full_mandatory_gb55(disp):
+            mandatory_stds[tnc] = {
+                "code": disp,
+                "name": "",
+                "binding_force": "mandatory_full",
+                "authority_tier": "L0_REDLINE",
+                "standard_category": "national",
+            }
+
+    disc_queries: List[str] = ["施工现场 供用电 保护导体 严禁 必须", "安全防护 警示标志 临边 严禁 必须"]
+    if prof.get("needs_scaffolding"):
+        disc_queries.append("脚手架 地基 搭设 拆除 承载力")
+    if prof.get("needs_lifting"):
+        disc_queries.append("吊装作业 起重机械 风速 临时固定")
+    if prof.get("has_excavation"):
+        disc_queries.append("基坑开挖 边坡 支护 回填 监测")
+    if prof.get("needs_equipment_install") or prof.get("has_grounding"):
+        disc_queries.append("接地 保护导体 潮湿 行灯 严禁")
     for h2 in ch4_h2_list[:4]:
-        clean = re.sub(r"^\d+\.\d+\s*", "", h2)
+        clean = re.sub(r"^\d+\.\d+\s*", "", h2).strip()
         if clean:
-            queries.append(f"{clean} 强制性条文 强条")
-    # Also fetch mandatory text for GB 55xxx codes explicitly cited in Ch1-Ch8
-    for c in sorted(cited):
-        if re.match(r"^GB\s*55\d{3}", c):
-            queries.append(f"{c} 强制性条文")
-    rag_txt, r_codes = base_runner.format_rag_snippets(queries[:8], rag_url, as_of_date, active_libs)
-    return rag_txt, sorted(cited | set(r_codes))
+            disc_queries.append(f"{clean} 严禁 必须 应")
+
+    seen_chunk_ids: Set[str] = set()
+    mand_by_std: Dict[str, List[str]] = {}
+    rec_by_std: Dict[str, List[str]] = {}
+    partially_repealed_ncs: Set[str] = set(repealed_map.keys())
+
+    def _keep_match(m: Dict[str, Any], target_bucket: str) -> None:
+        cid = str(m.get("chunk_id") or "")
+        if cid and cid in seen_chunk_ids:
+            return
+        cat = str(m.get("standard_category") or "").strip().lower()
+        if cat not in ("national", "industry"):
+            return
+        sc = str(m.get("standard_code") or "").strip()
+        nc = std_verify.norm_code(sc)
+        if not nc or nc in blocked_codes or nc in fully_overridden_codes:
+            return
+        if not _is_industry_allowed_std(sc, industry, blocked_res):
+            return
+        if str(m.get("norm_status") or "").strip().lower() != "active":
+            return
+        if str(m.get("superseded_by") or "").strip():
+            return
+        snip = str(m.get("snippet") or "")
+        if std_verify.is_commentary_chunk(snip, str(m.get("section_path") or ""), str(m.get("text_role") or "")):
+            return
+        if not _CH9_HAS_CLAUSE_BODY_RE.search(snip):
+            return
+        r_set = repealed_map.get(nc)
+        warn_pfx = ""
+        if r_set:
+            hit_repealed = sorted({rc for rc in r_set if std_verify.clause_number_regex(rc).search(snip)})
+            found_nums = {x for x in re.findall(r"(?<!\d)\d+\.\d+\.\d+(?!\d)", snip)}
+            if hit_repealed:
+                if not found_nums or found_nums <= set(hit_repealed):
+                    return
+                warn_pfx = f" [警告：本段内第 {'/'.join(hit_repealed[:5])} 条已废止严禁选用]"
+        bforce = str(m.get("binding_force") or "").strip().lower()
+        if target_bucket == "mandatory":
+            if bforce not in ("mandatory", "mandatory_full") or std_verify.is_recommended_code(sc):
+                return
+            mandatory_stds.setdefault(
+                nc,
+                {
+                    "code": sc,
+                    "name": str(m.get("filename") or "").rsplit(".", 1)[0],
+                    "binding_force": bforce,
+                    "authority_tier": str(m.get("authority_tier") or ""),
+                    "standard_category": cat,
+                },
+            )
+            bucket = mand_by_std.setdefault(nc, [])
+            if len(bucket) >= 4:
+                return
+            if r_set and not warn_pfx:
+                warn_pfx = " [注：本标部分原强条已废止，须确认选用条文仍属现行强条或改选上位GB 55xxx]"
+            bucket.append(_format_ch9_snippet_line(m, "法定强条", warn_prefix=warn_pfx))
+        else:
+            if bforce != "recommended" or std_verify.is_full_mandatory_gb55(sc):
+                return
+            bucket = rec_by_std.setdefault(nc, [])
+            if len(bucket) >= 3:
+                return
+            bucket.append(_format_ch9_snippet_line(m, "非强条·内控参照"))
+        if cid:
+            seen_chunk_ids.add(cid)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+        disc_futs = [ex.submit(_rag_keyword_search, rag_url, q, libs, 10) for q in disc_queries[:10]]
+        # Phase 1b: ensure sector-specific industry standards (DL/NB mandatory & recommended) aren't crowded out by GB 55xxx in 红线安全库
+        non_l0_libs = [lb for lb in libs if "红线" not in lb]
+        if non_l0_libs and len(non_l0_libs) < len(libs):
+            for sq in disc_queries[:2]:
+                disc_futs.append(ex.submit(_rag_keyword_search, rag_url, sq, non_l0_libs, 8))
+        for rnc in sorted(k for k, v in recommended_stds.items() if v.get("standard_category") == "industry")[:4]:
+            rcode = recommended_stds[rnc]["code"]
+            disc_futs.append(ex.submit(_rag_keyword_search, rag_url, f"{rcode} 严禁 必须 安全", non_l0_libs or libs, 4))
+        for fut in concurrent.futures.as_completed(disc_futs):
+            for m in fut.result():
+                bf = str(m.get("binding_force") or "").strip().lower()
+                if bf in ("mandatory", "mandatory_full"):
+                    _keep_match(m, "mandatory")
+                elif bf == "recommended":
+                    _keep_match(m, "recommended")
+
+    ranked_ncs = sorted(
+        mandatory_stds.keys(),
+        key=lambda k: _std_priority_tier(k, mandatory_stds[k], cited_in_core, partially_repealed_ncs, industry),
+    )
+    phase2_tasks: List[Tuple[str, str]] = []
+    for nc in ranked_ncs[:24]:
+        st_m = mandatory_stds[nc]
+        tier = _std_priority_tier(nc, st_m, cited_in_core, partially_repealed_ncs, industry)[0]
+        if len(mand_by_std.get(nc) or []) >= 3:
+            continue
+        code = st_m["code"]
+        if st_m.get("binding_force") == "mandatory_full":
+            phase2_tasks.append((nc, f"{code} 严禁 必须 不得 应"))
+            phase2_tasks.append((nc, f"{code} 施工 验收 防护 监测 承载力"))
+        elif tier <= 2:
+            phase2_tasks.append((nc, f"{code} 严禁 必须 不得"))
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+        fut_map = {ex.submit(_rag_keyword_search, rag_url, q, libs, 8): nc for nc, q in phase2_tasks}
+        for fut in concurrent.futures.as_completed(fut_map):
+            nc = fut_map[fut]
+            for m in fut.result():
+                if std_verify.norm_code(m.get("standard_code") or "") == nc:
+                    _keep_match(m, "mandatory")
+
+    kept_blob = "\n".join(ln for ls in mand_by_std.values() for ln in ls)
+    if kept_blob:
+        try:
+            sub_resp = std_verify.call_check_batch(rag_url, [kept_blob], as_of_date, sector=sector, timeout=25)
+            for al in sub_resp.get("abolished_alerts") or []:
+                if isinstance(al, dict):
+                    msg = str(al.get("alert") or al.get("message") or "").strip()
+                    if msg and msg[:180] not in abolished_subrefs:
+                        abolished_subrefs.append(msg[:180])
+        except Exception:
+            pass
+
+    ranked_with_hits = sorted(
+        mand_by_std.keys(),
+        key=lambda k: _std_priority_tier(k, mandatory_stds.get(k, {}), cited_in_core, partially_repealed_ncs, industry),
+    )
+    packed_by_std: Dict[str, List[str]] = {}
+    used = 0
+    budget = 24000
+    for nc in ranked_with_hits:
+        st = mandatory_stds.get(nc) or {}
+        tier = _std_priority_tier(nc, st, cited_in_core, partially_repealed_ncs, industry)[0]
+        if tier >= 3 and len(packed_by_std) >= 12:
+            continue
+        quota = 2 if tier <= 1 else 1
+        pick = mand_by_std[nc][:quota]
+        hdr_len = len(f"### {st.get('code', nc)}（{st.get('binding_force', 'mandatory')}）\n")
+        add_len = hdr_len + sum(len(x) + 1 for x in pick)
+        if used + add_len > budget and packed_by_std:
+            continue
+        packed_by_std[nc] = list(pick)
+        used += add_len
+    for nc in ranked_with_hits:
+        if nc not in packed_by_std:
+            continue
+        st = mandatory_stds.get(nc) or {}
+        tier = _std_priority_tier(nc, st, cited_in_core, partially_repealed_ncs, industry)[0]
+        if tier > 1:
+            continue
+        for extra in mand_by_std[nc][len(packed_by_std[nc]):]:
+            if used + len(extra) + 1 > budget:
+                break
+            packed_by_std[nc].append(extra)
+            used += len(extra) + 1
+
+    mand_lines: List[str] = []
+    for nc in ranked_with_hits:
+        if nc not in packed_by_std:
+            continue
+        st = mandatory_stds.get(nc) or {}
+        mand_lines.append("\n".join([f"### {st.get('code', nc)}（{st.get('binding_force', 'mandatory')}）"] + packed_by_std[nc]))
+
+    rec_lines: List[str] = []
+    used_r = 0
+    for nc in sorted(rec_by_std.keys()):
+        if nc not in recommended_stds and len(rec_lines) >= 6:
+            continue
+        block = "\n".join([f"### {nc}（推荐性·非强条·内控参照）"] + rec_by_std[nc][:2])
+        if used_r + len(block) > 4500 and rec_lines:
+            break
+        rec_lines.append(block)
+        used_r += len(block) + 1
+
+    repealed_summary = [
+        f"- {k}: 禁止列入已废止条号 {', '.join(sorted(v))}" for k, v in sorted(repealed_map.items())
+    ]
+    if fully_overridden_codes:
+        repealed_summary.append(f"- 以下标准原强条已被上位规范全数替代，已移出候选：{', '.join(sorted(fully_overridden_codes))}")
+    return {
+        "libraries_used": libs,
+        "mandatory_codes": sorted(mandatory_stds[k]["code"] for k in packed_by_std),
+        "all_discovered_mandatory_codes": sorted(mandatory_stds[k]["code"] for k in mandatory_stds),
+        "fully_overridden_excluded": sorted(fully_overridden_codes),
+        "mandatory_packet": "\n\n".join(mand_lines) or "（实时检索未返回现行法定强制性条文正文，请如实记入 issues，严禁凭记忆编造！）",
+        "industry_control_packet": "\n\n".join(rec_lines),
+        "repealed_summary": "\n".join(repealed_summary) or "（无 SIGNED_CLAUSE_REPEAL 记录）",
+        "abolished_subrefs": "\n".join(f"- {x}" for x in abolished_subrefs[:15]) or "（无）",
+        "recommended_codes": sorted(recommended_stds[k]["code"] for k in recommended_stds)[:20],
+    }
 
 
 def _build_ch10_attachment_inventory(
@@ -385,17 +960,70 @@ def validate_ch5_10(ch_dir: Path) -> Dict[str, Any]:
             parts92 = re.split(r"^##\s+9\.2\b", txt, maxsplit=1, flags=re.MULTILINE)
             seg92_raw = parts92[1] if len(parts92) > 1 else ""
             parts93 = re.split(r"^##\s+9\.3\b", seg92_raw, maxsplit=1, flags=re.MULTILINE)
-            seg92 = parts93[0]
+            seg92_stat = _CH9_TBL922_SPLIT_RE.split(parts93[0], maxsplit=1)[0]
             seg93 = parts93[1] if len(parts93) > 1 else ""
-            c92 = len(re.findall(r"^\|\s*\d+\s*\|", seg92, re.MULTILINE))
-            m_932 = re.search(r"\*\*表\s*9\.3-2[^\n]*\*\*(.*?)(?=\n###\s+9\.3\.2|\Z)", seg93, re.S)
-            blk932 = m_932.group(1) if m_932 else ""
-            c932 = len(re.findall(r"^\|\s*\d+\s*\|", blk932, re.MULTILINE))
+            _, h92, rows92 = _extract_table_by_caption(seg92_stat, _CH9_TBL921_CAP_RE)
+            _, h932, rows932 = _extract_table_by_caption(seg93, _CH9_TBL932_CAP_RE)
+            c92 = len(rows92)
+            c932 = len(rows932)
             stats["ch9_rows_92_vs_932"] = [c92, c932]
+            if c92 == 0:
+                issues.append({"chapter": "9", "severity": "HARD", "code": "CH9_EMPTY_TABLE", "detail": "表9.2-1 强制性条文识别表为空或表题缺失"})
             if c92 != c932:
                 issues.append({"chapter": "9", "severity": "HARD", "code": "CH9_ROW_MISMATCH", "detail": f"表9.2-1({c92}) 与 表9.3-2({c932}) 行数不一致"})
-            if blk932 and _FORBIDDEN_PREFILL_RE.search(blk932):
-                issues.append({"chapter": "9", "severity": "HARD", "code": "CH9_PREFILLED_PASS", "detail": "表9.3-2 存在提前预填“合格”"})
+            if rows932:
+                if not (any("执行要素" in h for h in h932) and any("相关资料" in h for h in h932)):
+                    issues.append({"chapter": "9", "severity": "WARN", "code": "CH9_MISSING_CHECK_ELEMENTS", "detail": "表9.3-2 建议补齐“执行要素”和“相关资料”现场留痕栏"})
+                ic_res = next((i for i, h in enumerate(h932) if "执行情况" in h or "检查结论" in h), -1)
+                ic_elem = next((i for i, h in enumerate(h932) if "执行要素" in h), -1)
+                default_elem_cnt = 0
+                for r in rows932:
+                    if not any(c.strip() for c in r):
+                        issues.append({"chapter": "9", "severity": "HARD", "code": "CH9_BLANK_ROW", "detail": "表9.3-2 存在空白行"})
+                    elif ic_res >= 0 and ic_res < len(r) and _FORBIDDEN_PREFILL_RE.search(r[ic_res]):
+                        issues.append({"chapter": "9", "severity": "HARD", "code": "CH9_PREFILLED_PASS", "detail": f"表9.3-2 提前预填合格: {r[ic_res][:30]}"})
+                    if ic_elem >= 0 and ic_elem < len(r) and r[ic_elem].strip() == _CH9_DEFAULT_ELEMENT:
+                        default_elem_cnt += 1
+                if default_elem_cnt:
+                    issues.append({"chapter": "9", "severity": "WARN", "code": "CH9_DEFAULT_CHECK_ELEMENT", "detail": f"表9.3-2 有 {default_elem_cnt} 行执行要素退化为默认占位词"})
+            valid_secs = _extract_ch4_8_heading_numbers(ch_dir)
+            if h92 and rows92:
+                i_cls = next((i for i, h in enumerate(h92) if "条文号" in h), -1)
+                i_txt = next((i for i, h in enumerate(h92) if "内容" in h or "要求" in h), -1)
+                i_loc = next((i for i, h in enumerate(h92) if "落实" in h or "章节" in h), -1)
+                seen_92: Set[Tuple[str, str]] = set()
+                for r in rows92:
+                    if not any(c.strip() for c in r):
+                        issues.append({"chapter": "9", "severity": "HARD", "code": "CH9_BLANK_ROW", "detail": "表9.2-1 存在空白行"})
+                        continue
+                    cno_val = r[i_cls].strip() if 0 <= i_cls < len(r) else ""
+                    if not cno_val or not _CH9_CLAUSE_NO_RE.match(cno_val) or _CH9_BAD_SEP_RE.search(cno_val):
+                        issues.append({"chapter": "9", "severity": "HARD", "code": "CH9_VAGUE_CLAUSE_NO", "detail": f"表9.2-1 条文号非单条数字格式: {cno_val}"})
+                    std_val = r[1].strip() if len(r) > 1 else ""
+                    dup_k = _norm_key_pair(std_val, cno_val)
+                    if dup_k in seen_92:
+                        issues.append({"chapter": "9", "severity": "HARD", "code": "CH9_DUP_CLAUSE_ROW", "detail": f"表9.2-1 存在重复条文行: {dup_k[0]} {dup_k[1]}"})
+                    seen_92.add(dup_k)
+                    if 0 <= i_txt < len(r) and std_verify.is_commentary_chunk(r[i_txt]):
+                        issues.append({"chapter": "9", "severity": "WARN", "code": "CH9_COMMENTARY_LEAK", "detail": f"表9.2-1 疑似误录条文说明: {cno_val}"})
+                    if valid_secs and 0 <= i_loc < len(r):
+                        loc_txt = r[i_loc].strip()
+                        sec_refs = [m_sr.group(1) for m_sr in _CH9_SEC_REF_RE.finditer(loc_txt)]
+                        if not sec_refs:
+                            issues.append({"chapter": "9", "severity": "HARD", "code": "CH9_BAD_TARGET_SECTION", "detail": f"落实章节缺少第4～8章精确小节号: {loc_txt}"})
+                        else:
+                            for sr in sec_refs:
+                                if sr not in valid_secs:
+                                    issues.append({"chapter": "9", "severity": "HARD", "code": "CH9_BAD_TARGET_SECTION", "detail": f"落实章节 {sr} 未在第4～8章标题中出现"})
+            roster_tables = 0
+            for _, t_rows in std_verify.parse_markdown_tables_with_caption(txt):
+                hdr_join = "".join(t_rows[0])
+                if ("姓名" in hdr_join or "人员" in hdr_join) and ("电话" in hdr_join or "联系方式" in hdr_join):
+                    roster_tables += 1
+            if roster_tables == 0:
+                issues.append({"chapter": "9", "severity": "HARD", "code": "CH9_MISSING_PERSONNEL_TABLE", "detail": "第9章缺少唯一的强条检查人员表（表9.3-1）"})
+            elif roster_tables > 1 or re.search(r"\*\*表\s*9\.1-2[^*\n]*(?:人员|电话)", txt):
+                issues.append({"chapter": "9", "severity": "HARD", "code": "CH9_DUP_PERSONNEL_TABLE", "detail": f"第9章检出 {roster_tables} 张检查人员/联系方式表，仅允许保留唯一的表9.3-1"})
         if cno == 10:
             for ln in txt.splitlines():
                 if "[已附]" in ln and re.search(r"\.(?:pdf|dwg|dxf|xlsx|docx)\b", ln, re.I):
@@ -426,6 +1054,7 @@ def run_chapters_5_to_10(
     extract_digest_fn: Callable[..., str],
     schedule_json: Optional[Path] = None,
     calcs_receipt_path: Optional[Path] = None,
+    industry: str = "",
 ) -> Dict[str, Any]:
     """Generate Chapters 5-10 using the V13 dual-channel pipeline (call BEFORE final Ch2 closure!)."""
     ch_dir = run_dir / "chapters"
@@ -474,60 +1103,134 @@ def run_chapters_5_to_10(
         out_summary[str(cno)] = assemble_chapter_fn(cno, secs, ch_out, run_dir, rag_url, as_of_date)
         print(f"[CH{cno}_ASSEMBLED]", json.dumps(out_summary[str(cno)], ensure_ascii=False), flush=True)
 
-    # Wave 3: Ch9 (live mandatory clauses + deterministic 1:1 表9.3-2 sync)
+    # Wave 3: Ch9 (live mandatory clauses + industry-control separation + single 表9.3-1 + 8-col 1:1 表9.3-2 sync)
     ch9_out = run_dir / "ch9"
     ch9_out.mkdir(parents=True, exist_ok=True)
-    mand_rag_txt, _all_codes = _fetch_mandatory_rag_clauses(ch_dir, rag_url, as_of_date, active_libs, ch4_h2_list)
+    mand_pkt_p = ch9_out / "mand_packet.json"
+    if resume and mand_pkt_p.is_file():
+        mand_pkt = json.loads(mand_pkt_p.read_text(encoding="utf-8"))
+    else:
+        mand_pkt = _fetch_mandatory_rag_clauses(
+            ch_dir, rag_url, as_of_date, active_libs, ch4_h2_list,
+            project_profile=project_profile, industry=industry,
+        )
+        mand_pkt_p.write_text(json.dumps(mand_pkt, ensure_ascii=False, indent=2), encoding="utf-8")
     real_secs_list = _extract_ch4_8_headings(ch_dir)
-    cited_gb55 = sorted(
-        {
-            re.sub(r"\s+", " ", m.group(0)).strip()
-            for fn in ("01-overview.md", "03-construction-plan.md", "04-process.md", "05-guarantee.md", "07-acceptance.md", "08-emergency.md")
-            if (ch_dir / fn).is_file()
-            for m in re.finditer(r"GB\s*55\d{3}-\d{4}", (ch_dir / fn).read_text(encoding="utf-8", errors="ignore"))
-        }
+    scope_guard_txt = _build_ch9_scope_guard(project_profile)
+    proj_depts: List[str] = []
+    for dept_fn in ("05-guarantee.md", "06-management.md"):
+        dp = ch_dir / dept_fn
+        if dp.is_file():
+            for dm in re.findall(r"(?:综合管理部|工程技术部|质量管理部|安全环保部|质量安全部|技术部|工程部|质量部|安全部|物资部|测量队|办公室|机电部|保障部)", dp.read_text(encoding="utf-8", errors="ignore")):
+                if dm not in proj_depts:
+                    proj_depts.append(dm)
+    ch56_dept_hint = "、".join(proj_depts[:10]) if proj_depts else "（按项目部实际组织机构设定）"
+    mand_codes_line = "、".join(mand_pkt["mandatory_codes"]) if mand_pkt["mandatory_codes"] else "（按实时检索核实结果收录）"
+    ind_ctrl_note = ""
+    if mand_pkt["industry_control_packet"]:
+        ind_ctrl_note = (
+            "\n\n### 行业现行推荐性安全控制参照条文（非强条·严禁混入表9.2-1！仅可单列为表9.2-2）\n"
+            + mand_pkt["industry_control_packet"][:4500]
+        )
+    ch9_duties_ctx = (
+        f"### 本工程范围红线（严禁串入无关场景参数）\n{scope_guard_txt}\n\n"
+        f"### 第 5/6 章已出现职能部门口径（表9.1-1 应优先沿用）\n{ch56_dept_hint}"
     )
-    gb55_line = "、".join(cited_gb55) if cited_gb55 else "（按实际检索结果收录）"
     ch9_ctx = (
-        f"### 前序章节已引全文强制通用规范（表9.2-1 必须逐部覆盖至少一条具体条文号，严禁写“全文”！）\n{gb55_line}\n\n"
-        "### 第 4～8 章真实小节号清单（表9.2-1 落实章节必须从此选取）\n"
-        + "\n".join(f"- {h}" for h in real_secs_list[:60])
-        + f"\n\n### 实时 rag-go 强制性条文检索原文（严禁编造条号或收入废止/推荐性条文）\n{mand_rag_txt[:6500]}"
+        f"### 本工程范围红线（严禁串入无关场景条款或参数）\n{scope_guard_txt}\n\n"
+        f"### 本次强条正文包已核实覆盖的现行法定强制性标准清单（表9.2-1 须严格从此下方正文逐条选取，严禁超出正文编造条号！）\n{mand_codes_line}\n\n"
+        f"### 已废止原强条及上位替代拦截清单（禁止列入表9.2-1）\n{mand_pkt['repealed_summary']}\n\n"
+        f"### 强条原文中若出现下列旧标准内引，必须保留原文逐字内容，并在同一单元格句末加正式括号注记 `（注：条内引用的原 XXX 已被现行 YYY 替代，现场按 YYY 执行）`（禁止只写气泡批注！）\n{mand_pkt['abolished_subrefs']}\n\n"
+        "### 第 4～8 章真实小节号清单（表9.2-1 落实章节必须从此选取，严禁编造节号或只写“第四章”）\n"
+        + "\n".join(f"- {h}" for h in real_secs_list[:80])
+        + f"\n\n### 实时 rag-go 核验法定强制性条文正文（已过滤条文说明/目次/公告/废止清单页；严禁编造条号、改写含义或收入推荐性/废止条文）\n{mand_pkt['mandatory_packet'][:24000]}"
+        + ind_ctrl_note
     )
     ch9_bp = [
         {
             "id": "01-9_1-duties",
             "heading": "## 9.1 职责分工",
-            "instruction": "明确项目经理、总工、质量/安全部门及作业队在强条宣贯、实施与检查中的责任。",
+            "instruction": (
+                "输出 `## 9.1 职责分工`（按决策层/技术层/管理层/作业层写明项目经理、项目总工程师、各职能部门及作业队在强条识别、标准现行性核验、宣贯交底、检查签认与整改闭环中的职责）"
+                "及唯一一张职责表 `**表9.1-1 强制性条文执行职责分工表**`（层级|岗位/部门|主要职责|形成记录）。"
+                "**铁律：① 9.1 严禁建立任何检查人员姓名/联系电话表（禁止生成表9.1-2！人员名单统一归口 9.3.1 的表9.3-1）；"
+                "② 9.1 严禁照搬施工放样限差、爆破预裂孔或工艺参数，只写强条治理职责！**"
+            ),
         },
         {
             "id": "02-9_2_3-mandatory-table",
             "heading": "## 9.2 强制性条文识别",
             "instruction": (
-                "输出 `## 9.2 强制性条文识别`（1～2 句导语 + `**表9.2-1 强制性条文识别表**`："
-                "序号|规范名称及编号|条文号|强制性条文内容|落实章节，**一条具体条文独立一行，条文号必须是数字条号如 3.4.6，严禁写“全文”或打包多条！** 仅收上方检索原文已核实且现行有效的真强条，并逐部覆盖前序章节已引的 GB 55xxx 通用规范）"
-                "和 `## 9.3 工程施工强制性条文执行`（含 `### 9.3.1 强制性条文检查` + `**表9.3-1 强制性条文执行检查人员表**`："
-                "部门|姓名|岗位|联系电话|备注，以及 `### 9.3.2 不符合强条的处置措施`；表9.3-2 会由程序与表9.2-1 确定性 1:1 同步生成且结论固定填 `施工过程逐项检查签认`）。"
+                "输出：\n"
+                "1) `## 9.2 强制性条文识别`：1～2 句导语 + `**表9.2-1 强制性条文识别表**`（5 列：`序号|规范名称及编号|条文号|强制性条文内容|落实章节`）。"
+                "**硬约束：① 一条具体数字条文独立一行（如 `3.4.6`），严禁写“全文”、严禁打包多条、严禁留空白行或重复条文；"
+                "② 仅收上方检索正文已核实且现行有效的法定强制性规范（不含 `/T` 推荐性、不含已废止条文、不含 `[警告：...已废止]` 条号、不含条文说明）；"
+                "③ 条文内容须忠实于检索正文，不得凭记忆编造或改写括注；若某条正文内部仍引旧标准号，保留原文并在单元格句末加正式括号注记 `（注：条内引用的原 XXX 已被现行 YYY 替代，现场按 YYY 执行）`；"
+                "④ `落实章节` 必须取自第 4～8 章真实精确小节号（如 `4.3.1`），严禁只写“第四章”！**\n"
+                "2) 如上方提供了行业现行推荐性安全控制参照条文，则另起 `**表9.2-2 行业安全控制参照条文表（非强条·内控参照）**`（5 列：`序号|规范名称及编号|条款号|控制要求|落实章节`，明确写明属行业推荐性内控参照而非国家法定强条；无则省略）。\n"
+                "3) `## 9.3 工程施工强制性条文执行`：\n"
+                "   - `### 9.3.1 强制性条文检查`：写清检查频次与转序要求（**若列出了表9.2-2，须明示：表9.3-2 专用于表9.2-1 法定强条 1:1 备案签认，表9.2-2 行业内控参照条文纳入日常班前交底与第七章工序三检制核查！**）"
+                "+ 全章**唯一**的人员表 `**表9.3-1 强制性条文执行检查人员表**`（`部门|姓名|岗位|联系电话|备注`；部门名称须与表9.1-1 一致；已附人员名册原件时如实填写姓名与电话，缺原件才写“待进场任命核定”，禁编假名假号）"
+                "+ `**表9.3-2 强制性条文执行检查表**`（8 列：`序号|规范名称及编号|条文号|强制性条文要求|对应章节|执行要素|执行情况/检查结论|相关资料`；每行填写具体可核查的 `执行要素` 与留痕凭证 `相关资料`，`执行情况/检查结论` 统一填 `施工过程逐项检查签认`，严禁预填合格！程序随后将按表9.2-1 做确定性 1:1 同步）。\n"
+                "   - `### 9.3.2 不符合强条的处置措施`：按发现停工→整改通知（区分立即/定期/停工整改）→复验销项→返工加固→应急上报→月度汇总写清闭环流程。"
             ),
         },
     ]
-    ch9_secs = pick_sources_fn(
-        9, "第九章 强制性条文识别及执行", title, as_of_date,
-        file_prompt_rows, file_map, shared_facts_brief,
-        ch9_ctx[:2500], ch9_bp, base_url, api_key, model,
-    )
-    (ch9_out / "ch9_spec.json").write_text(json.dumps(ch9_secs, ensure_ascii=False, indent=2), encoding="utf-8")
+    ch9_spec_p = ch9_out / "ch9_spec.json"
+    if resume and ch9_spec_p.is_file():
+        ch9_secs = json.loads(ch9_spec_p.read_text(encoding="utf-8"))
+    else:
+        ch9_secs = pick_sources_fn(
+            9, "第九章 强制性条文识别及执行", title, as_of_date,
+            file_prompt_rows, file_map, shared_facts_brief,
+            ch9_duties_ctx + "\n提示：请务必为 02-9_2_3-mandatory-table 匹配项目人员构成/通讯录/任命文件原件，避免表9.3-1 漏填实名！",
+            ch9_bp, base_url, api_key, model,
+        )
+        for s_item in ch9_secs:
+            if s_item["id"].startswith("02-"):
+                s_item["rag_queries"] = []
+        ch9_spec_p.write_text(json.dumps(ch9_secs, ensure_ascii=False, indent=2), encoding="utf-8")
+    duties_dept_hint = ""
+    ch9_libs = mand_pkt.get("libraries_used") or active_libs
     for sec in ch9_secs:
-        print("[CH9]", json.dumps(
-            run_dual_section_fn(
+        if sec["id"].startswith("01-"):
+            sec_ctx = ch9_duties_ctx
+            sec_budget = 9000
+        else:
+            sec_ctx = (
+                (f"### 表9.1-1 已确立职能部门名称（表9.3-1 部门列须保持一致，勿填个人岗位名）\n{duties_dept_hint}\n\n" if duties_dept_hint else "")
+                + ch9_ctx
+            )
+            sec_budget = 34000
+        try:
+            res9 = run_dual_section_fn(
                 sec, "第九章 强制性条文识别及执行", title, as_of_date,
-                shared_facts_brief, vc_brief, ch9_ctx,
-                active_libs, rag_url, base_url, api_key, model, ch9_out, resume,
-            ),
-            ensure_ascii=False,
-        ), flush=True)
+                shared_facts_brief, vc_brief, sec_ctx,
+                ch9_libs, rag_url, base_url, api_key, model, ch9_out, resume,
+                extra_context_budget=sec_budget,
+            )
+        except TypeError:
+            res9 = run_dual_section_fn(
+                sec, "第九章 强制性条文识别及执行", title, as_of_date,
+                shared_facts_brief, vc_brief, sec_ctx,
+                ch9_libs, rag_url, base_url, api_key, model, ch9_out, resume,
+            )
+        print("[CH9]", json.dumps(res9, ensure_ascii=False), flush=True)
+        if sec["id"].startswith("01-"):
+            p91 = ch9_out / f"{sec['id']}_formal.md"
+            if p91.is_file():
+                _, h91, r91 = _extract_table_by_caption(p91.read_text(encoding="utf-8", errors="ignore"), _CH9_TBL911_CAP_RE)
+                i_dep = next((i for i, h in enumerate(h91) if "岗位" in h or "部门" in h), -1)
+                if i_dep >= 0:
+                    depts = [
+                        r[i_dep].strip()
+                        for r in r91
+                        if i_dep < len(r) and r[i_dep].strip() and not _CH9_INDIVIDUAL_ROLE_RE.search(r[i_dep].strip())
+                    ]
+                    if depts:
+                        duties_dept_hint = "、".join(dict.fromkeys(depts))
     out_summary["9"] = assemble_chapter_fn(9, ch9_secs, ch9_out, run_dir, rag_url, as_of_date)
-    # Deterministic 1:1 sync of 表9.3-2 on BOTH formal & review files
+    # Deterministic 1:1 sync of 8-col 表9.3-2 on BOTH formal & review files
     for base_d in (ch_dir, run_dir / "chapters_review"):
         p9 = base_d / CH5_10_FILES[9][0]
         if p9.is_file():
@@ -600,4 +1303,6 @@ __all__ = [
     "validate_ch5_10",
     "run_chapters_5_to_10",
     "_build_ch9_deterministic_check_table",
+    "_fetch_mandatory_rag_clauses",
+    "_build_ch9_scope_guard",
 ]
