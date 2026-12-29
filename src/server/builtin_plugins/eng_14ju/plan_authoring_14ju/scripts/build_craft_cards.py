@@ -28,8 +28,11 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import run_ch4_v11_ab as base_runner  # noqa: E402
 
-# Generic supplier/gas-pipe boilerplate leak guard (NOT project-specific)
+# Generic supplier/gas-pipe boilerplate leak guard + narrow-domain scope guard (zero project/std hardcoding)
 BOILERPLATE_LEAK_TOKENS = ("来气方向", "劳动局", "燃气管道")
+OFF_SCOPE_NAME_TOKENS = ("黄土", "冻土", "盐渍", "膨胀土", "架空电力线路", "地下铁道", "铁路", "变电站", "公路桥涵")
+# Narrower cross-industry names allowed only when no general/hydro/water hit exists; drop OCR-garbled chunks
+GARBLED_OCR_RE = re.compile(r"(?:[（(]\s*[ａ-ｚＡ-Ｚｎｌｍ]{1,4}\s*){3,}")
 
 CRAFT_MODULES: List[Dict[str, Any]] = [
     {
@@ -166,6 +169,11 @@ def build_cards(rag_url: str, as_of_date: str, out_dir: Path, libraries: List[st
                 snip = str(m.get("snippet") or "").strip().replace("\n", " ")
                 if len(snip) < 40 or any(tok in snip for tok in BOILERPLATE_LEAK_TOKENS):
                     continue
+                if GARBLED_OCR_RE.search(snip):
+                    continue
+                fname = str(m.get("filename") or "")
+                if any(tok in fname for tok in OFF_SCOPE_NAME_TOKENS):
+                    continue
                 codes = _extract_codes(m)
                 if not codes:
                     continue
@@ -210,9 +218,13 @@ def build_cards(rag_url: str, as_of_date: str, out_dir: Path, libraries: List[st
             if not ok_code:
                 skipped_inactive += 1
                 continue
+            std_name = code_names.get(_norm_code(ok_code), h["filename"].rsplit(".", 1)[0])
+            if any(tok in std_name for tok in OFF_SCOPE_NAME_TOKENS):
+                skipped_inactive += 1
+                continue
             verified_clauses.append({
                 "standard_code": ok_code,
-                "standard_name": code_names.get(_norm_code(ok_code), h["filename"].rsplit(".", 1)[0]),
+                "standard_name": std_name,
                 "library": h["library"],
                 "filename": h["filename"],
                 "page_start": h["page_start"],
@@ -262,7 +274,7 @@ def main() -> int:
     ap.add_argument("--as-of-date", default=datetime.date.today().isoformat())
     ap.add_argument("--out-dir", default=str(PLAN_ROOT / "references" / "craft_cards"))
     ap.add_argument("--libraries", default="")
-    ap.add_argument("--top-k", type=int, default=4)
+    ap.add_argument("--top-k", type=int, default=6)
     args = ap.parse_args()
 
     lib_override = [x.strip() for x in args.libraries.split(",") if x.strip()]

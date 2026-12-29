@@ -1,0 +1,227 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-29",
+  "rag_url": "http://127.0.0.1:8082",
+  "libraries": [
+    "企业工法库",
+    "富民公路规范原件",
+    "富民水电与机电规范原件",
+    "现行规范库",
+    "红线安全库"
+  ],
+  "skipped_inactive_or_unverified": 0,
+  "cards": [
+    {
+      "id": "earthwork_excavation",
+      "title": "土石方基坑开挖、验槽与分层回填压实",
+      "keywords": [
+        "开挖",
+        "基槽",
+        "基坑",
+        "验槽",
+        "回填",
+        "压实",
+        "边坡",
+        "垫层",
+        "清基"
+      ],
+      "json_file": "earthwork_excavation.json",
+      "md_file": "earthwork_excavation.md",
+      "clauses_count": 5,
+      "standards": [
+        "DL/T 5190.9-2022",
+        "DL/T 5371-2017",
+        "GB 50141-2008",
+        "GB 50202-2018",
+        "GB 51004-2015"
+      ],
+      "verified_as_of": "2026-12-29",
+      "verified_active_only": true
+    },
+    {
+      "id": "concrete_rebar_waterstop",
+      "title": "混凝土、钢筋、止水预埋、满水试验与防水防腐",
+      "keywords": [
+        "钢筋",
+        "模板",
+        "混凝土",
+        "浇筑",
+        "养护",
+        "止水",
+        "套管",
+        "满水",
+        "防水",
+        "防腐",
+        "池体"
+      ],
+      "json_file": "concrete_rebar_waterstop.json",
+      "md_file": "concrete_rebar_waterstop.md",
+      "clauses_count": 6,
+      "standards": [
+        "DL/T 5190.9-2022",
+        "GB 50141-2008",
+        "GB 50666-2011"
+      ],
+      "verified_as_of": "2026-12-29",
+      "verified_active_only": true
+    },
+    {
+      "id": "scaffolding",
+      "title": "脚手架与承重支撑架搭设、验收及拆除",
+      "keywords": [
+        "脚手架",
+        "支撑架",
+        "盘扣",
+        "扣件",
+        "满堂架",
+        "排架",
+        "拆架",
+        "立杆"
+      ],
+      "json_file": "scaffolding.json",
+      "md_file": "scaffolding.md",
+      "clauses_count": 5,
+      "standards": [
+        "DL/T 5407-2019",
+        "JGJ 130-2011",
+        "JGJ/T 231-2021",
+        "SL 401-2007",
+        "SL 721-2015"
+      ],
+      "verified_as_of": "2026-12-29",
+      "verified_active_only": true
+    },
+    {
+      "id": "equipment_pipe_install",
+      "title": "成套设备基础复核、安装、管道焊接与压力试验",
+      "keywords": [
+        "设备安装",
+        "泵",
+        "搅拌",
+        "排泥",
+        "管道",
+        "阀门",
+        "法兰",
+        "焊接",
+        "试压",
+        "调试",
+        "灌浆"
+      ],
+      "json_file": "equipment_pipe_install.json",
+      "md_file": "equipment_pipe_install.md",
+      "clauses_count": 6,
+      "standards": [
+        "DL/T 5190.9-2022",
+        "DL/T 5210.1-2021",
+        "GB 50231-2009"
+      ],
+      "verified_as_of": "2026-12-29",
+      "verified_active_only": true
+    },
+    {
+      "id": "crane_lifting",
+      "title": "起重机械吊装、试吊、索具与大风停吊",
+      "keywords": [
+        "吊装",
+        "起重",
+        "汽车吊",
+        "履带吊",
+        "塔吊",
+        "桥机",
+        "试吊",
+        "索具",
+        "吊耳"
+      ],
+      "json_file": "crane_lifting.json",
+      "md_file": "crane_lifting.md",
+      "clauses_count": 6,
+      "standards": [
+        "DL/T 5370-2017",
+        "DL/T 5373-2017",
+        "GB 30871-2022",
+        "JGJ 196-2010",
+        "JGJ 276-2012"
+      ],
+      "verified_as_of": "2026-12-29",
+      "verified_active_only": true
+    },
+    {
+      "id": "electrical_grounding",
+      "title": "临时用电、电控仪表接线与防雷接地",
+      "keywords": [
+        "用电",
+        "配电",
+        "电控",
+        "电缆",
+        "仪表",
+        "接地",
+        "防雷",
+        "接地电阻",
+        "照明"
+      ],
+      "json_file": "electrical_grounding.json",
+      "md_file": "electrical_grounding.md",
+      "clauses_count": 6,
+      "standards": [
+        "DL/T 5210.1-2021",
+        "DL/T 5370-2017",
+        "DL/T 5889-2024",
+        "SL 398-2007",
+        "SL 721-2015"
+      ],
+      "verified_as_of": "2026-12-29",
+      "verified_active_only": true
+    },
+    {
+      "id": "safety_monitoring",
+      "title": "施工期安全监测（测点、频率、报警阈值与反馈）",
+      "keywords": [
+        "监测",
+        "沉降",
+        "位移",
+        "报警",
+        "阈值",
+        "测点",
+        "收敛",
+        "巡视"
+      ],
+      "json_file": "safety_monitoring.json",
+      "md_file": "safety_monitoring.md",
+      "clauses_count": 6,
+      "standards": [
+        "DL/T 5099-2026",
+        "DL/T 5863-2023",
+        "GB 50739-2011",
+        "GB 55018-2021",
+        "JGJ 300-2013",
+        "SL/T 551-2024"
+      ],
+      "verified_as_of": "2026-12-29",
+      "verified_active_only": true
+    },
+    {
+      "id": "modular_ancillary_rooms",
+      "title": "装配式活动板房与附属控制/药剂间",
+      "keywords": [
+        "活动板房",
+        "板房",
+        "彩钢",
+        "控制间",
+        "药剂间",
+        "值班室",
+        "临建"
+      ],
+      "json_file": "modular_ancillary_rooms.json",
+      "md_file": "modular_ancillary_rooms.md",
+      "clauses_count": 5,
+      "standards": [
+        "DL/T 5370-2017",
+        "GB 55037-2022",
+        "GB/T 50720-2011",
+        "JGJ/T 188-2009"
+      ],
+      "verified_as_of": "2026-12-29",
+      "verified_active_only": true
+    }
+  ]
+}
