@@ -998,18 +998,50 @@ def main() -> int:
             schedule_json=sched_json_path if sched_json_path and sched_json_path.is_file() else None,
             calcs_receipt_path=Path(args.calcs_receipt) if args.calcs_receipt else None,
             industry=args.industry,
+            run_ch2_basis_fn=lambda scan_chs: _run_chapter2_basis(
+                args.title, args.as_of_date, catalog, shared_facts_brief, vc_brief,
+                run_dir, args.rag_url, base_url, api_key, model,
+                scan_chapters=scan_chs,
+            ),
         )
         summary["chapters"].update(ch5_10_res["chapters"])
         summary["ch5_10_validation"] = ch5_10_res["validation"]
         print("[CH5_10_VALIDATION]", json.dumps(ch5_10_res["validation"], ensure_ascii=False), flush=True)
 
-    # ---- Wave 3b: Chapter 2 (100% zero-orphan closure over ALL written body chapters) ----
-    summary["chapters"]["2"] = _run_chapter2_basis(
-        args.title, args.as_of_date, catalog, shared_facts_brief, vc_brief,
-        run_dir, args.rag_url, base_url, api_key, model,
-        scan_chapters=active_ch_nos,
-    )
-    print("[CH2_ASSEMBLED]", json.dumps(summary["chapters"]["2"], ensure_ascii=False), flush=True)
+    # ---- Wave 3b: Chapter 2 closure check (if full_10 already locked Ch2 before Ch5-8, only re-run if new active codes appeared) ----
+    if full_10 and (ch_dir / CH_FILES[2][0]).is_file():
+        all_body_codes = set()
+        for cno_b in active_ch_nos:
+            if cno_b == 2:
+                continue
+            pb = ch_dir / CH_FILES[cno_b][0]
+            if pb.is_file():
+                try:
+                    rb = base_runner.rag_check_batch(args.rag_url, [pb.read_text(encoding="utf-8", errors="ignore")], args.as_of_date)
+                    for rec in rb.get("lifecycle_records") or []:
+                        if rec.get("match_kind") == "exact" and not rec.get("superseded_by") and str(rec.get("registry_norm_status") or rec.get("norm_status") or "").lower() == "active":
+                            all_body_codes.add(re.sub(r"\s+", "", str(rec.get("standard_code") or "")).upper())
+                except Exception:
+                    pass
+        ch2_norm_now = re.sub(r"\s+", "", (ch_dir / CH_FILES[2][0]).read_text(encoding="utf-8", errors="ignore")).upper()
+        missing_after = sorted(c for c in all_body_codes if c and c not in ch2_norm_now)
+        if missing_after:
+            print(f"[CH2_INCREMENTAL_CLOSURE] new active codes={missing_after}", flush=True)
+            summary["chapters"]["2"] = _run_chapter2_basis(
+                args.title, args.as_of_date, catalog, shared_facts_brief, vc_brief,
+                run_dir, args.rag_url, base_url, api_key, model,
+                scan_chapters=active_ch_nos,
+            )
+            print("[CH2_ASSEMBLED]", json.dumps(summary["chapters"]["2"], ensure_ascii=False), flush=True)
+        else:
+            print("[CH2_CONTRACT_CLOSED] 0 new active codes introduced by Ch5-8/Ch10", flush=True)
+    else:
+        summary["chapters"]["2"] = _run_chapter2_basis(
+            args.title, args.as_of_date, catalog, shared_facts_brief, vc_brief,
+            run_dir, args.rag_url, base_url, api_key, model,
+            scan_chapters=active_ch_nos,
+        )
+        print("[CH2_ASSEMBLED]", json.dumps(summary["chapters"]["2"], ensure_ascii=False), flush=True)
 
     summary["structure_gates"] = plan_dag.validate_written_chapters(ch_dir, project_profile, contract, outline_plan)
     summary["duplicate_std_tables"] = prose_polish.check_duplicate_standards_tables(ch_dir)

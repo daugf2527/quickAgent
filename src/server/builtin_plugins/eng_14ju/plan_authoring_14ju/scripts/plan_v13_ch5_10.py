@@ -410,6 +410,127 @@ def _normalize_ch9_official_titles(
     return "\n".join(out_lines) + ("\n" if md_text.endswith("\n") else ""), replaced
 
 
+def _build_contract_brief_from_ch2_ch9(ch_dir: Path) -> str:
+    """Extract locked active standards (Ch2) & mandatory clauses (Ch9) as hard input for Ch5-8/Ch10."""
+    parts: List[str] = []
+    p2 = ch_dir / "02-basis.md"
+    if p2.is_file():
+        t2 = std_verify.strip_comments(p2.read_text(encoding="utf-8", errors="ignore"))
+        codes_lines: List[str] = []
+        for rows in std_verify.parse_markdown_tables(t2):
+            hdr = "".join(rows[0])
+            if "标准" in hdr and ("编号" in hdr or "名称" in hdr):
+                for r in rows[1:65]:
+                    row_txt = " ".join(c.strip() for c in r[1:] if c.strip())
+                    if row_txt:
+                        codes_lines.append(f"- {row_txt[:100]}")
+        if codes_lines:
+            parts.append(
+                "### 第2章已锁定现行有效标准白名单（本章只准从此清单及第9章强条中引用标准，严禁自行编造或引用未核验/废止标准！）\n"
+                + "\n".join(codes_lines[:55])
+            )
+    p9 = ch_dir / CH5_10_FILES[9][0]
+    if p9.is_file():
+        t9 = std_verify.strip_comments(p9.read_text(encoding="utf-8", errors="ignore"))
+        parts92 = re.split(r"^##\s+9\.2\b", t9, maxsplit=1, flags=re.MULTILINE)
+        seg92 = re.split(r"^##\s+9\.3\b", parts92[1], maxsplit=1, flags=re.MULTILINE)[0] if len(parts92) > 1 else ""
+        seg92_stat = _CH9_TBL922_SPLIT_RE.split(seg92, maxsplit=1)[0]
+        _, h92, r92 = _extract_table_by_caption(seg92_stat, _CH9_TBL921_CAP_RE)
+        if h92 and r92:
+            i_std = next((i for i, h in enumerate(h92) if "规范" in h or "标准" in h), 1)
+            i_cls = next((i for i, h in enumerate(h92) if "条文号" in h), 2)
+            i_txt = next((i for i, h in enumerate(h92) if any(k in h for k in ("内容", "要求", "强条"))), 3)
+            items: List[str] = []
+            for r in r92[:45]:
+                sc = r[i_std].strip() if i_std < len(r) else ""
+                cn = r[i_cls].strip() if i_cls < len(r) else ""
+                tx = re.sub(r"\s+", " ", r[i_txt].strip())[:95] if i_txt < len(r) else ""
+                if sc and cn:
+                    items.append(f"- {sc} 第{cn}条：{tx}")
+            if items:
+                parts.append(
+                    "### 第9章已锁定法定强制性条文契约（第5～8章措施/人员/验收/应急必须逐条对应落实）\n"
+                    + "\n".join(items)
+                )
+    return "\n\n".join(parts)
+
+
+def _backfill_ch9_target_sections(md_text: str, ch_dir: Path) -> Tuple[str, int]:
+    """Deterministically backfill `落实章节` in `表9.2-1` against real Ch4-8 headings after Ch5-8 exist."""
+    sec_candidates: List[Tuple[str, Set[str]]] = []
+    valid_secs: Set[str] = set()
+    for cno in (4, 5, 6, 7, 8):
+        fn = "04-process.md" if cno == 4 else CH5_10_FILES[cno][0]
+        p = ch_dir / fn
+        if not p.is_file():
+            continue
+        txt = p.read_text(encoding="utf-8", errors="ignore")
+        cur_num = ""
+        cur_buf: List[str] = []
+        for ln in txt.splitlines():
+            s = ln.strip()
+            m_h = re.match(r"^#{2,3}\s+([4-8]\.\d+(?:\.\d+){0,2})\b(.*)$", s)
+            if m_h:
+                if cur_num:
+                    sec_candidates.append((cur_num, std_verify.extract_cjk_bigrams(" ".join(cur_buf)[:1800])))
+                cur_num = m_h.group(1)
+                valid_secs.add(cur_num)
+                cur_buf = [m_h.group(2), m_h.group(2)]
+            elif cur_num and len(cur_buf) < 18:
+                cur_buf.append(s)
+        if cur_num:
+            sec_candidates.append((cur_num, std_verify.extract_cjk_bigrams(" ".join(cur_buf)[:1800])))
+    if not sec_candidates:
+        return md_text, 0
+
+    parts = re.split(r"^##\s+9\.2\b", md_text, maxsplit=1, flags=re.MULTILINE)
+    if len(parts) < 2:
+        return md_text, 0
+    m_92 = re.search(r"^##\s+9\.2\b", md_text, re.MULTILINE)
+    if not m_92:
+        return md_text, 0
+    seg92_stat = _CH9_TBL922_SPLIT_RE.split(re.split(r"^##\s+9\.3\b", parts[1], maxsplit=1, flags=re.MULTILINE)[0], maxsplit=1)[0]
+    span_rel, h92, r92 = _extract_table_by_caption(seg92_stat, _CH9_TBL921_CAP_RE)
+    if span_rel is None or not h92 or not r92:
+        return md_text, 0
+    i_txt = next((i for i, h in enumerate(h92) if any(k in h for k in ("内容", "要求", "强条"))), -1)
+    i_loc = next((i for i, h in enumerate(h92) if any(k in h for k in ("落实", "章节"))), -1)
+    if i_txt < 0 or i_loc < 0:
+        return md_text, 0
+
+    fixed = 0
+    abs_s = m_92.end() + span_rel[0]
+    abs_e = m_92.end() + span_rel[1]
+    cap_line = md_text[abs_s:abs_e].splitlines()[0].strip()
+    new_lines = [
+        cap_line,
+        "",
+        "| " + " | ".join(h92) + " |",
+        "|" + "|".join("---:" if "序号" in h else "---" for h in h92) + "|",
+    ]
+    for r in r92:
+        cells = list(r)
+        while len(cells) < len(h92):
+            cells.append("")
+        loc_val = cells[i_loc].strip()
+        refs = [m.group(1) for m in _CH9_SEC_REF_RE.finditer(loc_val)]
+        has_valid = bool(refs) and all(rf in valid_secs for rf in refs)
+        if not has_valid:
+            clause_bg = std_verify.extract_cjk_bigrams(cells[i_txt])
+            best_num = sec_candidates[0][0]
+            best_score = -1
+            for snum, sbg in sec_candidates:
+                sc = len(clause_bg & sbg)
+                if sc > best_score:
+                    best_score = sc
+                    best_num = snum
+            cells[i_loc] = best_num
+            fixed += 1
+        new_lines.append("| " + " | ".join(cells[:len(h92)]) + " |")
+    updated = md_text[:abs_s] + "\n".join(new_lines) + md_text[abs_e:]
+    return updated, fixed
+
+
 def _build_ch9_deterministic_check_table(md_text: str) -> Tuple[str, int, int]:
     """Deterministically normalize `表9.2-1` clause IDs & sync 8-col `表9.3-2` 1:1.
 
@@ -1245,8 +1366,9 @@ def run_chapters_5_to_10(
     schedule_json: Optional[Path] = None,
     calcs_receipt_path: Optional[Path] = None,
     industry: str = "",
+    run_ch2_basis_fn: Optional[Callable[[List[int]], Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
-    """Generate Chapters 5-10 using the V13 dual-channel pipeline (call BEFORE final Ch2 closure!)."""
+    """Contract-first V13 pipeline: Ch9 + Ch2 lock standards BEFORE Ch5-8/Ch10 execution, then backfill."""
     ch_dir = run_dir / "chapters"
     ch4_digest = extract_digest_fn(ch_dir / "04-process.md", max_chars=4800)
     ch3_digest = extract_digest_fn(ch_dir / "03-construction-plan.md", max_chars=3600)
@@ -1255,98 +1377,9 @@ def run_chapters_5_to_10(
 
     out_summary: Dict[str, Any] = {}
     base_ctx = f"### 第一章摘要\n{ch1_digest[:2200]}\n\n### 第三章进度与资源摘要\n{ch3_digest[:2400]}\n\n### 第四章施工工艺摘要\n{ch4_digest[:3200]}"
+    sector = std_verify.INDUSTRY_TO_SECTOR.get((industry or "").strip().lower(), "")
 
-    # Wave 2: Ch5, Ch6, Ch7, Ch8
-    wave2_specs: Dict[int, List[Dict[str, str]]] = {
-        5: _build_ch5_blueprint(project_profile),
-        6: _build_ch6_blueprint(project_profile),
-        7: _build_ch7_blueprint(ch4_h2_list),
-        8: _build_ch8_blueprint(project_profile),
-    }
-
-    for cno in (5, 6, 7, 8):
-        _, h1_title = CH5_10_FILES[cno]
-        ch_title = h1_title.lstrip("# ").strip()
-        ch_out = run_dir / f"ch{cno}"
-        ch_out.mkdir(parents=True, exist_ok=True)
-        spec_p = ch_out / f"ch{cno}_spec.json"
-        if resume and spec_p.is_file():
-            secs = json.loads(spec_p.read_text(encoding="utf-8"))
-        else:
-            secs = pick_sources_fn(
-                cno, ch_title, title, as_of_date,
-                file_prompt_rows, file_map, shared_facts_brief,
-                base_ctx[:2600], wave2_specs[cno], base_url, api_key, model,
-            )
-            spec_p.write_text(json.dumps(secs, ensure_ascii=False, indent=2), encoding="utf-8")
-        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(concurrency, len(secs)))) as ex:
-            futs = [
-                ex.submit(
-                    run_dual_section_fn, sec, ch_title, title, as_of_date,
-                    shared_facts_brief, vc_brief, base_ctx,
-                    active_libs, rag_url, base_url, api_key, model, ch_out, resume,
-                )
-                for sec in secs
-            ]
-            for f in concurrent.futures.as_completed(futs):
-                print(f"[CH{cno}]", json.dumps(f.result(), ensure_ascii=False), flush=True)
-        out_summary[str(cno)] = assemble_chapter_fn(cno, secs, ch_out, run_dir, rag_url, as_of_date)
-        print(f"[CH{cno}_ASSEMBLED]", json.dumps(out_summary[str(cno)], ensure_ascii=False), flush=True)
-
-    # Wave 3a: Ch10 BEFORE Ch9 so Ch9 covers every GB 55xxx cited in Ch10 calculations as well
-    ch10_out = run_dir / "ch10"
-    ch10_out.mkdir(parents=True, exist_ok=True)
-    calcs_txt = "（未提供 calcs_receipt.json：相关风水电/结构/吊装计算书若无原件验算依据，须如实写“待复算/待复核”并记入 issues，严禁编造计算数值或写“满足要求”。）"
-    c_rcp = calcs_receipt_path if (calcs_receipt_path and calcs_receipt_path.is_file()) else (run_dir / "calcs_receipt.json")
-    if c_rcp.is_file():
-        calcs_txt = c_rcp.read_text(encoding="utf-8", errors="ignore")[:6000]
-    inv_txt = _build_ch10_attachment_inventory(catalog, run_dir, schedule_json)
-    ch10_ctx = f"{base_ctx[:2200]}\n\n### 附件与已嵌图真实盘点\n{inv_txt}\n\n### 计算回执 calcs_receipt\n{calcs_txt}"
-    ch10_bp = [
-        {
-            "id": "01-10_1-drawings-list",
-            "heading": "## 10.1 相关施工图纸及附件清单",
-            "instruction": (
-                "列出设计蓝图清单、本方案已嵌图清单、进度横道图、证书核验附件与计算书索引。表格单元格严禁填写“同上”！"
-                "外部 PDF/DWG/XLSX/DOCX 原件未物理嵌入 Word 正文时**统一标注 `[报审合卷附原件]`，严禁虚标 `[已附]`**；仅已嵌进正文 `figures/` 的图片可标 `[正文已嵌图]`。"
-            ),
-        },
-        {
-            "id": "02-10_2-utility-calcs",
-            "heading": "## 10.2 施工供风、供水、供电、通风及排水计算书",
-            "instruction": (
-                "仅按本项目实际需要的临时公用系统编写（地面无爆破工程不强写供风与地下通风计算）；"
-                "若有 calcs_receipt 计算结果则完整照录公式、参数与判据；缺少实测计算输入时诚实写“待复算”并记入 issues，严禁编造数字。"
-            ),
-        },
-        {
-            "id": "03-10_3-struct-lifting-calcs",
-            "heading": "## 10.3 临时结构受力及起重吊装安全计算书",
-            "instruction": (
-                "针对本项目涉及的脚手架/支模/钢构/起重吊装工况给出荷载与复核表；"
-                "无原件计算书或原件计算存在异常时一律标“待复核”并记入 issues，严禁无据写“满足要求”或压低吊车吨位。"
-            ),
-        },
-    ]
-    ch10_secs = pick_sources_fn(
-        10, "第十章 计算书及相关施工图纸", title, as_of_date,
-        file_prompt_rows, file_map, shared_facts_brief,
-        ch10_ctx[:2500], ch10_bp, base_url, api_key, model,
-    )
-    (ch10_out / "ch10_spec.json").write_text(json.dumps(ch10_secs, ensure_ascii=False, indent=2), encoding="utf-8")
-    for sec in ch10_secs:
-        print("[CH10]", json.dumps(
-            run_dual_section_fn(
-                sec, "第十章 计算书及相关施工图纸", title, as_of_date,
-                shared_facts_brief, vc_brief, ch10_ctx,
-                active_libs, rag_url, base_url, api_key, model, ch10_out, resume,
-            ),
-            ensure_ascii=False,
-        ), flush=True)
-    out_summary["10"] = assemble_chapter_fn(10, ch10_secs, ch10_out, run_dir, rag_url, as_of_date)
-    print("[CH10_ASSEMBLED]", json.dumps(out_summary["10"], ensure_ascii=False), flush=True)
-
-    # Wave 3b (pre-Ch2): Ch9 (live mandatory clauses scanning Ch1/3/4-8/10 + official title sync + 8-col 1:1 表9.3-2 sync)
+    # ---- Wave A (Contract First): Ch9 (mandatory redlines) -> Ch2 (active standards whitelist) BEFORE Ch5-8/Ch10 ----
     ch9_out = run_dir / "ch9"
     ch9_out.mkdir(parents=True, exist_ok=True)
     mand_pkt_p = ch9_out / "mand_packet.json"
@@ -1371,7 +1404,7 @@ def run_chapters_5_to_10(
     mand_codes_line = "、".join(mand_pkt["mandatory_codes"]) if mand_pkt["mandatory_codes"] else "（按实时检索核实结果收录）"
     cited_gb55_list = mand_pkt.get("cited_gb55_codes") or []
     cited_gb55_note = (
-        f"\n\n### 前序章节（第1/3/4～8/10章）已引用的全文强制性通用规范（表9.2-1 必须至少各选 1 条覆盖，严禁漏选！）\n{'、'.join(cited_gb55_list)}"
+        f"\n\n### 前序章节已引用的全文强制性通用规范（表9.2-1 必须至少各选 1 条覆盖，严禁漏选！）\n{'、'.join(cited_gb55_list)}"
         if cited_gb55_list
         else ""
     )
@@ -1381,9 +1414,13 @@ def run_chapters_5_to_10(
             "\n\n### 行业现行推荐性安全控制参照条文（非强条·严禁混入表9.2-1！仅可单列为表9.2-2）\n"
             + mand_pkt["industry_control_packet"][:4500]
         )
+    sec_hint_block = (
+        "### 当前已有第 4 章小节号清单（第 5～8 章尚待按本章强条编写；落实章节先标对应 `4.x.y` 或暂标对应专业章号 `5.1`/`6.2`/`7.1`/`8.4`，第 5～8 章写完后程序将自动确定性回填精确小节号）\n"
+        + "\n".join(f"- {h}" for h in real_secs_list[:80])
+    )
     ch9_duties_ctx = (
         f"### 本工程范围红线（严禁串入无关场景参数）\n{scope_guard_txt}\n\n"
-        f"### 第 5/6 章已出现职能部门口径（表9.1-1 应优先沿用）\n{ch56_dept_hint}"
+        f"### 职能部门参考口径（表9.1-1 应优先沿用）\n{ch56_dept_hint}"
     )
     ch9_ctx = (
         f"### 本工程范围红线（严禁串入无关场景条款或参数）\n{scope_guard_txt}\n\n"
@@ -1391,9 +1428,8 @@ def run_chapters_5_to_10(
         f"{cited_gb55_note}\n\n"
         f"### 已废止原强条及上位替代拦截清单（禁止列入表9.2-1）\n{mand_pkt['repealed_summary']}\n\n"
         f"### 强条原文中若出现下列旧标准内引，必须保留原文逐字内容，并在同一单元格句末加正式括号注记 `（注：条内引用的原 XXX 已被现行 YYY 替代，现场按 YYY 执行）`（禁止只写气泡批注！）\n{mand_pkt['abolished_subrefs']}\n\n"
-        "### 第 4～8 章真实小节号清单（表9.2-1 落实章节必须从此选取，严禁编造节号或只写“第四章”）\n"
-        + "\n".join(f"- {h}" for h in real_secs_list[:80])
-        + f"\n\n### 实时 rag-go 核验法定强制性条文正文（已过滤条文说明/目次/公告/废止清单页；严禁编造条号、改写含义或收入推荐性/废止条文）\n{mand_pkt['mandatory_packet'][:34000]}"
+        f"{sec_hint_block}"
+        f"\n\n### 实时 rag-go 核验法定强制性条文正文（已过滤条文说明/目次/公告/废止清单页；严禁编造条号、改写含义或收入推荐性/废止条文）\n{mand_pkt['mandatory_packet'][:34000]}"
         + ind_ctrl_note
     )
     ch9_bp = [
@@ -1416,7 +1452,7 @@ def run_chapters_5_to_10(
                 "**硬约束：① 一条具体数字条文独立一行（如 `3.4.6`），严禁写“全文”、严禁打包多条、严禁留空白行或重复条文；"
                 "② 仅收上方检索正文已核实且现行有效的法定强制性规范（不含 `/T` 推荐性、不含已废止条文、不含 `[警告：...已废止]` 条号、不含条文说明）；"
                 "③ 条文内容须忠实于检索正文，不得凭记忆编造或改写括注；若某条正文内部仍引旧标准号，保留原文并在单元格句末加正式括号注记 `（注：条内引用的原 XXX 已被现行 YYY 替代，现场按 YYY 执行）`；"
-                "④ `落实章节` 必须取自第 4～8 章真实精确小节号（如 `4.3.1`），严禁只写“第四章”！**\n"
+                "④ `落实章节` 填写精确小节号（如 `4.3.1`、`5.1`、`7.1`），第 5～8 章写完后程序将做确定性回填！**\n"
                 "2) 如上方提供了行业现行推荐性安全控制参照条文，则另起 `**表9.2-2 行业安全控制参照条文表（非强条·内控参照）**`（5 列：`序号|规范名称及编号|条款号|控制要求|落实章节`，明确写明属行业推荐性内控参照而非国家法定强条；无则省略）。\n"
                 "3) `## 9.3 工程施工强制性条文执行`：\n"
                 "   - `### 9.3.1 强制性条文检查`：写清检查频次与转序要求（**若列出了表9.2-2，须明示：表9.3-2 专用于表9.2-1 法定强条 1:1 备案签认，表9.2-2 行业内控参照条文纳入日常班前交底与第七章工序三检制核查！**）"
@@ -1480,8 +1516,6 @@ def run_chapters_5_to_10(
                     if depts:
                         duties_dept_hint = "、".join(dict.fromkeys(depts))
     out_summary["9"] = assemble_chapter_fn(9, ch9_secs, ch9_out, run_dir, rag_url, as_of_date)
-    # Deterministic official-title alignment + 1:1 sync of 8-col 表9.3-2 on BOTH formal & review files
-    sector = std_verify.INDUSTRY_TO_SECTOR.get((industry or "").strip().lower(), "")
     for base_d in (ch_dir, run_dir / "chapters_review"):
         p9 = base_d / CH5_10_FILES[9][0]
         if p9.is_file():
@@ -1495,6 +1529,120 @@ def run_chapters_5_to_10(
                 out_summary["9"]["sync_932"] = {"rows_92": c92, "rows_932": c932, "title_fixes": title_fixes}
     print("[CH9_ASSEMBLED]", json.dumps(out_summary["9"], ensure_ascii=False), flush=True)
 
+    if run_ch2_basis_fn is not None:
+        out_summary["2"] = run_ch2_basis_fn([1, 3, 4, 9])
+        print("[CH2_CONTRACT_LOCKED]", json.dumps(out_summary["2"], ensure_ascii=False), flush=True)
+
+    # ---- Wave B (Grounded Execution): Ch5, Ch6, Ch7, Ch8, Ch10 strictly following Ch2 + Ch9 contract ----
+    contract_brief = _build_contract_brief_from_ch2_ch9(ch_dir)
+    grounded_ctx = base_ctx + (f"\n\n{contract_brief}" if contract_brief else "")
+    wave2_specs: Dict[int, List[Dict[str, str]]] = {
+        5: _build_ch5_blueprint(project_profile),
+        6: _build_ch6_blueprint(project_profile),
+        7: _build_ch7_blueprint(ch4_h2_list),
+        8: _build_ch8_blueprint(project_profile),
+    }
+
+    for cno in (5, 6, 7, 8):
+        _, h1_title = CH5_10_FILES[cno]
+        ch_title = h1_title.lstrip("# ").strip()
+        ch_out = run_dir / f"ch{cno}"
+        ch_out.mkdir(parents=True, exist_ok=True)
+        spec_p = ch_out / f"ch{cno}_spec.json"
+        if resume and spec_p.is_file():
+            secs = json.loads(spec_p.read_text(encoding="utf-8"))
+        else:
+            secs = pick_sources_fn(
+                cno, ch_title, title, as_of_date,
+                file_prompt_rows, file_map, shared_facts_brief,
+                grounded_ctx[:3000], wave2_specs[cno], base_url, api_key, model,
+            )
+            spec_p.write_text(json.dumps(secs, ensure_ascii=False, indent=2), encoding="utf-8")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(concurrency, len(secs)))) as ex:
+            def _run_grounded(sec_item: Dict[str, Any], _ch_title: str = ch_title, _ch_out: Path = ch_out) -> Dict[str, Any]:
+                try:
+                    return run_dual_section_fn(
+                        sec_item, _ch_title, title, as_of_date,
+                        shared_facts_brief, vc_brief, grounded_ctx,
+                        active_libs, rag_url, base_url, api_key, model, _ch_out, resume,
+                        extra_context_budget=18000,
+                    )
+                except TypeError:
+                    return run_dual_section_fn(
+                        sec_item, _ch_title, title, as_of_date,
+                        shared_facts_brief, vc_brief, grounded_ctx,
+                        active_libs, rag_url, base_url, api_key, model, _ch_out, resume,
+                    )
+            futs = [ex.submit(_run_grounded, sec) for sec in secs]
+            for f in concurrent.futures.as_completed(futs):
+                print(f"[CH{cno}]", json.dumps(f.result(), ensure_ascii=False), flush=True)
+        out_summary[str(cno)] = assemble_chapter_fn(cno, secs, ch_out, run_dir, rag_url, as_of_date)
+        print(f"[CH{cno}_ASSEMBLED]", json.dumps(out_summary[str(cno)], ensure_ascii=False), flush=True)
+
+    ch10_out = run_dir / "ch10"
+    ch10_out.mkdir(parents=True, exist_ok=True)
+    calcs_txt = "（未提供 calcs_receipt.json：相关风水电/结构/吊装计算书若无原件验算依据，须如实写“待复算/待复核”并记入 issues，严禁编造计算数值或写“满足要求”。）"
+    c_rcp = calcs_receipt_path if (calcs_receipt_path and calcs_receipt_path.is_file()) else (run_dir / "calcs_receipt.json")
+    if c_rcp.is_file():
+        calcs_txt = c_rcp.read_text(encoding="utf-8", errors="ignore")[:6000]
+    inv_txt = _build_ch10_attachment_inventory(catalog, run_dir, schedule_json)
+    ch10_ctx = f"{base_ctx[:2200]}\n\n{contract_brief[:6000]}\n\n### 附件与已嵌图真实盘点\n{inv_txt}\n\n### 计算回执 calcs_receipt\n{calcs_txt}"
+    ch10_bp = [
+        {
+            "id": "01-10_1-drawings-list",
+            "heading": "## 10.1 相关施工图纸及附件清单",
+            "instruction": (
+                "列出设计蓝图清单、本方案已嵌图清单、进度横道图、证书核验附件与计算书索引。表格单元格严禁填写“同上”！"
+                "外部 PDF/DWG/XLSX/DOCX 原件未物理嵌入 Word 正文时**统一标注 `[报审合卷附原件]`，严禁虚标 `[已附]`**；仅已嵌进正文 `figures/` 的图片可标 `[正文已嵌图]`。"
+            ),
+        },
+        {
+            "id": "02-10_2-utility-calcs",
+            "heading": "## 10.2 施工供风、供水、供电、通风及排水计算书",
+            "instruction": (
+                "仅按本项目实际需要的临时公用系统编写（地面无爆破工程不强写供风与地下通风计算）；"
+                "若有 calcs_receipt 计算结果则完整照录公式、参数与判据；缺少实测计算输入时诚实写“待复算”并记入 issues，严禁编造数字。"
+            ),
+        },
+        {
+            "id": "03-10_3-struct-lifting-calcs",
+            "heading": "## 10.3 临时结构受力及起重吊装安全计算书",
+            "instruction": (
+                "针对本项目涉及的脚手架/支模/钢构/起重吊装工况给出荷载与复核表；"
+                "无原件计算书或原件计算存在异常时一律标“待复核”并记入 issues，严禁无据写“满足要求”或压低吊车吨位。"
+            ),
+        },
+    ]
+    ch10_secs = pick_sources_fn(
+        10, "第十章 计算书及相关施工图纸", title, as_of_date,
+        file_prompt_rows, file_map, shared_facts_brief,
+        ch10_ctx[:2800], ch10_bp, base_url, api_key, model,
+    )
+    (ch10_out / "ch10_spec.json").write_text(json.dumps(ch10_secs, ensure_ascii=False, indent=2), encoding="utf-8")
+    for sec in ch10_secs:
+        print("[CH10]", json.dumps(
+            run_dual_section_fn(
+                sec, "第十章 计算书及相关施工图纸", title, as_of_date,
+                shared_facts_brief, vc_brief, ch10_ctx,
+                active_libs, rag_url, base_url, api_key, model, ch10_out, resume,
+            ),
+            ensure_ascii=False,
+        ), flush=True)
+    out_summary["10"] = assemble_chapter_fn(10, ch10_secs, ch10_out, run_dir, rag_url, as_of_date)
+    print("[CH10_ASSEMBLED]", json.dumps(out_summary["10"], ensure_ascii=False), flush=True)
+
+    # ---- Wave C (Deterministic Backfill): update Ch9 `落实章节` + 1:1 sync `表9.3-2` without rewriting Ch9 ----
+    for base_d in (ch_dir, run_dir / "chapters_review"):
+        p9 = base_d / CH5_10_FILES[9][0]
+        if p9.is_file():
+            filled_md, sec_fixes = _backfill_ch9_target_sections(p9.read_text(encoding="utf-8"), ch_dir)
+            synced, c92, c932 = _build_ch9_deterministic_check_table(filled_md)
+            p9.write_text(synced, encoding="utf-8")
+            if base_d == ch_dir:
+                out_summary["9"]["backfill_sections"] = sec_fixes
+                out_summary["9"]["sync_932"] = {"rows_92": c92, "rows_932": c932}
+                print(f"[CH9_SECTION_BACKFILL] fixed={sec_fixes} rows_92={c92} rows_932={c932}", flush=True)
+
     val_rep = validate_ch5_10(ch_dir)
     (run_dir / "ch5_10_validation.json").write_text(json.dumps(val_rep, ensure_ascii=False, indent=2), encoding="utf-8")
     return {"chapters": out_summary, "validation": val_rep}
@@ -1505,6 +1653,8 @@ __all__ = [
     "validate_ch5_10",
     "run_chapters_5_to_10",
     "_build_ch9_deterministic_check_table",
+    "_backfill_ch9_target_sections",
+    "_build_contract_brief_from_ch2_ch9",
     "_normalize_ch9_official_titles",
     "_fetch_mandatory_rag_clauses",
     "_build_ch9_scope_guard",
