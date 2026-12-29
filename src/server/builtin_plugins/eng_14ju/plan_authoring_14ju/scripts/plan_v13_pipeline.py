@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -28,6 +29,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import build_ch4_spec as spec_builder  # noqa: E402
+import auto_figures  # noqa: E402
 import cross_audit  # noqa: E402
 import plan_dag  # noqa: E402
 import prose_lint  # noqa: E402
@@ -632,6 +634,22 @@ def _run_chapter2_basis(
     }
 
 
+def _find_pil_python() -> str:
+    if os.environ.get("PLAN_FIGURES_PYTHON") and Path(os.environ["PLAN_FIGURES_PYTHON"]).is_file():
+        return os.environ["PLAN_FIGURES_PYTHON"]
+    if auto_figures.PIL_AVAILABLE:
+        return sys.executable
+    for cand in (
+        "/home/user10/v2-deploy/rag-v2/anydoc_service/.venv/bin/python",
+        "/home/user10/v2-deploy/.venv-ooxml/bin/python",
+    ):
+        if Path(cand).is_file():
+            chk = subprocess.run([cand, "-c", "import PIL"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if chk.returncode == 0:
+                return cand
+    return sys.executable
+
+
 def _export_combined_docx(
     run_dir: Path,
     title: str,
@@ -685,6 +703,7 @@ def main() -> int:
     ap.add_argument("--concurrency", type=int, default=4)
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--export-docx", action="store_true")
+    ap.add_argument("--no-auto-figures", action="store_true", help="Skip automatic Chinese flowchart rendering and blueprint cropping")
     ap.add_argument("--org", default="")
     ap.add_argument("--exclude-case-id", default="", help="Exclude case IDs from toc_case_bank.json (leave-one-out blind tests)")
     ap.add_argument("--plan-only", action="store_true", help="Only run Stage-1 feature profile + TOC retrieval + DAG solve + outline_plan checkpoint")
@@ -960,6 +979,26 @@ def main() -> int:
         "report_md": str(run_dir / "cross_chapter_audit.md"),
     }
     print("[CROSS_AUDIT]", json.dumps(summary["cross_chapter_audit"], ensure_ascii=False), flush=True)
+
+    if not args.no_auto_figures:
+        fig_py = _find_pil_python()
+        if fig_py == sys.executable:
+            fig_rep = auto_figures.run_auto_figures(
+                run_dir,
+                ingest_dir=ingest_dir,
+                schedule_json=sched_json_path if sched_json_path and sched_json_path.is_file() else None,
+            )
+        else:
+            cmd_fig = [fig_py, str(SCRIPT_DIR / "auto_figures.py"), "--run-dir", str(run_dir), "--ingest-dir", str(ingest_dir)]
+            if sched_json_path and sched_json_path.is_file():
+                cmd_fig += ["--schedule-json", str(sched_json_path)]
+            res_fig = subprocess.run(cmd_fig, capture_output=True, text=True, timeout=180)
+            if res_fig.returncode == 0 and res_fig.stdout.strip():
+                fig_rep = json.loads(res_fig.stdout)
+            else:
+                fig_rep = {"ok": False, "error": (res_fig.stderr or res_fig.stdout)[-500:]}
+        summary["auto_figures"] = fig_rep
+        print("[AUTO_FIGURES]", json.dumps(fig_rep, ensure_ascii=False), flush=True)
 
     if args.export_docx:
         summary["docx"] = _export_combined_docx(run_dir, args.title, args.as_of_date, args.org, "第1至4章")
